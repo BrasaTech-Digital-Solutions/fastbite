@@ -17,6 +17,17 @@ public interface AdminExceptionStore {
 
     AdminException save(AdminException exception);
 
+    /**
+     * Idempotently stores an exception mirrored from production into a linked sandbox by its UUID.
+     */
+    default void upsertMirrored(AdminException exception) {
+        if (findById(exception.id()).isEmpty()) {
+            save(exception);
+        } else if (exception.removedAt() != null) {
+            markRemoved(exception.id(), exception.removedBy(), exception.removedAt());
+        }
+    }
+
     Optional<AdminException> findById(UUID id);
 
     boolean markRemoved(UUID id, String removedBy, Instant removedAt);

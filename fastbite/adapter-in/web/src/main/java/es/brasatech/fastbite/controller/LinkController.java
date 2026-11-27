@@ -6,10 +6,14 @@ import es.brasatech.fastbite.application.platform.LinkedLocationService;
 import es.brasatech.fastbite.application.platform.PlatformEnvironment;
 import es.brasatech.fastbite.application.platform.PlatformLink;
 import es.brasatech.fastbite.application.platform.SandboxLinkPort;
+import es.brasatech.fastbite.application.tenant.AdminExceptionStore;
 import es.brasatech.fastbite.application.tenant.TenantBackupRestorePort;
 import es.brasatech.fastbite.application.tenant.TenantDeletionPort;
 import es.brasatech.fastbite.application.tenant.TenantLocationService;
 import es.brasatech.fastbite.config.TenantRoutingResolver;
+import es.brasatech.fastbite.domain.tenant.AdminException;
+import es.brasatech.fastbite.domain.tenant.AdminExceptionTargetType;
+import es.brasatech.fastbite.domain.tenant.AdminExceptionType;
 import es.brasatech.fastbite.domain.tenant.TenantContext;
 import es.brasatech.fastbite.domain.tenant.TenantLocation;
 import es.brasatech.fastbite.domain.tenant.TenantProvisioningInProgressException;
@@ -41,6 +45,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.Base64;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 
 /**
  * The sandbox's side of the link: production sets up here every location it creates. Only a linked
@@ -63,6 +68,7 @@ public class LinkController {
     private final TenantBackupRestorePort backupRestorePort;
     private final TenantDeletionPort deletionPort;
     private final TenantRoutingResolver routingResolver;
+    private final AdminExceptionStore adminExceptionStore;
     private final Clock clock;
     private final ZoneId ordersTimeZone;
 
@@ -73,6 +79,7 @@ public class LinkController {
             TenantBackupRestorePort backupRestorePort,
             @Autowired(required = false) TenantDeletionPort deletionPort,
             @Autowired(required = false) TenantRoutingResolver routingResolver,
+            @Autowired(required = false) AdminExceptionStore adminExceptionStore,
             @Autowired(required = false) Clock clock,
             @Value("${fastbite.orders.time-zone:Europe/Madrid}") String ordersTimeZone) {
         this.environment = environment;
@@ -86,6 +93,7 @@ public class LinkController {
         this.backupRestorePort = backupRestorePort;
         this.deletionPort = deletionPort;
         this.routingResolver = routingResolver;
+        this.adminExceptionStore = adminExceptionStore;
         this.clock = clock == null ? Clock.systemUTC() : clock;
         this.ordersTimeZone = ZoneId.of(ordersTimeZone == null || ordersTimeZone.isBlank() ? "Europe/Madrid" : ordersTimeZone);
     }
@@ -93,9 +101,21 @@ public class LinkController {
     public LinkController(PlatformEnvironment environment, PlatformLink link, LinkedLocationService locations,
             PasswordEncoder passwords, ObjectMapper json, String version,
             TenantLocationService tenantLocationService, ProductService productService,
+            TenantBackupRestorePort backupRestorePort,
+            TenantDeletionPort deletionPort,
+            TenantRoutingResolver routingResolver,
+            Clock clock,
+            String ordersTimeZone) {
+        this(environment, link, locations, passwords, json, version, tenantLocationService, productService,
+                backupRestorePort, deletionPort, routingResolver, null, clock, ordersTimeZone);
+    }
+
+    public LinkController(PlatformEnvironment environment, PlatformLink link, LinkedLocationService locations,
+            PasswordEncoder passwords, ObjectMapper json, String version,
+            TenantLocationService tenantLocationService, ProductService productService,
             TenantBackupRestorePort backupRestorePort) {
         this(environment, link, locations, passwords, json, version, tenantLocationService, productService,
-                backupRestorePort, null, null, Clock.systemUTC(), "Europe/Madrid");
+                backupRestorePort, null, null, null, Clock.systemUTC(), "Europe/Madrid");
     }
 
     @PostMapping("/internal/link/locations")
@@ -390,6 +410,101 @@ public class LinkController {
         }
         log.info("Deleted sandbox location {} for owner {} via production link", tenantId, ownerUsername);
         return ResponseEntity.ok(Map.of("status", "deleted"));
+    }
+
+    /**
+     * Sandbox-only receiver for mirrored production admin exceptions (OWNER or shared LOCATION).
+     * Signed, version-checked, and idempotent by exception UUID. Production never accepts this call.
+     */
+    @PostMapping("/internal/link/admin-exceptions/upsert")
+    public ResponseEntity<Map<String, String>> mirrorAdminExceptionUpsert(
+            @RequestBody(required = false) byte[] content,
+            @RequestHeader(value = "X-FastBite-Signature", required = false) String signature,
+            @RequestHeader(value = "X-FastBite-Version", required = false) String senderVersion) {
+        if (!environment.sandbox() || !link.linked()) {
+            return ResponseEntity.notFound().build();
+        }
+        if (content == null || content.length == 0 || !LinkSignature.verify(link.secret(), signature, content, clock.instant())) {
+            log.warn("Refused an admin-exceptions/upsert link call that is not signed with the shared secret, or too old");
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("message", "Not signed by production"));
+        }
+        if (!version.equals(senderVersion)) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("message",
+                    "The sandbox runs FastBite " + version + ", production " + senderVersion));
+        }
+        if (adminExceptionStore == null) {
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                    .body(Map.of("message", "Admin exception store is not available"));
+        }
+        try {
+            JsonNode body = json.readTree(content);
+            UUID id = UUID.fromString(text(body, "id"));
+            AdminExceptionType type = AdminExceptionType.valueOf(text(body, "type"));
+            AdminExceptionTargetType targetType = AdminExceptionTargetType.valueOf(text(body, "targetType"));
+            String targetId = text(body, "targetId");
+            String reason = text(body, "reason");
+            String createdBy = text(body, "createdBy");
+            Instant createdAt = Instant.parse(text(body, "createdAt"));
+            Integer intValue = body.hasNonNull("intValue") ? body.get("intValue").asInt() : null;
+            Instant expiresAt = body.hasNonNull("expiresAt") ? Instant.parse(text(body, "expiresAt")) : null;
+            String removedBy = text(body, "removedBy");
+            Instant removedAt = body.hasNonNull("removedAt") ? Instant.parse(text(body, "removedAt")) : null;
+
+            if (type.isAuditOnly() || targetType == AdminExceptionTargetType.NIF) {
+                return ResponseEntity.badRequest().body(Map.of("message", "Exception type cannot be mirrored to sandbox"));
+            }
+            if (targetType == AdminExceptionTargetType.LOCATION
+                    && tenantLocationService.getLocation(targetId).isEmpty()) {
+                log.info("Skipping mirrored LOCATION exception {} for absent sandbox location {}", id, targetId);
+                return ResponseEntity.ok(Map.of("status", "location_absent"));
+            }
+            adminExceptionStore.upsertMirrored(new AdminException(
+                    id, type, targetType, targetId, intValue, reason, createdBy, createdAt, expiresAt, removedBy, removedAt));
+            log.info("Mirrored admin exception {} ({} {}:{}) from production", id, type, targetType, targetId);
+            return ResponseEntity.ok(Map.of("status", "mirrored"));
+        } catch (IllegalArgumentException | NullPointerException e) {
+            return ResponseEntity.badRequest().body(Map.of("message", "Invalid exception payload"));
+        }
+    }
+
+    /**
+     * Sandbox-only receiver for mirrored production admin exception removals.
+     * Signed, version-checked, and idempotent by exception UUID.
+     */
+    @PostMapping("/internal/link/admin-exceptions/remove")
+    public ResponseEntity<Map<String, String>> mirrorAdminExceptionRemove(
+            @RequestBody(required = false) byte[] content,
+            @RequestHeader(value = "X-FastBite-Signature", required = false) String signature,
+            @RequestHeader(value = "X-FastBite-Version", required = false) String senderVersion) {
+        if (!environment.sandbox() || !link.linked()) {
+            return ResponseEntity.notFound().build();
+        }
+        if (content == null || content.length == 0 || !LinkSignature.verify(link.secret(), signature, content, clock.instant())) {
+            log.warn("Refused an admin-exceptions/remove link call that is not signed with the shared secret, or too old");
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("message", "Not signed by production"));
+        }
+        if (!version.equals(senderVersion)) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("message",
+                    "The sandbox runs FastBite " + version + ", production " + senderVersion));
+        }
+        if (adminExceptionStore == null) {
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                    .body(Map.of("message", "Admin exception store is not available"));
+        }
+        try {
+            JsonNode body = json.readTree(content);
+            UUID id = UUID.fromString(text(body, "id"));
+            String removedBy = text(body, "removedBy");
+            Instant removedAt = Instant.parse(text(body, "removedAt"));
+            if (removedBy == null || removedBy.isBlank()) {
+                return ResponseEntity.badRequest().body(Map.of("message", "removedBy is required"));
+            }
+            adminExceptionStore.markRemoved(id, removedBy, removedAt);
+            log.info("Mirrored removal of admin exception {} from production", id);
+            return ResponseEntity.ok(Map.of("status", "removed"));
+        } catch (IllegalArgumentException | NullPointerException e) {
+            return ResponseEntity.badRequest().body(Map.of("message", "Invalid exception removal payload"));
+        }
     }
 
     private static String text(JsonNode body, String field) {

@@ -1,8 +1,11 @@
 package es.brasatech.fastbite.application.platform;
 
+import es.brasatech.fastbite.domain.tenant.AdminException;
+
 import java.io.IOException;
 import java.io.InputStream;
 import java.time.Instant;
+import java.util.UUID;
 
 /** Production's calls to its sandbox. */
 public interface SandboxLinkPort {
@@ -131,5 +134,21 @@ public interface SandboxLinkPort {
      */
     default void restoreSandboxLocation(String tenantId, String ownerUsername) {
         throw new Unavailable(Reason.UNREACHABLE, "Sandbox restore over link is not supported");
+    }
+
+    /**
+     * Mirrors a production admin exception (OWNER or shared LOCATION) to a linked sandbox.
+     * Idempotent by exception UUID.
+     */
+    default void mirrorExceptionCreate(AdminException exception) {
+        throw new Unavailable(Reason.UNREACHABLE, "Sandbox exception mirror over link is not supported");
+    }
+
+    /**
+     * Mirrors the removal of a production admin exception to a linked sandbox.
+     * Idempotent by exception UUID.
+     */
+    default void mirrorExceptionRemove(UUID exceptionId, String removedBy, Instant removedAt) {
+        throw new Unavailable(Reason.UNREACHABLE, "Sandbox exception removal mirror over link is not supported");
     }
 }

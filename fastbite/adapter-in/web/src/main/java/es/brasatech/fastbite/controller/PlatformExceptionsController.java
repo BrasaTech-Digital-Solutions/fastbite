@@ -2,6 +2,7 @@ package es.brasatech.fastbite.controller;
 
 import es.brasatech.fastbite.application.platform.PlatformAdmins;
 import es.brasatech.fastbite.application.platform.PlatformEnvironment;
+import es.brasatech.fastbite.application.platform.PlatformLink;
 import es.brasatech.fastbite.application.tenant.AdminExceptionService;
 import es.brasatech.fastbite.application.tenant.LocationLifecycleService;
 import es.brasatech.fastbite.application.tenant.NifTrialPort;
@@ -82,6 +83,7 @@ public class PlatformExceptionsController {
     private final TenantLocationService locations;
     private final NifTrialPort nifTrials;
     private final PlatformEnvironment environment;
+    private final PlatformLink link;
     private final PlatformAdmins admins;
     private final TenantRoutingResolver routingResolver;
     private final MessageSource messages;
@@ -95,6 +97,7 @@ public class PlatformExceptionsController {
             TenantLocationService locations,
             @Autowired(required = false) NifTrialPort nifTrials,
             PlatformEnvironment environment,
+            @Autowired(required = false) PlatformLink link,
             PlatformAdmins admins,
             @Autowired(required = false) TenantRoutingResolver routingResolver,
             MessageSource messages,
@@ -105,6 +108,7 @@ public class PlatformExceptionsController {
         this.locations = Objects.requireNonNull(locations, "locations");
         this.nifTrials = nifTrials;
         this.environment = Objects.requireNonNull(environment, "environment");
+        this.link = link;
         this.admins = Objects.requireNonNull(admins, "admins");
         this.routingResolver = routingResolver;
         this.messages = Objects.requireNonNull(messages, "messages");
@@ -185,6 +189,15 @@ public class PlatformExceptionsController {
         model.addAttribute("historyExceptions", historyRows);
         model.addAttribute("defaultUndoDays", locationLifecycle.undoDays());
         model.addAttribute("defaultNameHoldDays", locationLifecycle.nameHoldDays());
+        model.addAttribute("isProduction", environment.production());
+        boolean linkedProd = link != null && link.linkedProduction();
+        model.addAttribute("linkedProduction", linkedProd);
+        String sandboxExceptionsUrl = null;
+        if (linkedProd && link.url() != null && !link.url().isBlank()) {
+            sandboxExceptionsUrl = link.url() + "/owner/platform/exceptions"
+                    + (cleanQuery.isEmpty() ? "" : "?q=" + URLEncoder.encode(cleanQuery, StandardCharsets.UTF_8));
+        }
+        model.addAttribute("sandboxExceptionsUrl", sandboxExceptionsUrl);
         return "fastfood/owner/platform-exceptions";
     }
 
@@ -238,6 +251,9 @@ public class PlatformExceptionsController {
             Authentication auth,
             RedirectAttributes flash) {
         String admin = requirePlatformAdmin(auth);
+        if (!environment.production()) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        }
         try {
             String cleanAction = action == null ? "" : action.strip().toUpperCase(Locale.ROOT);
             if ("RESET".equals(cleanAction)) {
@@ -339,7 +355,7 @@ public class PlatformExceptionsController {
     }
 
     private String requirePlatformAdmin(Authentication auth) {
-        if (!environment.production() || auth == null || !auth.isAuthenticated()
+        if (auth == null || !auth.isAuthenticated()
                 || auth.getAuthorities().stream().noneMatch(a -> "ROLE_OWNER".equals(a.getAuthority()))
                 || !admins.isAdmin(auth.getName())) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND);

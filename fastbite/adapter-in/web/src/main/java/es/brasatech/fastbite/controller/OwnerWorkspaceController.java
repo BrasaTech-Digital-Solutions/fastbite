@@ -187,6 +187,7 @@ public class OwnerWorkspaceController {
         model.addAttribute("pendingDeleteLabels", pendingDeleteLabels);
         model.addAttribute("ownerUsername",owner.getName());model.addAttribute("locations",list);
         model.addAttribute("platformAdmin",environment.production() && admins.isAdmin(owner.getName()));
+        model.addAttribute("exceptionsAdmin",admins.isAdmin(owner.getName()));
         model.addAttribute("marketingConsent",acceptances.mayReceiveOffers(owner.getName()));
         model.addAttribute("selected",selected);model.addAttribute("view",view);model.addAttribute("section",section);model.addAttribute("workspaceArea",area);
         model.addAttribute("showOpening", opening);

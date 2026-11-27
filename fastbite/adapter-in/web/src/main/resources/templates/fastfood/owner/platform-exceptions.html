@@ -28,6 +28,10 @@
 <a th:if="${query != null && !#strings.isEmpty(query)}" class="text-link" href="/owner/platform/exceptions" th:text="#{workspace.exceptions.search.clear}">Clear</a>
 </form>
 <p class="fine ws-mt" th:if="${#lists.isEmpty(matchedLocations)}" th:text="#{workspace.exceptions.search.empty}">No matching locations found.</p>
+<div class="inline-note ws-mt" th:if="${#lists.isEmpty(matchedLocations) && linkedProduction && sandboxExceptionsUrl != null && query != null && !#strings.isEmpty(query)}">
+<p th:text="#{workspace.exceptions.search.sandbox_only}">This location only exists in the sandbox.</p>
+<a class="text-link" th:href="${sandboxExceptionsUrl}" target="_blank" rel="noopener" th:text="#{workspace.exceptions.search.sandbox_link}">Open exceptions in sandbox ↗</a>
+</div>
 <div class="table-scroll ws-mt" th:unless="${#lists.isEmpty(matchedLocations)}">
 <table>
 <thead>
@@ -108,7 +112,7 @@
 </form>
 </section>
 
-<section class="panel ws-mt">
+<section class="panel ws-mt" th:if="${isProduction}">
 <h2 th:text="#{workspace.exceptions.nif.title}">Free trial per NIF</h2>
 <p class="fine" th:text="#{workspace.exceptions.nif.intro}">Reset a NIF to a fresh 30-day free trial from now, or grant extra days across all locations sharing that NIF.</p>
 <form class="compact-form" th:action="@{/owner/platform/exceptions/nif-trial}" method="post">

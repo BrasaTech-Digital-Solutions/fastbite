@@ -64,6 +64,47 @@ public class AdminExceptionJdbcAdapter implements AdminExceptionStore {
     }
 
     @Override
+    public void upsertMirrored(AdminException exception) {
+        Objects.requireNonNull(exception, "exception");
+        transaction(source, c -> {
+            boolean exists;
+            try (var q = statement(c, "SELECT id FROM public.admin_exceptions WHERE id = ?", exception.id());
+                 var r = q.executeQuery()) {
+                exists = r.next();
+            }
+            if (!exists) {
+                update(c,
+                        """
+                        INSERT INTO public.admin_exceptions (
+                            id, exception_type, target_type, target_id, int_value,
+                            reason, created_by, created_at, expires_at, removed_by, removed_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        exception.id(),
+                        exception.type().name(),
+                        exception.targetType().name(),
+                        exception.targetId(),
+                        exception.intValue(),
+                        exception.reason(),
+                        exception.createdBy(),
+                        Timestamp.from(exception.createdAt()),
+                        toTimestamp(exception.expiresAt()),
+                        exception.removedBy(),
+                        toTimestamp(exception.removedAt()));
+            } else if (exception.removedAt() != null && exception.removedBy() != null) {
+                update(c,
+                        """
+                        UPDATE public.admin_exceptions
+                        SET removed_by = ?, removed_at = ?
+                        WHERE id = ? AND removed_at IS NULL
+                        """,
+                        exception.removedBy(), Timestamp.from(exception.removedAt()), exception.id());
+            }
+            return null;
+        });
+    }
+
+    @Override
     public Optional<AdminException> findById(UUID id) {
         if (id == null) {
             return Optional.empty();

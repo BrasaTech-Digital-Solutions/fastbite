@@ -10,6 +10,7 @@ import es.brasatech.fastbite.service.ContractLifecycleJob;
 import es.brasatech.fastbite.service.FiscalIssuerBackfillJob;
 import es.brasatech.fastbite.service.LocationEraseJob;
 import es.brasatech.fastbite.service.SandboxDeletionSyncJob;
+import es.brasatech.fastbite.service.SandboxExceptionSyncJob;
 import es.brasatech.fastbite.service.SandboxProvisioningJob;
 import es.brasatech.fastbite.service.VerifactuSubmissionJob;
 import lombok.extern.slf4j.Slf4j;
@@ -103,6 +104,7 @@ public class InternalJobsController {
     private final VerifactuAuthorizationService verifactuAuthorizations;
     private final VerifactuNotificationService verifactuNotifications;
     private final SandboxDeletionSyncJob sandboxDeletionSync;
+    private final SandboxExceptionSyncJob sandboxExceptionSync;
     private final LocationEraseJob locationEraseJob;
     private final String secret;
     private final Clock clock;
@@ -118,6 +120,7 @@ public class InternalJobsController {
             @Autowired(required = false) VerifactuAuthorizationService verifactuAuthorizations,
             @Autowired(required = false) VerifactuNotificationService verifactuNotifications,
             @Autowired(required = false) SandboxDeletionSyncJob sandboxDeletionSync,
+            @Autowired(required = false) SandboxExceptionSyncJob sandboxExceptionSync,
             @Autowired(required = false) LocationEraseJob locationEraseJob,
             @Value("${fastbite.jobs.secret:}") String secret,
             Clock clock) {
@@ -131,6 +134,7 @@ public class InternalJobsController {
         this.verifactuAuthorizations = verifactuAuthorizations;
         this.verifactuNotifications = verifactuNotifications;
         this.sandboxDeletionSync = sandboxDeletionSync;
+        this.sandboxExceptionSync = sandboxExceptionSync;
         this.locationEraseJob = locationEraseJob;
         this.secret = secret == null || secret.isBlank() ? null : secret;
         this.clock = clock;
@@ -138,6 +142,24 @@ public class InternalJobsController {
             throw new IllegalStateException("FASTBITE_JOBS_SECRET must have at least " + MIN_SECRET_LENGTH
                     + " characters when set");
         }
+    }
+
+    public InternalJobsController(SandboxProvisioningJob sandboxProvisioning,
+            VerifactuSubmissionJob verifactuSubmission,
+            FiscalIssuerBackfillJob fiscalIssuerBackfill,
+            ContractLifecycleJob contractLifecycle,
+            PromotionService promotionService,
+            AccountMailOutboxService accountMail,
+            PendingSignupService pendingSignup,
+            VerifactuAuthorizationService verifactuAuthorizations,
+            VerifactuNotificationService verifactuNotifications,
+            SandboxDeletionSyncJob sandboxDeletionSync,
+            LocationEraseJob locationEraseJob,
+            String secret,
+            Clock clock) {
+        this(sandboxProvisioning, verifactuSubmission, fiscalIssuerBackfill, contractLifecycle,
+                promotionService, accountMail, pendingSignup, verifactuAuthorizations, verifactuNotifications,
+                sandboxDeletionSync, null, locationEraseJob, secret, clock);
     }
 
     public InternalJobsController(SandboxProvisioningJob sandboxProvisioning,
@@ -207,6 +229,9 @@ public class InternalJobsController {
         }
         if (sandboxDeletionSync != null) {
             sandboxDeletionSync.run();
+        }
+        if (sandboxExceptionSync != null) {
+            sandboxExceptionSync.run();
         }
         VerifactuSubmissionJob.Summary verifactu = verifactuSubmission.run(deadline);
         int backfilled = fiscalIssuerBackfill.run(deadline);

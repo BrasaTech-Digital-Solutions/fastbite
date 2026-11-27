@@ -3,6 +3,7 @@ package es.brasatech.fastbite.service;
 import es.brasatech.fastbite.application.platform.LinkSignature;
 import es.brasatech.fastbite.application.platform.PlatformLink;
 import es.brasatech.fastbite.application.platform.SandboxLinkPort;
+import es.brasatech.fastbite.domain.tenant.AdminException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -21,6 +22,7 @@ import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.UUID;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 
@@ -38,6 +40,8 @@ public class HttpSandboxLink implements SandboxLinkPort {
     static final String DELETE_LOCATION = "/internal/link/delete-location";
     static final String HIDE_LOCATION = "/internal/link/hide-location";
     static final String RESTORE_LOCATION = "/internal/link/restore-location";
+    static final String UPSERT_EXCEPTION = "/internal/link/admin-exceptions/upsert";
+    static final String REMOVE_EXCEPTION = "/internal/link/admin-exceptions/remove";
 
     private static final ScheduledExecutorService WATCHDOG_EXECUTOR =
             Executors.newSingleThreadScheduledExecutor(r -> {
@@ -230,6 +234,46 @@ public class HttpSandboxLink implements SandboxLinkPort {
         postSignedLocationAction(RESTORE_LOCATION, tenantId, ownerUsername, null, "restoring sandbox location");
     }
 
+    @Override
+    public void mirrorExceptionCreate(AdminException exception) {
+        if (!link.linked()) {
+            throw new Unavailable(Reason.UNREACHABLE, "No sandbox is linked");
+        }
+        var body = json.createObjectNode()
+                .put("id", exception.id().toString())
+                .put("type", exception.type().name())
+                .put("targetType", exception.targetType().name())
+                .put("targetId", exception.targetId())
+                .put("reason", exception.reason())
+                .put("createdBy", exception.createdBy())
+                .put("createdAt", exception.createdAt().toString());
+        if (exception.intValue() != null) {
+            body.put("intValue", exception.intValue());
+        }
+        if (exception.expiresAt() != null) {
+            body.put("expiresAt", exception.expiresAt().toString());
+        }
+        if (exception.removedBy() != null) {
+            body.put("removedBy", exception.removedBy());
+        }
+        if (exception.removedAt() != null) {
+            body.put("removedAt", exception.removedAt().toString());
+        }
+        postSignedJson(UPSERT_EXCEPTION, json.writeValueAsBytes(body), "mirroring admin exception");
+    }
+
+    @Override
+    public void mirrorExceptionRemove(UUID exceptionId, String removedBy, Instant removedAt) {
+        if (!link.linked()) {
+            throw new Unavailable(Reason.UNREACHABLE, "No sandbox is linked");
+        }
+        var body = json.createObjectNode()
+                .put("id", exceptionId.toString())
+                .put("removedBy", removedBy)
+                .put("removedAt", removedAt.toString());
+        postSignedJson(REMOVE_EXCEPTION, json.writeValueAsBytes(body), "mirroring admin exception removal");
+    }
+
     private void postSignedLocationAction(String path, String tenantId, String ownerUsername, Instant eraseAfter, String description) {
         if (!link.linked()) {
             throw new Unavailable(Reason.UNREACHABLE, "No sandbox is linked");
@@ -240,7 +284,10 @@ public class HttpSandboxLink implements SandboxLinkPort {
         if (eraseAfter != null) {
             body.put("eraseAfter", eraseAfter.toString());
         }
-        byte[] content = json.writeValueAsBytes(body);
+        postSignedJson(path, json.writeValueAsBytes(body), description);
+    }
+
+    private void postSignedJson(String path, byte[] content, String description) {
         HttpResponse<String> response;
         try {
             response = http.send(HttpRequest.newBuilder(URI.create(link.internalUrl() + path))

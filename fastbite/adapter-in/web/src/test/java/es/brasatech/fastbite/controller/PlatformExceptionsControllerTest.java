@@ -202,10 +202,11 @@ class PlatformExceptionsControllerTest {
     @WebMvcTest(controllers = PlatformExceptionsController.class)
     @ContextConfiguration(classes = {TestConfig.class, PlatformExceptionsController.class,
             PlatformOfferAdvice.class, BadRequestAdvice.class, SecurityConfig.class,
-            TenantRoutingResolver.class, WebConfig.class, PlatformEnvironment.class, PlatformAdmins.class})
+            TenantRoutingResolver.class, WebConfig.class, PlatformEnvironment.class, PlatformLink.class, PlatformAdmins.class})
     @TestPropertySource(properties = {
             "fastbite.environment=sandbox",
-            "fastbite.platform.admins=brasatech"
+            "fastbite.platform.admins=brasatech",
+            "spring.messages.basename=i18n/messages"
     })
     class InSandbox {
 
@@ -227,16 +228,98 @@ class PlatformExceptionsControllerTest {
         @MockitoBean
         private SubscriptionService subscriptions;
 
+        @BeforeEach
+        void setUp() {
+            es.brasatech.fastbite.config.RegisteredTenants.all(tenantLocationService);
+            when(tenantLocationService.getLocationByCustomDomain(anyString())).thenReturn(Optional.empty());
+            when(tenantLocationService.getLocationsByOwner("brasatech")).thenReturn(List.of());
+            when(tenantLocationService.getAllLocations()).thenReturn(List.of(
+                    new TenantLocation("1", "sandboxowner", "sandshop", "RESTAURANT", null)));
+            when(adminExceptions.listAll("brasatech")).thenReturn(List.of());
+            when(locationLifecycle.undoDays()).thenReturn(7);
+            when(locationLifecycle.nameHoldDays()).thenReturn(90);
+            when(locationLifecycle.effectiveUndoDays("sandshop")).thenReturn(7);
+            when(locationLifecycle.effectiveNameHoldDays("sandshop")).thenReturn(90);
+        }
+
         @Test
-        void sandboxReturns404EvenForPlatformAdmin() throws Exception {
-            mockMvc.perform(get("/owner/platform/exceptions").session(ownerSession("brasatech")))
+        void sandboxAdminPageWorksHidesNifTrialAndRefusesNifTrialPost() throws Exception {
+            // Non-admin still gets 404 in sandbox
+            mockMvc.perform(get("/owner/platform/exceptions").session(ownerSession("sandboxowner")))
                     .andExpect(status().isNotFound());
+
+            // Platform admin gets 200, sees sandbox location, and NIF trial section is hidden
+            mockMvc.perform(get("/owner/platform/exceptions").locale(Locale.forLanguageTag("es"))
+                            .session(ownerSession("brasatech")))
+                    .andExpect(status().isOk())
+                    .andExpect(content().string(containsString("sandshop")))
+                    .andExpect(content().string(not(containsString("/owner/platform/exceptions/nif-trial"))));
+
+            // NIF trial POST is refused in sandbox with 404
             mockMvc.perform(post("/owner/platform/exceptions/nif-trial")
                             .param("action", "GRANT_DAYS").param("nif", "B12345674")
                             .param("days", "10").param("reason", "test")
                             .session(ownerSession("brasatech")).with(csrf()))
                     .andExpect(status().isNotFound());
             verify(adminExceptions, never()).grantNifTrialDays(anyString(), anyInt(), anyString(), anyString());
+
+            // Creating a LOCATION/OWNER exception works in sandbox
+            UUID exId = UUID.randomUUID();
+            AdminException created = new AdminException(
+                    exId, AdminExceptionType.PRUNING_EXEMPT, AdminExceptionTargetType.LOCATION,
+                    "sandshop", 180, "Keep sandbox demo", "brasatech", Instant.now(), null, null, null);
+            when(adminExceptions.createException(eq(AdminExceptionType.PRUNING_EXEMPT), eq(AdminExceptionTargetType.LOCATION),
+                    eq("sandshop"), eq(180), eq("Keep sandbox demo"), eq(null), eq("brasatech")))
+                    .thenReturn(created);
+            mockMvc.perform(post("/owner/platform/exceptions/create")
+                            .param("type", "PRUNING_EXEMPT")
+                            .param("targetType", "LOCATION")
+                            .param("targetId", "sandshop")
+                            .param("days", "180")
+                            .param("reason", "Keep sandbox demo")
+                            .session(ownerSession("brasatech")).with(csrf()))
+                    .andExpect(status().is3xxRedirection())
+                    .andExpect(redirectedUrl("/owner/platform/exceptions"));
+            verify(adminExceptions).createException(eq(AdminExceptionType.PRUNING_EXEMPT), eq(AdminExceptionTargetType.LOCATION),
+                    eq("sandshop"), eq(180), eq("Keep sandbox demo"), eq(null), eq("brasatech"));
+        }
+    }
+
+    @Nested
+    @WebMvcTest(controllers = PlatformExceptionsController.class)
+    @ContextConfiguration(classes = {TestConfig.class, PlatformExceptionsController.class,
+            PlatformOfferAdvice.class, BadRequestAdvice.class, SecurityConfig.class,
+            TenantRoutingResolver.class, WebConfig.class, PlatformEnvironment.class, PlatformLink.class, PlatformAdmins.class})
+    @TestPropertySource(properties = {
+            "fastbite.environment=production",
+            "fastbite.link.url=https://sandbox.example",
+            "fastbite.link.secret=0123456789abcdef0123456789abcdef",
+            "fastbite.platform.admins=brasatech",
+            "spring.messages.basename=i18n/messages"
+    })
+    class LinkedProductionSandboxHint {
+
+        @Autowired
+        private MockMvc mockMvc;
+
+        @MockitoBean private AdminExceptionService adminExceptions;
+        @MockitoBean private LocationLifecycleService locationLifecycle;
+        @MockitoBean private TenantLocationService tenantLocationService;
+        @MockitoBean private NifTrialPort nifTrials;
+        @MockitoBean private SubscriptionService subscriptions;
+
+        @Test
+        void emptySearchInLinkedProductionShowsSandboxLink() throws Exception {
+            when(tenantLocationService.getLocationsByOwner("brasatech")).thenReturn(List.of());
+            when(tenantLocationService.getAllLocations()).thenReturn(List.of());
+            when(adminExceptions.listAll("brasatech")).thenReturn(List.of());
+
+            mockMvc.perform(get("/owner/platform/exceptions").param("q", "sandboxonly")
+                            .locale(Locale.forLanguageTag("es"))
+                            .session(ownerSession("brasatech")))
+                    .andExpect(status().isOk())
+                    .andExpect(content().string(containsString("Solo existe en el entorno de pruebas.")))
+                    .andExpect(content().string(containsString("https://sandbox.example/owner/platform/exceptions?q=sandboxonly")));
         }
     }
 

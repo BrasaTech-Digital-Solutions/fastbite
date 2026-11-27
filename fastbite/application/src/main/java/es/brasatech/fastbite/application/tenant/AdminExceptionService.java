@@ -2,6 +2,7 @@ package es.brasatech.fastbite.application.tenant;
 
 import es.brasatech.fastbite.application.platform.PlatformAdmins;
 import es.brasatech.fastbite.application.platform.PlatformEnvironment;
+import es.brasatech.fastbite.application.platform.SandboxExceptionSyncService;
 import es.brasatech.fastbite.domain.tenant.AdminException;
 import es.brasatech.fastbite.domain.tenant.AdminExceptionTargetType;
 import es.brasatech.fastbite.domain.tenant.AdminExceptionType;
@@ -41,6 +42,7 @@ public class AdminExceptionService {
     private final PlatformEnvironment environment;
     private final TenantLocationService locations;
     private final SubscriptionService subscriptions;
+    private final SandboxExceptionSyncService sandboxExceptionSync;
     private final Clock clock;
 
     @Autowired
@@ -50,13 +52,25 @@ public class AdminExceptionService {
             PlatformEnvironment environment,
             @Autowired(required = false) TenantLocationService locations,
             @Autowired(required = false) SubscriptionService subscriptions,
+            @Autowired(required = false) SandboxExceptionSyncService sandboxExceptionSync,
             @Autowired(required = false) Clock clock) {
         this.store = Objects.requireNonNull(store, "store");
         this.admins = Objects.requireNonNull(admins, "admins");
         this.environment = Objects.requireNonNull(environment, "environment");
         this.locations = locations;
         this.subscriptions = subscriptions;
+        this.sandboxExceptionSync = sandboxExceptionSync;
         this.clock = clock == null ? Clock.systemUTC() : clock;
+    }
+
+    public AdminExceptionService(
+            AdminExceptionStore store,
+            PlatformAdmins admins,
+            PlatformEnvironment environment,
+            TenantLocationService locations,
+            SubscriptionService subscriptions,
+            Clock clock) {
+        this(store, admins, environment, locations, subscriptions, null, clock);
     }
 
     public AdminException createException(
@@ -95,6 +109,9 @@ public class AdminExceptionService {
                 null,
                 null));
         log.info("Platform admin '{}' set exception type={} target={}:{}", cleanAdmin, type, targetType, cleanTarget);
+        if (sandboxExceptionSync != null) {
+            sandboxExceptionSync.mirrorCreateNowOrEnqueue(saved);
+        }
         return saved;
     }
 
@@ -115,7 +132,14 @@ public class AdminExceptionService {
         }
         log.info("Platform admin '{}' removed exception id={} type={} target={}:{}",
                 cleanAdmin, id, existing.type(), existing.targetType(), existing.targetId());
-        return store.findById(id).orElse(existing);
+        AdminException updated = store.findById(id).orElse(new AdminException(
+                existing.id(), existing.type(), existing.targetType(), existing.targetId(),
+                existing.intValue(), existing.reason(), existing.createdBy(), existing.createdAt(),
+                existing.expiresAt(), cleanAdmin, now));
+        if (sandboxExceptionSync != null) {
+            sandboxExceptionSync.mirrorRemoveNowOrEnqueue(updated);
+        }
+        return updated;
     }
 
     public NifTrialPort.NifTrial resetNifTrial(String nif, String reason, String admin) {

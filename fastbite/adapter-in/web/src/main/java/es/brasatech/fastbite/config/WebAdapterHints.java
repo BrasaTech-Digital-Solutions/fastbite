@@ -2,6 +2,7 @@ package es.brasatech.fastbite.config;
 
 import es.brasatech.fastbite.application.mail.LocationLifecycleMailPort;
 import es.brasatech.fastbite.application.platform.PendingSandboxDeletionPort;
+import es.brasatech.fastbite.application.platform.PendingSandboxExceptionSyncPort;
 import es.brasatech.fastbite.application.platform.SandboxLinkPort;
 import es.brasatech.fastbite.application.tenant.LocationLifecycleService;
 import es.brasatech.fastbite.application.tenant.LocationNameHoldPort;
@@ -299,5 +300,7 @@ public class WebAdapterHints implements RuntimeHintsRegistrar {
         hints.reflection().registerType(TypeReference.of(AdminExceptionTargetType.class), MemberCategory.values());
         hints.reflection().registerType(TypeReference.of(PlatformExceptionsController.LocationTargetRow.class), MemberCategory.values());
         hints.reflection().registerType(TypeReference.of(PlatformExceptionsController.ExceptionRow.class), MemberCategory.values());
+        hints.reflection().registerType(TypeReference.of(PendingSandboxExceptionSyncPort.PendingSync.class), MemberCategory.values());
+        hints.reflection().registerType(TypeReference.of(PendingSandboxExceptionSyncPort.Action.class), MemberCategory.values());
     }
 }
