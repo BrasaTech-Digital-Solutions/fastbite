@@ -27,6 +27,13 @@ public interface NifTrialPort {
     Optional<NifTrial> extendByDays(String nif, int extraDays, Instant now);
 
     /**
+     * Resets (or creates) a NIF trial starting fresh from {@code now} for {@code trialDays} days.
+     */
+    default NifTrial resetTrial(String nif, Instant now, int trialDays) {
+        return startOrGet(nif, now, trialDays);
+    }
+
+    /**
      * Resolves the normalized NIF recorded for a tenant in {@code public.fiscal_issuers}.
      */
     Optional<String> findNifForTenant(String tenantId);

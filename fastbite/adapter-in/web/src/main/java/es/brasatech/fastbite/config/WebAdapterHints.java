@@ -11,8 +11,12 @@ import es.brasatech.fastbite.application.verifactu.VerifactuAuthorizationRequire
 import es.brasatech.fastbite.application.verifactu.VerifactuAuthorizationService;
 import es.brasatech.fastbite.controller.EnvironmentAdvice;
 import es.brasatech.fastbite.controller.OwnerWorkspaceController;
+import es.brasatech.fastbite.controller.PlatformExceptionsController;
 import es.brasatech.fastbite.controller.PlatformVerifactuAdminController;
 import es.brasatech.fastbite.domain.I18nField;
+import es.brasatech.fastbite.domain.tenant.AdminException;
+import es.brasatech.fastbite.domain.tenant.AdminExceptionTargetType;
+import es.brasatech.fastbite.domain.tenant.AdminExceptionType;
 import es.brasatech.fastbite.domain.customization.CustomizationDto;
 import es.brasatech.fastbite.domain.customization.CustomizationOptionDto;
 import es.brasatech.fastbite.domain.group.Group;
@@ -279,6 +283,8 @@ public class WebAdapterHints implements RuntimeHintsRegistrar {
         hints.reflection().registerType(TypeReference.of(LocationLifecycleService.UndoResult.Outcome.class), MemberCategory.values());
         hints.reflection().registerType(TypeReference.of(LocationLifecycleService.CloseResult.class), MemberCategory.values());
         hints.reflection().registerType(TypeReference.of(LocationLifecycleService.CloseResult.Outcome.class), MemberCategory.values());
+        hints.reflection().registerType(TypeReference.of(LocationLifecycleService.OnBehalfResult.class), MemberCategory.values());
+        hints.reflection().registerType(TypeReference.of(LocationLifecycleService.OnBehalfResult.Outcome.class), MemberCategory.values());
         hints.reflection().registerType(TypeReference.of(SandboxLinkPort.ProductionLocationStatus.class), MemberCategory.values());
         hints.reflection().registerType(TypeReference.of(PendingSandboxDeletionPort.PendingDeletion.class), MemberCategory.values());
         hints.reflection().registerType(TypeReference.of(PendingSandboxDeletionPort.Action.class), MemberCategory.values());
@@ -286,5 +292,12 @@ public class WebAdapterHints implements RuntimeHintsRegistrar {
         hints.reflection().registerType(TypeReference.of(NifTrialPort.NifTrial.class), MemberCategory.values());
         hints.reflection().registerType(TypeReference.of(LocationLifecycleMailPort.Action.class), MemberCategory.values());
         hints.reflection().registerType(TypeReference.of(LocationLifecycleMailPort.Scope.class), MemberCategory.values());
+
+        // Platform admin exceptions hints
+        hints.reflection().registerType(TypeReference.of(AdminException.class), MemberCategory.values());
+        hints.reflection().registerType(TypeReference.of(AdminExceptionType.class), MemberCategory.values());
+        hints.reflection().registerType(TypeReference.of(AdminExceptionTargetType.class), MemberCategory.values());
+        hints.reflection().registerType(TypeReference.of(PlatformExceptionsController.LocationTargetRow.class), MemberCategory.values());
+        hints.reflection().registerType(TypeReference.of(PlatformExceptionsController.ExceptionRow.class), MemberCategory.values());
     }
 }

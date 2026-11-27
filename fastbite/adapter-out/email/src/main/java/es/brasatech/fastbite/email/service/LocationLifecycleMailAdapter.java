@@ -49,6 +49,19 @@ public class LocationLifecycleMailAdapter implements LocationLifecycleMailPort {
             Instant when,
             Instant undoUntil,
             String language) {
+        sendLocationLifecycleNotice(ownerEmail, tenantId, action, scope, when, undoUntil, language, false);
+    }
+
+    @Override
+    public void sendLocationLifecycleNotice(
+            String ownerEmail,
+            String tenantId,
+            Action action,
+            Scope scope,
+            Instant when,
+            Instant undoUntil,
+            String language,
+            boolean performedBySupport) {
         if (ownerEmail == null || ownerEmail.isBlank()) {
             return;
         }
@@ -57,7 +70,7 @@ public class LocationLifecycleMailAdapter implements LocationLifecycleMailPort {
         String formattedUndoUntil = undoUntil != null ? DATE_TIME.format(undoUntil) : null;
         String where = scopeLabel(scope, lang);
         String subject = buildSubject(tenantId, action, lang);
-        String body = buildBody(tenantId, action, where, formattedWhen, formattedUndoUntil, lang);
+        String body = buildBody(tenantId, action, where, formattedWhen, formattedUndoUntil, lang, performedBySupport);
         renderer.send(sender, from, ownerEmail, "location-lifecycle", lang, subject, null, body, body, null, null);
     }
 
@@ -112,22 +125,28 @@ public class LocationLifecycleMailAdapter implements LocationLifecycleMailPort {
         };
     }
 
-    private static String buildBody(String tenantId, Action action, String where, String when, String undoUntil, String lang) {
+    private static String buildBody(String tenantId, Action action, String where, String when, String undoUntil, String lang, boolean performedBySupport) {
         if (action == Action.DELETED && undoUntil != null) {
             return switch (lang) {
-                case "es" -> "Confirmamos que tu restaurante '" + tenantId + "' ha sido ocultado y programado para eliminación definitiva.\n\n"
+                case "es" -> (performedBySupport
+                        ? "Confirmamos que el equipo de soporte de FastBite ha ocultado tu restaurante '" + tenantId + "' y lo ha programado para eliminación definitiva en tu nombre.\n\n"
+                        : "Confirmamos que tu restaurante '" + tenantId + "' ha sido ocultado y programado para eliminación definitiva.\n\n")
                         + "Entorno: " + where + "\n"
                         + "Fecha y hora: " + when + "\n"
                         + "Puedes deshacer esta acción hasta: " + undoUntil + "\n\n"
                         + "Dónde encontrar «Deshacer»: inicia sesión en tu consola de propietario de FastBite, entra en «Mis restaurantes» → «Pendientes de eliminar» y pulsa «Deshacer».\n\n"
                         + "Si no lo deshaces antes de esa fecha, el restaurante y sus datos se eliminarán de forma definitiva.";
-                case "pt" -> "Confirmamos que o teu restaurante '" + tenantId + "' foi ocultado e agendado para eliminação definitiva.\n\n"
+                case "pt" -> (performedBySupport
+                        ? "Confirmamos que o suporte da FastBite ocultou o teu restaurante '" + tenantId + "' e agendou-o para eliminação definitiva em teu nome.\n\n"
+                        : "Confirmamos que o teu restaurante '" + tenantId + "' foi ocultado e agendado para eliminação definitiva.\n\n")
                         + "Ambiente: " + where + "\n"
                         + "Data e hora: " + when + "\n"
                         + "Podes anular esta ação até: " + undoUntil + "\n\n"
                         + "Onde encontrar «Anular»: inicia sessão na tua consola de proprietário FastBite, abre «Os meus restaurantes» → «Pendentes de eliminar» e clica em «Anular».\n\n"
                         + "Se não anulares antes dessa data, o restaurante e os seus dados serão eliminados definitivamente.";
-                default -> "We confirm that your restaurant '" + tenantId + "' has been hidden and scheduled for permanent deletion.\n\n"
+                default -> (performedBySupport
+                        ? "We confirm that FastBite support has hidden your restaurant '" + tenantId + "' and scheduled it for permanent deletion on your behalf.\n\n"
+                        : "We confirm that your restaurant '" + tenantId + "' has been hidden and scheduled for permanent deletion.\n\n")
                         + "Environment: " + where + "\n"
                         + "Date and time: " + when + "\n"
                         + "You can undo this until: " + undoUntil + "\n\n"
@@ -137,29 +156,41 @@ public class LocationLifecycleMailAdapter implements LocationLifecycleMailPort {
         }
         return switch (lang) {
             case "es" -> action == Action.DELETED
-                    ? "Confirmamos que tu restaurante '" + tenantId + "' ha sido eliminado de forma permanente.\n\n"
+                    ? (performedBySupport
+                        ? "Confirmamos que el equipo de soporte de FastBite ha eliminado tu restaurante '" + tenantId + "' de forma permanente en tu nombre.\n\n"
+                        : "Confirmamos que tu restaurante '" + tenantId + "' ha sido eliminado de forma permanente.\n\n")
                     + "Entorno: " + where + "\n"
                     + "Fecha y hora: " + when + "\n\n"
                     + "Si no reconoces esta acción, inicia sesión en tu cuenta de propietario de FastBite y contacta con soporte."
-                    : "Confirmamos que tu restaurante '" + tenantId + "' ha sido cerrado de forma permanente.\n\n"
+                    : (performedBySupport
+                        ? "Confirmamos que el equipo de soporte de FastBite ha cerrado tu restaurante '" + tenantId + "' de forma permanente en tu nombre.\n\n"
+                        : "Confirmamos que tu restaurante '" + tenantId + "' ha sido cerrado de forma permanente.\n\n")
                     + "Entorno: " + where + "\n"
                     + "Fecha y hora: " + when + "\n\n"
                     + "Los tickets emitidos y los registros VERI*FACTU siguen disponibles en tu consola de propietario durante el plazo legal de conservación.";
             case "pt" -> action == Action.DELETED
-                    ? "Confirmamos que o teu restaurante '" + tenantId + "' foi eliminado permanentemente.\n\n"
+                    ? (performedBySupport
+                        ? "Confirmamos que o suporte da FastBite eliminou o teu restaurante '" + tenantId + "' permanentemente em teu nome.\n\n"
+                        : "Confirmamos que o teu restaurante '" + tenantId + "' foi eliminado permanentemente.\n\n")
                     + "Ambiente: " + where + "\n"
                     + "Data e hora: " + when + "\n\n"
                     + "Se não reconheces esta ação, inicia sessão na tua conta de proprietário FastBite e contacta o suporte."
-                    : "Confirmamos que o teu restaurante '" + tenantId + "' foi encerrado permanentemente.\n\n"
+                    : (performedBySupport
+                        ? "Confirmamos que o suporte da FastBite encerrou o teu restaurante '" + tenantId + "' permanentemente em teu nome.\n\n"
+                        : "Confirmamos que o teu restaurante '" + tenantId + "' foi encerrado permanentemente.\n\n")
                     + "Ambiente: " + where + "\n"
                     + "Data e hora: " + when + "\n\n"
                     + "Os talões emitidos e os registos VERI*FACTU permanecem disponíveis na tua consola de proprietário durante o período legal de conservação.";
             default -> action == Action.DELETED
-                    ? "We confirm that your restaurant '" + tenantId + "' has been permanently deleted.\n\n"
+                    ? (performedBySupport
+                        ? "We confirm that FastBite support has permanently deleted your restaurant '" + tenantId + "' on your behalf.\n\n"
+                        : "We confirm that your restaurant '" + tenantId + "' has been permanently deleted.\n\n")
                     + "Environment: " + where + "\n"
                     + "Date and time: " + when + "\n\n"
                     + "If you did not request this change, sign in to your FastBite owner console and contact support."
-                    : "We confirm that your restaurant '" + tenantId + "' has been permanently closed.\n\n"
+                    : (performedBySupport
+                        ? "We confirm that FastBite support has permanently closed your restaurant '" + tenantId + "' on your behalf.\n\n"
+                        : "We confirm that your restaurant '" + tenantId + "' has been permanently closed.\n\n")
                     + "Environment: " + where + "\n"
                     + "Date and time: " + when + "\n\n"
                     + "Issued tickets and VERI*FACTU records remain available in your owner console for the statutory retention period.";

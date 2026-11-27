@@ -250,7 +250,11 @@ public class OwnerWorkspaceController {
                     model.addAttribute("cashFloat",workspace.cashFloat(owner.getName(),selected.tenantId()));
                     if (locationLifecycle != null) {
                         model.addAttribute("removalMode", locationLifecycle.removalAction(owner.getName(), selected.tenantId()).name());
-                        model.addAttribute("undoDays", locationLifecycle.undoDays());
+                        int defaultUndo = locationLifecycle.undoDays();
+                        int effectiveUndo = locationLifecycle.effectiveUndoDays(selected.tenantId());
+                        model.addAttribute("undoDays", effectiveUndo);
+                        model.addAttribute("hasExtendedUndoWindow", effectiveUndo > defaultUndo);
+                        model.addAttribute("locationLegalHold", locationLifecycle.isUnderLegalHold(selected.tenantId(), owner.getName()));
                         if (environment.sandbox()) {
                             try {
                                 var prodStatus = locationLifecycle.queryProductionStatus(owner.getName(), selected.tenantId());
@@ -997,6 +1001,10 @@ public class OwnerWorkspaceController {
                     flash.addFlashAttribute("error", workspaceMessage("workspace.flash.location.orders_in_progress"));
                     yield "redirect:/owner/console?view=location-settings&section=general&location=" + tenant;
                 }
+                case LEGAL_HOLD -> {
+                    flash.addFlashAttribute("error", workspaceMessage("workspace.flash.location.legal_hold"));
+                    yield "redirect:/owner/console?view=location-settings&section=general&location=" + tenant;
+                }
                 case PRODUCTION_UNREACHABLE -> {
                     flash.addFlashAttribute("error", workspaceMessage("workspace.flash.location.production_unreachable"));
                     yield "redirect:/owner/console?view=location-settings&section=general&location=" + tenant;
@@ -1089,6 +1097,10 @@ public class OwnerWorkspaceController {
                 }
                 case ORDERS_IN_PROGRESS -> {
                     flash.addFlashAttribute("error", workspaceMessage("workspace.flash.location.orders_in_progress"));
+                    yield "redirect:/owner/console?view=location-settings&section=general&location=" + tenant;
+                }
+                case LEGAL_HOLD -> {
+                    flash.addFlashAttribute("error", workspaceMessage("workspace.flash.location.legal_hold"));
                     yield "redirect:/owner/console?view=location-settings&section=general&location=" + tenant;
                 }
             };

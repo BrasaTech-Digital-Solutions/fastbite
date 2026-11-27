@@ -55,4 +55,35 @@ class LocationLifecycleMailAdapterTest {
                 .contains("Anular")
                 .contains("Pendentes de eliminar");
     }
+
+    @Test
+    void supportOnBehalfNoticeMentionsFastBiteSupportInEsEnPt() {
+        JavaMailSender sender = mock(JavaMailSender.class);
+        AccountMailRenderer renderer = mock(AccountMailRenderer.class);
+        var adapter = new LocationLifecycleMailAdapter(sender, "info@brasatech.es", renderer);
+
+        Instant now = Instant.parse("2026-11-27T12:00:00Z");
+        Instant undoUntil = now.plus(14, ChronoUnit.DAYS);
+
+        adapter.sendLocationLifecycleNotice("owner@example.com", "bistro",
+                LocationLifecycleMailPort.Action.DELETED, LocationLifecycleMailPort.Scope.PRODUCTION, now, undoUntil, "es", true);
+        ArgumentCaptor<String> esBody = ArgumentCaptor.forClass(String.class);
+        verify(renderer).send(eq(sender), eq("info@brasatech.es"), eq("owner@example.com"),
+                eq("location-lifecycle"), eq("es"), any(), any(), esBody.capture(), any(), any(), any());
+        assertThat(esBody.getValue()).contains("soporte de FastBite").contains("en tu nombre");
+
+        adapter.sendLocationLifecycleNotice("owner@example.com", "bistro",
+                LocationLifecycleMailPort.Action.CLOSED, LocationLifecycleMailPort.Scope.PRODUCTION, now, null, "en", true);
+        ArgumentCaptor<String> enBody = ArgumentCaptor.forClass(String.class);
+        verify(renderer).send(eq(sender), eq("info@brasatech.es"), eq("owner@example.com"),
+                eq("location-lifecycle"), eq("en"), any(), any(), enBody.capture(), any(), any(), any());
+        assertThat(enBody.getValue()).contains("FastBite support").contains("on your behalf");
+
+        adapter.sendLocationLifecycleNotice("owner@example.com", "bistro",
+                LocationLifecycleMailPort.Action.DELETED, LocationLifecycleMailPort.Scope.PRODUCTION, now, undoUntil, "pt", true);
+        ArgumentCaptor<String> ptBody = ArgumentCaptor.forClass(String.class);
+        verify(renderer).send(eq(sender), eq("info@brasatech.es"), eq("owner@example.com"),
+                eq("location-lifecycle"), eq("pt"), any(), any(), ptBody.capture(), any(), any(), any());
+        assertThat(ptBody.getValue()).contains("suporte da FastBite").contains("em teu nome");
+    }
 }

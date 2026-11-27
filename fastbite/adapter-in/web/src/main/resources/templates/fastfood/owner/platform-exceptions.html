@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="en" xmlns:th="http://www.thymeleaf.org" th:lang="${#locale.language}">
+<head><link rel="icon" type="image/svg+xml" th:href="@{/images/favicon.svg}">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title th:text="#{workspace.exceptions.title}">Admin exceptions — FastBite</title>
+<link rel="stylesheet" th:href="@{/css/platform.css}">
+<link rel="stylesheet" th:href="@{/css/workspace.css}">
+</head>
+<body class="workspace">
+<div th:replace="~{fastfood/fragments/environment :: banner}"></div><a class="skip-link" href="#workspace-main" th:text="#{workspace.rebuild.more.51}">Skip to content</a>
+<aside th:replace="~{fastfood/owner/workspace-shell :: sidebar}"></aside>
+<div class="workspace-content"><header th:replace="~{fastfood/owner/workspace-shell :: topbar}"></header>
+<main class="workspace-main" id="workspace-main">
+<a class="text-link" href="/owner/console?view=settings" th:text="#{workspace.rebuild.more.52}">← Account &amp; billing</a>
+<p class="eyebrow" th:text="#{workspace.rebuild.more.70}">BRASATECH PLATFORM ADMINISTRATION</p>
+<h1 th:text="#{workspace.exceptions.heading}">Admin exceptions</h1>
+<p th:text="#{workspace.exceptions.intro}">Manage legal holds, pruning exemptions, custom undo or name-hold windows, per-NIF trial adjustments, and support-initiated deletions. Production fiscal records remain protected for 4 years.</p>
+<div th:if="${error}" class="alert error" role="alert" th:text="${error}"></div>
+<div th:if="${notice}" class="alert success" role="status" th:text="${notice}"></div>
+
+<section class="panel">
+<h2 th:text="#{workspace.exceptions.search.title}">Find restaurant, owner or NIF</h2>
+<form class="ws-trial-form compact-form" method="get" action="/owner/platform/exceptions">
+<label for="exceptions-search" class="sr-only" th:text="#{workspace.exceptions.search.label}">Search</label>
+<input id="exceptions-search" name="q" type="search" th:value="${query}" th:placeholder="#{workspace.exceptions.search.placeholder}">
+<button class="button secondary" type="submit" th:text="#{workspace.exceptions.search.submit}">Search</button>
+<a th:if="${query != null && !#strings.isEmpty(query)}" class="text-link" href="/owner/platform/exceptions" th:text="#{workspace.exceptions.search.clear}">Clear</a>
+</form>
+<p class="fine ws-mt" th:if="${#lists.isEmpty(matchedLocations)}" th:text="#{workspace.exceptions.search.empty}">No matching locations found.</p>
+<div class="table-scroll ws-mt" th:unless="${#lists.isEmpty(matchedLocations)}">
+<table>
+<thead>
+<tr>
+<th th:text="#{workspace.exceptions.col.location}">Location</th>
+<th th:text="#{workspace.exceptions.col.owner}">Owner</th>
+<th th:text="#{workspace.exceptions.col.nif}">NIF</th>
+<th th:text="#{workspace.exceptions.col.state}">State</th>
+<th th:text="#{workspace.exceptions.col.timers}">Undo / Name hold</th>
+</tr>
+</thead>
+<tbody>
+<tr th:each="loc : ${matchedLocations}">
+<td><strong th:text="${loc.tenantId()}">tenant</strong></td>
+<td th:text="${loc.ownerUsername()}">owner</td>
+<td>
+<span th:if="${loc.nif() != null}" th:text="${loc.nif()}">B12345674</span>
+<span th:if="${loc.nif() == null}" class="fine">—</span>
+<span th:if="${loc.trialEndsAtFormatted() != null}" class="fine" th:text="${' · ' + loc.trialEndsAtFormatted()}"></span>
+</td>
+<td>
+<span th:if="${loc.legalHold()}" class="status-pill pending" th:text="#{workspace.exceptions.badge.legal_hold}">Legal hold</span>
+<span th:if="${loc.pruningExempt()}" class="status-pill done" th:text="#{workspace.exceptions.badge.pruning_exempt}">Pruning exempt</span>
+<span th:if="${loc.closed()}" class="status-pill" th:text="#{workspace.status.closed}">Closed</span>
+<span th:if="${loc.pendingDelete()}" class="status-pill pending" th:text="#{workspace.status.pending_delete}">Pending deletion</span>
+<span th:if="${!loc.legalHold() && !loc.pruningExempt() && !loc.closed() && !loc.pendingDelete()}" class="fine" th:text="#{workspace.exceptions.badge.normal}">Standard</span>
+</td>
+<td th:text="${loc.effectiveUndoDays() + 'd / ' + loc.effectiveNameHoldDays() + 'd'}">7d / 90d</td>
+</tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section class="panel ws-mt">
+<h2 th:text="#{workspace.exceptions.create.title}">Set exception</h2>
+<form class="compact-form" th:action="@{/owner/platform/exceptions/create}" method="post">
+<input type="hidden" name="q" th:value="${query}">
+<div class="form-grid">
+<div>
+<label for="ex-type" th:text="#{workspace.exceptions.field.type}">Exception type</label>
+<select id="ex-type" name="type" required>
+<option value="LEGAL_HOLD" th:text="#{workspace.exceptions.type.LEGAL_HOLD}">Legal hold (block delete/close/erase)</option>
+<option value="PRUNING_EXEMPT" th:text="#{workspace.exceptions.type.PRUNING_EXEMPT}">Pruning exemption / longer timer</option>
+<option value="UNDO_WINDOW_DAYS" th:text="#{workspace.exceptions.type.UNDO_WINDOW_DAYS}">Longer undo window (days)</option>
+<option value="NAME_HOLD_DAYS" th:text="#{workspace.exceptions.type.NAME_HOLD_DAYS}">Longer name hold (days)</option>
+</select>
+</div>
+<div>
+<label for="ex-target-type" th:text="#{workspace.exceptions.field.target_type}">Scope</label>
+<select id="ex-target-type" name="targetType" required>
+<option value="LOCATION" th:text="#{workspace.exceptions.target.LOCATION}">Location</option>
+<option value="OWNER" th:text="#{workspace.exceptions.target.OWNER}">Owner (all locations)</option>
+</select>
+</div>
+</div>
+<div class="form-grid ws-mt-half">
+<div>
+<label for="ex-target-id" th:text="#{workspace.exceptions.field.target_id}">Location slug or owner username</label>
+<input id="ex-target-id" name="targetId" type="text" maxlength="160" required th:value="${#lists.size(matchedLocations) == 1 ? matchedLocations[0].tenantId() : ''}">
+</div>
+<div>
+<label for="ex-days" th:text="#{workspace.exceptions.field.days}">Days (optional for pruning; required for undo/name hold)</label>
+<input id="ex-days" name="days" type="number" min="1" max="3650">
+</div>
+</div>
+<div class="form-grid ws-mt-half">
+<div>
+<label for="ex-expires" th:text="#{workspace.exceptions.field.expires}">Expires on (optional, YYYY-MM-DD)</label>
+<input id="ex-expires" name="expiresAt" type="date">
+</div>
+<div>
+<label for="ex-reason" th:text="#{workspace.exceptions.field.reason}">Reason (internal, required)</label>
+<input id="ex-reason" name="reason" type="text" maxlength="500" required>
+</div>
+</div>
+<button class="button" type="submit" th:text="#{workspace.exceptions.create.submit}">Save exception</button>
+</form>
+</section>
+
+<section class="panel ws-mt">
+<h2 th:text="#{workspace.exceptions.nif.title}">Free trial per NIF</h2>
+<p class="fine" th:text="#{workspace.exceptions.nif.intro}">Reset a NIF to a fresh 30-day free trial from now, or grant extra days across all locations sharing that NIF.</p>
+<form class="compact-form" th:action="@{/owner/platform/exceptions/nif-trial}" method="post">
+<input type="hidden" name="q" th:value="${query}">
+<div class="form-grid">
+<div>
+<label for="nif-action" th:text="#{workspace.exceptions.nif.action}">Action</label>
+<select id="nif-action" name="action" required>
+<option value="RESET" th:text="#{workspace.exceptions.nif.action.reset}">Reset full 30-day trial from now</option>
+<option value="GRANT_DAYS" th:text="#{workspace.exceptions.nif.action.grant}">Grant extra days</option>
+</select>
+</div>
+<div>
+<label for="nif-value" th:text="#{workspace.exceptions.col.nif}">NIF</label>
+<input id="nif-value" name="nif" type="text" maxlength="16" required>
+</div>
+</div>
+<div class="form-grid ws-mt-half">
+<div>
+<label for="nif-days" th:text="#{workspace.exceptions.nif.days}">Extra days (for grant)</label>
+<input id="nif-days" name="days" type="number" min="1" max="365" value="14">
+</div>
+<div>
+<label for="nif-reason" th:text="#{workspace.exceptions.field.reason}">Reason (internal, required)</label>
+<input id="nif-reason" name="reason" type="text" maxlength="500" required>
+</div>
+</div>
+<button class="button secondary" type="submit" th:text="#{workspace.exceptions.nif.submit}">Apply NIF trial change</button>
+</form>
+</section>
+
+<section class="danger-zone ws-mt">
+<h2 th:text="#{workspace.exceptions.behalf.title}">Delete or close on owner's behalf</h2>
+<p class="fine" th:text="#{workspace.exceptions.behalf.intro}">Follows the same rules as the owner: hides with undo window if no fiscal/paid activity, closes permanently (keeping 4-year fiscal records) if tickets exist, and refuses if under legal hold or orders are in progress. The owner receives a confirmation email from FastBite support without seeing your internal reason.</p>
+<form class="compact-form" th:action="@{/owner/platform/exceptions/delete-on-behalf}" method="post">
+<input type="hidden" name="q" th:value="${query}">
+<div class="form-grid">
+<div>
+<label for="behalf-tenant" th:text="#{workspace.exceptions.col.location}">Location</label>
+<input id="behalf-tenant" name="tenantId" type="text" maxlength="160" required th:value="${#lists.size(matchedLocations) == 1 ? matchedLocations[0].tenantId() : ''}">
+</div>
+<div>
+<label for="behalf-reason" th:text="#{workspace.exceptions.field.reason}">Reason (internal, required)</label>
+<input id="behalf-reason" name="reason" type="text" maxlength="500" required>
+</div>
+</div>
+<button class="danger-button ws-mt" type="submit" th:text="#{workspace.exceptions.behalf.submit}">Delete / close on owner's behalf</button>
+</form>
+</section>
+
+<section class="panel ws-mt">
+<h2 th:text="#{workspace.exceptions.active.title}">Active exceptions</h2>
+<p class="fine" th:if="${#lists.isEmpty(activeExceptions)}" th:text="#{workspace.exceptions.active.empty}">No active exceptions.</p>
+<div class="table-scroll" th:unless="${#lists.isEmpty(activeExceptions)}">
+<table>
+<thead>
+<tr>
+<th th:text="#{workspace.exceptions.col.type}">Type</th>
+<th th:text="#{workspace.exceptions.col.target}">Target</th>
+<th th:text="#{workspace.exceptions.col.value}">Value</th>
+<th th:text="#{workspace.exceptions.col.reason}">Reason</th>
+<th th:text="#{workspace.exceptions.col.admin}">Admin</th>
+<th th:text="#{workspace.exceptions.col.created}">Created</th>
+<th th:text="#{workspace.exceptions.col.expires}">Expires</th>
+<th th:text="#{workspace.exceptions.col.action}">Action</th>
+</tr>
+</thead>
+<tbody>
+<tr th:each="ex : ${activeExceptions}">
+<td th:text="${ex.type()}">LEGAL_HOLD</td>
+<td th:text="${ex.targetType() + ': ' + ex.targetId()}">LOCATION: cafe</td>
+<td th:text="${ex.intValue() != null ? ex.intValue() + 'd' : '—'}">—</td>
+<td th:text="${ex.reason()}">Reason</td>
+<td th:text="${ex.createdBy()}">admin</td>
+<td th:text="${ex.createdAtFormatted()}">27/11/2026 12:00</td>
+<td th:text="${ex.expiresAtFormatted() != null ? ex.expiresAtFormatted() : '—'}">—</td>
+<td>
+<form th:if="${ex.removable()}" th:action="@{/owner/platform/exceptions/{id}/remove(id=${ex.id()})}" method="post">
+<input type="hidden" name="q" th:value="${query}">
+<button class="button secondary" type="submit" th:text="#{workspace.exceptions.remove}">Remove</button>
+</form>
+</td>
+</tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section class="panel ws-mt">
+<h2 th:text="#{workspace.exceptions.history.title}">Exception history &amp; audit log</h2>
+<p class="fine" th:if="${#lists.isEmpty(historyExceptions)}" th:text="#{workspace.exceptions.history.empty}">No exception history yet.</p>
+<div class="table-scroll" th:unless="${#lists.isEmpty(historyExceptions)}">
+<table>
+<thead>
+<tr>
+<th th:text="#{workspace.exceptions.col.type}">Type</th>
+<th th:text="#{workspace.exceptions.col.target}">Target</th>
+<th th:text="#{workspace.exceptions.col.value}">Value</th>
+<th th:text="#{workspace.exceptions.col.reason}">Reason</th>
+<th th:text="#{workspace.exceptions.col.admin}">Admin</th>
+<th th:text="#{workspace.exceptions.col.created}">Created</th>
+<th th:text="#{workspace.exceptions.col.expires}">Expires</th>
+<th th:text="#{workspace.exceptions.col.removed}">Removed</th>
+</tr>
+</thead>
+<tbody>
+<tr th:each="ex : ${historyExceptions}">
+<td th:text="${ex.type()}">LEGAL_HOLD</td>
+<td th:text="${ex.targetType() + ': ' + ex.targetId()}">LOCATION: cafe</td>
+<td th:text="${ex.intValue() != null ? ex.intValue() + 'd' : '—'}">—</td>
+<td th:text="${ex.reason()}">Reason</td>
+<td th:text="${ex.createdBy()}">admin</td>
+<td th:text="${ex.createdAtFormatted()}">27/11/2026 12:00</td>
+<td th:text="${ex.expiresAtFormatted() != null ? ex.expiresAtFormatted() : '—'}">—</td>
+<td th:text="${ex.removedAtFormatted() != null ? ex.removedBy() + ' · ' + ex.removedAtFormatted() : (ex.active() ? #messages.msg('workspace.exceptions.status.active') : '—')}">—</td>
+</tr>
+</tbody>
+</table>
+</div>
+</section>
+</main>
+</div>
+</body>
+</html>

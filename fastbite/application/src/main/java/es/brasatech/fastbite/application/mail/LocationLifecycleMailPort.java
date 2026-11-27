@@ -37,4 +37,16 @@ public interface LocationLifecycleMailPort {
             String language) {
         sendLocationLifecycleNotice(ownerEmail, tenantId, action, scope, when, language);
     }
+
+    default void sendLocationLifecycleNotice(
+            String ownerEmail,
+            String tenantId,
+            Action action,
+            Scope scope,
+            Instant when,
+            Instant undoUntil,
+            String language,
+            boolean performedBySupport) {
+        sendLocationLifecycleNotice(ownerEmail, tenantId, action, scope, when, undoUntil, language);
+    }
 }

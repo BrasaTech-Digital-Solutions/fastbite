@@ -63,6 +63,7 @@ public class LocationLifecycleService {
             NAME_MISMATCH,
             HAS_TICKETS,
             ORDERS_IN_PROGRESS,
+            LEGAL_HOLD,
             PRODUCTION_UNREACHABLE,
             PRODUCTION_HAS_TICKETS,
             REDIRECT_TO_PRODUCTION
@@ -88,7 +89,25 @@ public class LocationLifecycleService {
             CLOSED,
             NAME_MISMATCH,
             SANDBOX_USE_DELETE,
-            ORDERS_IN_PROGRESS
+            ORDERS_IN_PROGRESS,
+            LEGAL_HOLD
+        }
+    }
+
+    public record OnBehalfResult(Outcome outcome, String customDomain, Instant eraseAfter) {
+        public OnBehalfResult(Outcome outcome, String customDomain) {
+            this(outcome, customDomain, null);
+        }
+
+        public enum Outcome {
+            DELETED,
+            CLOSED,
+            LEGAL_HOLD,
+            ORDERS_IN_PROGRESS,
+            ALREADY_CLOSED,
+            ALREADY_PENDING_DELETE,
+            NOT_FOUND,
+            PROTECTED_TENANT
         }
     }
 
@@ -103,6 +122,7 @@ public class LocationLifecycleService {
     private final SandboxDeletionSyncService sandboxDeletionSync;
     private final LocationLifecycleMailPort mailPort;
     private final LocationNameHoldPort nameHolds;
+    private final AdminExceptionService adminExceptions;
     private final Clock clock;
     private final ZoneId ordersTimeZone;
     private final int undoDays;
@@ -121,6 +141,7 @@ public class LocationLifecycleService {
             @Autowired(required = false) SandboxDeletionSyncService sandboxDeletionSync,
             @Autowired(required = false) LocationLifecycleMailPort mailPort,
             @Autowired(required = false) LocationNameHoldPort nameHolds,
+            @Autowired(required = false) AdminExceptionService adminExceptions,
             Clock clock,
             @Value("${fastbite.orders.time-zone:Europe/Madrid}") String ordersTimeZone,
             @Value("${fastbite.locations.undo-days:7}") int undoDays,
@@ -136,6 +157,7 @@ public class LocationLifecycleService {
         this.sandboxDeletionSync = sandboxDeletionSync;
         this.mailPort = mailPort;
         this.nameHolds = nameHolds;
+        this.adminExceptions = adminExceptions;
         this.clock = Objects.requireNonNull(clock, "clock");
         this.ordersTimeZone = ZoneId.of(ordersTimeZone == null || ordersTimeZone.isBlank() ? "Europe/Madrid" : ordersTimeZone);
         this.undoDays = Math.max(0, undoDays);
@@ -153,10 +175,31 @@ public class LocationLifecycleService {
             SandboxLinkPort sandboxLink,
             SandboxDeletionSyncService sandboxDeletionSync,
             LocationLifecycleMailPort mailPort,
+            LocationNameHoldPort nameHolds,
+            Clock clock,
+            String ordersTimeZone,
+            int undoDays,
+            int nameHoldDays) {
+        this(locations, deletionPort, billing, subscriptions, backups, environment,
+                link, sandboxLink, sandboxDeletionSync, mailPort, nameHolds, null, clock, ordersTimeZone,
+                undoDays, nameHoldDays);
+    }
+
+    public LocationLifecycleService(
+            TenantLocationService locations,
+            TenantDeletionPort deletionPort,
+            BillingPort billing,
+            SubscriptionService subscriptions,
+            TenantBackupRestorePort backups,
+            PlatformEnvironment environment,
+            PlatformLink link,
+            SandboxLinkPort sandboxLink,
+            SandboxDeletionSyncService sandboxDeletionSync,
+            LocationLifecycleMailPort mailPort,
             Clock clock,
             String ordersTimeZone) {
         this(locations, deletionPort, billing, subscriptions, backups, environment,
-                link, sandboxLink, sandboxDeletionSync, mailPort, null, clock, ordersTimeZone,
+                link, sandboxLink, sandboxDeletionSync, mailPort, null, null, clock, ordersTimeZone,
                 DEFAULT_UNDO_DAYS, DEFAULT_NAME_HOLD_DAYS);
     }
 
@@ -169,7 +212,7 @@ public class LocationLifecycleService {
             PlatformEnvironment environment,
             Clock clock) {
         this(locations, deletionPort, billing, subscriptions, backups, environment,
-                null, null, null, null, null, clock, "Europe/Madrid",
+                null, null, null, null, null, null, clock, "Europe/Madrid",
                 DEFAULT_UNDO_DAYS, DEFAULT_NAME_HOLD_DAYS);
     }
 
@@ -177,8 +220,20 @@ public class LocationLifecycleService {
         return undoDays;
     }
 
+    public int effectiveUndoDays(String tenantId) {
+        return adminExceptions != null ? adminExceptions.effectiveUndoDays(tenantId, undoDays) : undoDays;
+    }
+
     public int nameHoldDays() {
         return nameHoldDays;
+    }
+
+    public int effectiveNameHoldDays(String tenantId) {
+        return adminExceptions != null ? adminExceptions.effectiveNameHoldDays(tenantId, nameHoldDays) : nameHoldDays;
+    }
+
+    public boolean isUnderLegalHold(String tenantId, String ownerUsername) {
+        return adminExceptions != null && adminExceptions.isUnderLegalHold(tenantId, ownerUsername);
     }
 
     public String productionLocationsUrl() {
@@ -234,6 +289,9 @@ public class LocationLifecycleService {
     public DeleteResult deleteLocation(String ownerUsername, String tenantId, String confirmationName, String language) {
         requireOwner(ownerUsername, tenantId);
         requireNotClosed(tenantId);
+        if (isUnderLegalHold(tenantId, ownerUsername)) {
+            return new DeleteResult(DeleteResult.Outcome.LEGAL_HOLD, null);
+        }
 
         if (isLinkedSandbox()) {
             SandboxLinkPort.ProductionLocationStatus prodStatus;
@@ -271,7 +329,7 @@ public class LocationLifecycleService {
                 .orElse(null);
         String ownerEmail = resolveOwnerEmail(tenantId, ownerUsername);
         Instant now = clock.instant();
-        Instant eraseAfter = now.plus(undoDays, ChronoUnit.DAYS);
+        Instant eraseAfter = now.plus(effectiveUndoDays(tenantId), ChronoUnit.DAYS);
         // Prevent renewals/trial-end charges during the undo window without cancelling immediately;
         // remember prior cancel_at_period_end state so undo restores it verbatim.
         Boolean stripeWasCanceling = !environment.sandbox()
@@ -354,6 +412,10 @@ public class LocationLifecycleService {
             if (loc.isClosed() || deletionPort.isProtectedTenant(tenantId)) {
                 continue;
             }
+            if (isUnderLegalHold(tenantId, loc.ownerUsername())) {
+                log.info("Skipping scheduled erase of location '{}' due to active legal hold", tenantId);
+                continue;
+            }
             if (!locations.claimForErase(tenantId, now, staleBefore)) {
                 continue;
             }
@@ -365,8 +427,9 @@ public class LocationLifecycleService {
                         continue;
                     }
                     subscriptions.cancelSubscriptionImmediately(tenantId, loc.ownerUsername());
-                    if (nameHolds != null && nameHoldDays > 0) {
-                        nameHolds.hold(tenantId, loc.ownerUsername(), now.plus(nameHoldDays, ChronoUnit.DAYS), now);
+                    int holdDays = effectiveNameHoldDays(tenantId);
+                    if (nameHolds != null && holdDays > 0) {
+                        nameHolds.hold(tenantId, loc.ownerUsername(), now.plus(holdDays, ChronoUnit.DAYS), now);
                     }
                 }
                 deletionPort.deleteTenantCompletely(tenantId);
@@ -421,6 +484,9 @@ public class LocationLifecycleService {
     public CloseResult closeLocation(String ownerUsername, String tenantId, String confirmationName, String language) {
         requireOwner(ownerUsername, tenantId);
         requireNotClosed(tenantId);
+        if (isUnderLegalHold(tenantId, ownerUsername)) {
+            return new CloseResult(CloseResult.Outcome.LEGAL_HOLD, null);
+        }
         if (environment.sandbox()) {
             return new CloseResult(CloseResult.Outcome.SANDBOX_USE_DELETE, null);
         }
@@ -458,6 +524,92 @@ public class LocationLifecycleService {
 
         log.info("Owner '{}' permanently closed production location '{}'", ownerUsername, tenantId);
         return new CloseResult(CloseResult.Outcome.CLOSED, customDomain);
+    }
+
+    /**
+     * Deletes or permanently closes a location on the owner's behalf as FastBite support.
+     * Follows the exact same rules, checks, and emails as an owner-initiated action:
+     * legal hold blocks it, orders in progress block it, fiscal/paid activity forces permanent
+     * close (hard limit: never erases production fiscal records), and otherwise hides the
+     * location with the effective undo window. Both the audit record and owner email state
+     * that the action was performed by FastBite support, without exposing the admin's reason.
+     */
+    public OnBehalfResult deleteOnBehalf(String adminUsername, String tenantId, String reason, String language) {
+        if (adminExceptions == null) {
+            throw new IllegalStateException("Admin exception service is unavailable.");
+        }
+        String cleanAdmin = adminExceptions.requireAdmin(adminUsername);
+        String cleanReason = adminExceptions.validateReason(reason);
+        if (tenantId == null || tenantId.isBlank()) {
+            return new OnBehalfResult(OnBehalfResult.Outcome.NOT_FOUND, null);
+        }
+        TenantLocation loc = locations.getLocation(tenantId.strip()).orElse(null);
+        if (loc == null) {
+            return new OnBehalfResult(OnBehalfResult.Outcome.NOT_FOUND, null);
+        }
+        String resolvedTenant = loc.tenantId();
+        String ownerUsername = loc.ownerUsername();
+        if (deletionPort.isProtectedTenant(resolvedTenant)) {
+            return new OnBehalfResult(OnBehalfResult.Outcome.PROTECTED_TENANT, null);
+        }
+        if (loc.isClosed() || locations.isClosed(resolvedTenant) || subscriptions.isClosed(resolvedTenant)) {
+            return new OnBehalfResult(OnBehalfResult.Outcome.ALREADY_CLOSED, null);
+        }
+        if (loc.isPendingDelete()) {
+            return new OnBehalfResult(OnBehalfResult.Outcome.ALREADY_PENDING_DELETE, null);
+        }
+        if (isUnderLegalHold(resolvedTenant, ownerUsername)) {
+            return new OnBehalfResult(OnBehalfResult.Outcome.LEGAL_HOLD, null);
+        }
+        if (hasOrdersInProgressToday(resolvedTenant)) {
+            return new OnBehalfResult(OnBehalfResult.Outcome.ORDERS_IN_PROGRESS, null);
+        }
+
+        String lang = (language == null || language.isBlank()) ? "es" : language;
+        String ownerEmail = resolveOwnerEmail(resolvedTenant, ownerUsername);
+        Instant now = clock.instant();
+        boolean linkedProd = isLinkedProduction();
+
+        if (!environment.sandbox() && deletionPort.hasFiscalOrPaidActivity(resolvedTenant)) {
+            subscriptions.cancelSubscriptionAtPeriodEnd(resolvedTenant, ownerUsername);
+            backups.cleanTenantData(resolvedTenant);
+            billing.closeLocationData(resolvedTenant, now);
+            billing.updateLocked(resolvedTenant, acc -> acc.withLifecycle(
+                    acc.pausedSince(),
+                    acc.pauseNotifiedAt(),
+                    acc.warningNotifiedAt(),
+                    acc.contractEndedAt(),
+                    acc.closingStartedAt(),
+                    now));
+            if (linkedProd && sandboxDeletionSync != null) {
+                sandboxDeletionSync.deleteNowOrEnqueue(resolvedTenant, ownerUsername);
+            }
+            adminExceptions.recordDeleteOnBehalf(resolvedTenant, cleanReason, cleanAdmin);
+            LocationLifecycleMailPort.Scope scope = linkedProd
+                    ? LocationLifecycleMailPort.Scope.BOTH
+                    : LocationLifecycleMailPort.Scope.PRODUCTION;
+            sendNoticeQuietly(ownerEmail, resolvedTenant, LocationLifecycleMailPort.Action.CLOSED, scope, now, null, lang, true);
+            log.info("Platform admin '{}' closed production location '{}' on behalf of owner '{}'",
+                    cleanAdmin, resolvedTenant, ownerUsername);
+            return new OnBehalfResult(OnBehalfResult.Outcome.CLOSED, loc.customDomain(), null);
+        }
+
+        Instant eraseAfter = now.plus(effectiveUndoDays(resolvedTenant), ChronoUnit.DAYS);
+        Boolean stripeWasCanceling = !environment.sandbox()
+                ? subscriptions.pauseBillingForPendingDelete(resolvedTenant, ownerUsername)
+                : null;
+        locations.markPendingDelete(resolvedTenant, cleanAdmin, now, eraseAfter, stripeWasCanceling);
+        if (linkedProd && sandboxDeletionSync != null) {
+            sandboxDeletionSync.hideNowOrEnqueue(resolvedTenant, ownerUsername, eraseAfter);
+        }
+        adminExceptions.recordDeleteOnBehalf(resolvedTenant, cleanReason, cleanAdmin);
+        LocationLifecycleMailPort.Scope scope = environment.sandbox()
+                ? LocationLifecycleMailPort.Scope.SANDBOX
+                : (linkedProd ? LocationLifecycleMailPort.Scope.BOTH : LocationLifecycleMailPort.Scope.PRODUCTION);
+        sendNoticeQuietly(ownerEmail, resolvedTenant, LocationLifecycleMailPort.Action.DELETED, scope, now, eraseAfter, lang, true);
+        log.info("Platform admin '{}' hid {} location '{}' for deletion on behalf of owner '{}' (erase after {})",
+                cleanAdmin, environment.sandbox() ? "sandbox" : "production", resolvedTenant, ownerUsername, eraseAfter);
+        return new OnBehalfResult(OnBehalfResult.Outcome.DELETED, loc.customDomain(), eraseAfter);
     }
 
     public boolean hasOrdersInProgressToday(String tenantId) {
@@ -501,11 +653,25 @@ public class LocationLifecycleService {
             Instant when,
             Instant undoUntil,
             String language) {
+        sendNoticeQuietly(ownerEmail, tenantId, action, scope, when, undoUntil, language, false);
+    }
+
+    private void sendNoticeQuietly(
+            String ownerEmail,
+            String tenantId,
+            LocationLifecycleMailPort.Action action,
+            LocationLifecycleMailPort.Scope scope,
+            Instant when,
+            Instant undoUntil,
+            String language,
+            boolean performedBySupport) {
         if (mailPort == null || ownerEmail == null || !ownerEmail.contains("@")) {
             return;
         }
         try {
-            if (undoUntil != null) {
+            if (performedBySupport) {
+                mailPort.sendLocationLifecycleNotice(ownerEmail, tenantId, action, scope, when, undoUntil, language, true);
+            } else if (undoUntil != null) {
                 mailPort.sendLocationLifecycleNotice(ownerEmail, tenantId, action, scope, when, undoUntil, language);
             } else {
                 mailPort.sendLocationLifecycleNotice(ownerEmail, tenantId, action, scope, when, language);

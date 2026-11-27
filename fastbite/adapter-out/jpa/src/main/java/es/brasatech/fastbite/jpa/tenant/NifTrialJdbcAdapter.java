@@ -106,6 +106,34 @@ public class NifTrialJdbcAdapter implements NifTrialPort {
     }
 
     @Override
+    public NifTrial resetTrial(String nif, Instant now, int trialDays) {
+        String normalized = normalize(nif);
+        if (normalized == null) {
+            throw new IllegalArgumentException("NIF is required");
+        }
+        Instant endsAt = now.plus(trialDays, ChronoUnit.DAYS);
+        return transaction(source, c -> {
+            int updated = update(c,
+                    """
+                    UPDATE public.nif_trials
+                    SET trial_started_at = ?, trial_ends_at = ?, updated_at = ?
+                    WHERE nif = ?
+                    """,
+                    Timestamp.from(now), Timestamp.from(endsAt), Timestamp.from(now), normalized);
+            if (updated == 0) {
+                update(c,
+                        """
+                        INSERT INTO public.nif_trials (nif, trial_started_at, trial_ends_at, created_at, updated_at)
+                        VALUES (?, ?, ?, ?, ?)
+                        """,
+                        normalized, Timestamp.from(now), Timestamp.from(endsAt),
+                        Timestamp.from(now), Timestamp.from(now));
+            }
+            return new NifTrial(normalized, now, endsAt);
+        });
+    }
+
+    @Override
     public Optional<String> findNifForTenant(String tenantId) {
         if (tenantId == null || tenantId.isBlank()) {
             return Optional.empty();

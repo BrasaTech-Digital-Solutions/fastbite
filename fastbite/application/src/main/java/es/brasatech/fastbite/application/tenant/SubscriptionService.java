@@ -342,4 +342,44 @@ public class SubscriptionService {
                 admin.trim(), tenantId, extraDays, updated.trialEndsAt());
         return updated;
     }
+
+    public NifTrialPort.NifTrial resetNifTrial(String nif, String admin) {
+        if (!admins.isAdmin(admin)) {
+            throw new IllegalArgumentException("Only a platform administrator may reset a NIF trial.");
+        }
+        if (!environment.production() || nifTrials == null) {
+            throw new IllegalStateException("NIF trials are only available in production.");
+        }
+        Instant now = clock.instant();
+        NifTrialPort.NifTrial reset = nifTrials.resetTrial(nif, now, SubscriptionPlan.TRIAL_DAYS);
+        Instant effectiveStart = reset.trialEndsAt().minus(SubscriptionPlan.TRIAL_DAYS, ChronoUnit.DAYS);
+        for (String sibling : nifTrials.findTenantsForNif(reset.nif())) {
+            billing.setTrialStartedAt(sibling, effectiveStart);
+        }
+        log.info("Platform admin '{}' reset trial for NIF '{}' (new trial end: {})",
+                admin.trim(), reset.nif(), reset.trialEndsAt());
+        return reset;
+    }
+
+    public NifTrialPort.NifTrial grantNifTrialDays(String nif, String admin, int extraDays) {
+        if (!admins.isAdmin(admin)) {
+            throw new IllegalArgumentException("Only a platform administrator may extend a NIF trial.");
+        }
+        if (extraDays < 1 || extraDays > 365) {
+            throw new IllegalArgumentException("Trial extension must be between 1 and 365 days.");
+        }
+        if (!environment.production() || nifTrials == null) {
+            throw new IllegalStateException("NIF trials are only available in production.");
+        }
+        Instant now = clock.instant();
+        NifTrialPort.NifTrial updated = nifTrials.extendByDays(nif, extraDays, now)
+                .orElseGet(() -> nifTrials.startOrGet(nif, now, SubscriptionPlan.TRIAL_DAYS + extraDays));
+        Instant effectiveStart = updated.trialEndsAt().minus(SubscriptionPlan.TRIAL_DAYS, ChronoUnit.DAYS);
+        for (String sibling : nifTrials.findTenantsForNif(updated.nif())) {
+            billing.setTrialStartedAt(sibling, effectiveStart);
+        }
+        log.info("Platform admin '{}' granted {} extra trial days for NIF '{}' (new trial end: {})",
+                admin.trim(), extraDays, updated.nif(), updated.trialEndsAt());
+        return updated;
+    }
 }
