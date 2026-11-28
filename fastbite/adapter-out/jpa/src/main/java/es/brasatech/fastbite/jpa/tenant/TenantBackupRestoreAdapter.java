@@ -112,9 +112,26 @@ public class TenantBackupRestoreAdapter implements TenantBackupRestorePort {
 
     @Override
     public String computeProductionBundleHash(String tenantId) {
-        ByteArrayOutputStream baos = new ByteArrayOutputStream();
-        exportProductionBundle(tenantId, baos);
-        return computeProductionBundleHash(new ByteArrayInputStream(baos.toByteArray()));
+        Path tempZip = null;
+        try {
+            tempZip = Files.createTempFile("fastbite-bundle-hash-", ".zip");
+            try (OutputStream out = Files.newOutputStream(tempZip)) {
+                exportProductionBundle(tenantId, out);
+            }
+            try (InputStream in = Files.newInputStream(tempZip)) {
+                return computeProductionBundleHash(in);
+            }
+        } catch (IOException e) {
+            log.warn("Could not export bundle to compute hash for {}: {}", tenantId, e.getMessage());
+            return null;
+        } finally {
+            if (tempZip != null) {
+                try {
+                    Files.deleteIfExists(tempZip);
+                } catch (IOException ignored) {
+                }
+            }
+        }
     }
 
     @Override
@@ -129,7 +146,8 @@ public class TenantBackupRestoreAdapter implements TenantBackupRestorePort {
                     .enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS)
                     .build();
             byte[] dataJsonBytes = null;
-            TreeMap<String, byte[]> files = new TreeMap<>();
+            TreeMap<String, byte[]> entryDigests = new TreeMap<>();
+            byte[] buffer = new byte[16 * 1024];
             try (ZipInputStream zis = new ZipInputStream(bundleZipStream)) {
                 ZipEntry entry;
                 while ((entry = zis.getNextEntry()) != null) {
@@ -137,11 +155,16 @@ public class TenantBackupRestoreAdapter implements TenantBackupRestorePort {
                         continue;
                     }
                     String name = entry.getName();
-                    byte[] content = zis.readAllBytes();
                     if ("data.json".equals(name)) {
-                        dataJsonBytes = content;
+                        dataJsonBytes = zis.readAllBytes();
                     } else if (name != null && !name.isBlank()) {
-                        files.put(name, content);
+                        // Stream media/document bytes directly into a per-entry SHA-256 digest so large files stay off-heap.
+                        MessageDigest entryDigest = MessageDigest.getInstance("SHA-256");
+                        int read;
+                        while ((read = zis.read(buffer)) != -1) {
+                            entryDigest.update(buffer, 0, read);
+                        }
+                        entryDigests.put(name, entryDigest.digest());
                     }
                     zis.closeEntry();
                 }
@@ -157,7 +180,7 @@ public class TenantBackupRestoreAdapter implements TenantBackupRestorePort {
             digest.update("data.json\0".getBytes(StandardCharsets.UTF_8));
             digest.update(canonicalJson);
             digest.update((byte) '\n');
-            for (Map.Entry<String, byte[]> e : files.entrySet()) {
+            for (Map.Entry<String, byte[]> e : entryDigests.entrySet()) {
                 digest.update(e.getKey().getBytes(StandardCharsets.UTF_8));
                 digest.update((byte) 0);
                 digest.update(e.getValue());
@@ -189,19 +212,26 @@ public class TenantBackupRestoreAdapter implements TenantBackupRestorePort {
         }
         if (node.isArray()) {
             List<JsonNode> items = new ArrayList<>();
+            boolean allHaveId = node.size() > 1;
             for (JsonNode child : node) {
-                items.add(canonicalizeJson(child, mapper));
+                JsonNode canonicalChild = canonicalizeJson(child, mapper);
+                items.add(canonicalChild);
+                if (allHaveId && (!canonicalChild.isObject()
+                        || !canonicalChild.hasNonNull("id")
+                        || !canonicalChild.get("id").isTextual())) {
+                    allHaveId = false;
+                }
             }
-            List<Map.Entry<String, JsonNode>> keyed = new ArrayList<>(items.size());
+            ArrayNode result = mapper.createArrayNode();
+            if (allHaveId) {
+                // Sort entity tables (products, groups, customizations, tables, etc.) by their stable id
+                // while preserving any explicit order field inside each entity.
+                items.sort(java.util.Comparator.comparing(item -> item.get("id").asText()));
+            }
             for (JsonNode item : items) {
-                keyed.add(Map.entry(mapper.writeValueAsString(item), item));
+                result.add(item);
             }
-            keyed.sort(Map.Entry.comparingByKey());
-            ArrayNode sortedArr = mapper.createArrayNode();
-            for (var entry : keyed) {
-                sortedArr.add(entry.getValue());
-            }
-            return sortedArr;
+            return result;
         }
         return node;
     }

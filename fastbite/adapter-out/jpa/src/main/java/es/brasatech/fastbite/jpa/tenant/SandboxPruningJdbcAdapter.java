@@ -179,7 +179,8 @@ public class SandboxPruningJdbcAdapter implements SandboxPruningStore {
             + "promote_deadline_notified_at, last_hidden_at, last_undone_at, last_stage, next_action, next_action_at, "
             + "dry_run_would_action, dry_run_would_at, last_evaluated_at, "
             + "last_promoted_bundle_hash, archived_at, archive_expires_at, archive_path, archive_size_bytes, "
-            + "archive_sha256, dropped_at, restored_banner_pending, live_notified_at";
+            + "archive_sha256, dropped_at, restored_banner_pending, live_notified_at, "
+            + "wake_token, wake_expires_at, restored_archive_path, restored_archive_delete_after";
 
     @Override
     public Optional<SandboxPruningState> findState(String tenantId) {
@@ -379,8 +380,9 @@ public class SandboxPruningJdbcAdapter implements SandboxPruningStore {
     }
 
     @Override
-    public void markLiveDropped(
+    public boolean markLiveDropped(
             String tenantId,
+            Instant expectedLastLoginAt,
             Instant droppedAt,
             Instant liveNotifiedAt,
             Instant evaluatedAt,
@@ -394,7 +396,8 @@ public class SandboxPruningJdbcAdapter implements SandboxPruningStore {
         sql.append("last_stage = ?, next_action = ?, next_action_at = NULL, "
                 + "dry_run_would_action = NULL, dry_run_would_at = NULL, last_evaluated_at = ?, "
                 + "claim_token = NULL, claim_expires_at = NULL "
-                + "WHERE tenant_id = ? AND claim_token = ?");
+                + "WHERE tenant_id = ? AND claim_token = ? AND ");
+        sql.append(expectedLastLoginAt == null ? "last_login_at IS NULL" : "last_login_at = ?");
         try (Connection c = dataSource.getConnection();
              PreparedStatement ps = c.prepareStatement(sql.toString())) {
             int idx = 1;
@@ -406,16 +409,20 @@ public class SandboxPruningJdbcAdapter implements SandboxPruningStore {
             ps.setString(idx++, SandboxPruningAction.NONE.name());
             setTimestamp(ps, idx++, evaluatedAt);
             ps.setString(idx++, tenantId);
-            ps.setString(idx, claimToken);
-            ps.executeUpdate();
+            ps.setString(idx++, claimToken);
+            if (expectedLastLoginAt != null) {
+                setTimestamp(ps, idx, expectedLastLoginAt);
+            }
+            return ps.executeUpdate() == 1;
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to mark live sandbox dropped for " + tenantId, e);
         }
     }
 
     @Override
-    public void markLiveArchived(
+    public boolean markLiveArchived(
             String tenantId,
+            Instant expectedLastLoginAt,
             Instant archivedAt,
             Instant archiveExpiresAt,
             String archivePath,
@@ -434,7 +441,8 @@ public class SandboxPruningJdbcAdapter implements SandboxPruningStore {
         sql.append("last_stage = ?, next_action = ?, next_action_at = ?, "
                 + "dry_run_would_action = NULL, dry_run_would_at = NULL, last_evaluated_at = ?, "
                 + "claim_token = NULL, claim_expires_at = NULL "
-                + "WHERE tenant_id = ? AND claim_token = ?");
+                + "WHERE tenant_id = ? AND claim_token = ? AND ");
+        sql.append(expectedLastLoginAt == null ? "last_login_at IS NULL" : "last_login_at = ?");
         try (Connection c = dataSource.getConnection();
              PreparedStatement ps = c.prepareStatement(sql.toString())) {
             int idx = 1;
@@ -452,8 +460,11 @@ public class SandboxPruningJdbcAdapter implements SandboxPruningStore {
             setTimestamp(ps, idx++, archiveExpiresAt);
             setTimestamp(ps, idx++, evaluatedAt);
             ps.setString(idx++, tenantId);
-            ps.setString(idx, claimToken);
-            ps.executeUpdate();
+            ps.setString(idx++, claimToken);
+            if (expectedLastLoginAt != null) {
+                setTimestamp(ps, idx, expectedLastLoginAt);
+            }
+            return ps.executeUpdate() == 1;
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to mark live sandbox archived for " + tenantId, e);
         }
@@ -483,14 +494,46 @@ public class SandboxPruningJdbcAdapter implements SandboxPruningStore {
     }
 
     @Override
-    public void markAwakeFromRebuild(String tenantId, String promotedBundleHash, Instant now) {
+    public boolean claimWake(String tenantId, String wakeToken, Instant now, Instant expiresAt) {
+        String sql = "UPDATE public.sandbox_pruning_state SET wake_token = ?, wake_expires_at = ? "
+                + "WHERE tenant_id = ? AND (dropped_at IS NOT NULL OR archived_at IS NOT NULL) "
+                + "AND (wake_expires_at IS NULL OR wake_expires_at <= ?)";
+        try (Connection c = dataSource.getConnection();
+             PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, wakeToken);
+            setTimestamp(ps, 2, expiresAt);
+            ps.setString(3, tenantId);
+            setTimestamp(ps, 4, now);
+            return ps.executeUpdate() == 1;
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to claim sandbox wake lock for " + tenantId, e);
+        }
+    }
+
+    @Override
+    public void releaseWake(String tenantId, String wakeToken) {
+        String sql = "UPDATE public.sandbox_pruning_state SET wake_token = NULL, wake_expires_at = NULL "
+                + "WHERE tenant_id = ? AND wake_token = ?";
+        try (Connection c = dataSource.getConnection();
+             PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, tenantId);
+            ps.setString(2, wakeToken);
+            ps.executeUpdate();
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to release sandbox wake lock for " + tenantId, e);
+        }
+    }
+
+    @Override
+    public boolean markAwakeFromRebuild(String tenantId, String wakeToken, String promotedBundleHash, Instant now) {
         String sql = "UPDATE public.sandbox_pruning_state SET "
                 + "dropped_at = NULL, archived_at = NULL, archive_expires_at = NULL, archive_path = NULL, "
                 + "archive_size_bytes = NULL, archive_sha256 = NULL, live_notified_at = NULL, "
+                + "wake_token = NULL, wake_expires_at = NULL, "
                 + "restored_banner_pending = FALSE, last_promoted_bundle_hash = ?, "
                 + "last_login_at = ?, last_stage = ?, next_action = ?, next_action_at = NULL, "
                 + "dry_run_would_action = NULL, dry_run_would_at = NULL "
-                + "WHERE tenant_id = ?";
+                + "WHERE tenant_id = ? AND wake_token = ?";
         try (Connection c = dataSource.getConnection();
              PreparedStatement ps = c.prepareStatement(sql)) {
             if (promotedBundleHash == null || promotedBundleHash.isBlank()) {
@@ -502,30 +545,78 @@ public class SandboxPruningJdbcAdapter implements SandboxPruningStore {
             ps.setString(3, SandboxPruningStage.PROMOTED.name());
             ps.setString(4, SandboxPruningAction.NONE.name());
             ps.setString(5, tenantId);
-            ps.executeUpdate();
+            ps.setString(6, wakeToken);
+            return ps.executeUpdate() == 1;
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to mark sandbox awake after rebuild for " + tenantId, e);
         }
     }
 
     @Override
-    public void markAwakeFromArchive(String tenantId, Instant now) {
+    public boolean markAwakeFromArchive(
+            String tenantId,
+            String wakeToken,
+            String restoredArchivePath,
+            Instant deleteAfter,
+            Instant now) {
         String sql = "UPDATE public.sandbox_pruning_state SET "
                 + "dropped_at = NULL, archived_at = NULL, archive_expires_at = NULL, archive_path = NULL, "
                 + "archive_size_bytes = NULL, archive_sha256 = NULL, live_notified_at = NULL, "
+                + "wake_token = NULL, wake_expires_at = NULL, "
+                + "restored_archive_path = ?, restored_archive_delete_after = ?, "
                 + "restored_banner_pending = TRUE, "
                 + "last_login_at = ?, last_stage = ?, next_action = ?, next_action_at = NULL, "
                 + "dry_run_would_action = NULL, dry_run_would_at = NULL "
-                + "WHERE tenant_id = ?";
+                + "WHERE tenant_id = ? AND wake_token = ?";
+        try (Connection c = dataSource.getConnection();
+             PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, restoredArchivePath);
+            setTimestamp(ps, 2, deleteAfter);
+            setTimestamp(ps, 3, now);
+            ps.setString(4, SandboxPruningStage.PROMOTED.name());
+            ps.setString(5, SandboxPruningAction.NONE.name());
+            ps.setString(6, tenantId);
+            ps.setString(7, wakeToken);
+            return ps.executeUpdate() == 1;
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to mark sandbox awake after archive restore for " + tenantId, e);
+        }
+    }
+
+    @Override
+    public List<RestoredArchiveCleanup> findExpiredRestoredArchives(Instant now, int limit) {
+        int safeLimit = Math.max(1, Math.min(limit, 100));
+        String sql = "SELECT tenant_id, restored_archive_path FROM public.sandbox_pruning_state "
+                + "WHERE restored_archive_path IS NOT NULL AND restored_archive_delete_after IS NOT NULL "
+                + "AND restored_archive_delete_after <= ? "
+                + "ORDER BY restored_archive_delete_after ASC FETCH FIRST " + safeLimit + " ROWS ONLY";
+        List<RestoredArchiveCleanup> out = new ArrayList<>();
         try (Connection c = dataSource.getConnection();
              PreparedStatement ps = c.prepareStatement(sql)) {
             setTimestamp(ps, 1, now);
-            ps.setString(2, SandboxPruningStage.PROMOTED.name());
-            ps.setString(3, SandboxPruningAction.NONE.name());
-            ps.setString(4, tenantId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    out.add(new RestoredArchiveCleanup(rs.getString(1), rs.getString(2)));
+                }
+            }
+            return out;
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to list expired restored sandbox archives", e);
+        }
+    }
+
+    @Override
+    public void clearRestoredArchive(String tenantId, String expectedArchivePath) {
+        String sql = "UPDATE public.sandbox_pruning_state "
+                + "SET restored_archive_path = NULL, restored_archive_delete_after = NULL "
+                + "WHERE tenant_id = ? AND restored_archive_path = ?";
+        try (Connection c = dataSource.getConnection();
+             PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, tenantId);
+            ps.setString(2, expectedArchivePath);
             ps.executeUpdate();
         } catch (SQLException e) {
-            throw new IllegalStateException("Failed to mark sandbox awake after archive restore for " + tenantId, e);
+            throw new IllegalStateException("Failed to clear restored archive metadata for " + tenantId, e);
         }
     }
 
@@ -574,6 +665,7 @@ public class SandboxPruningJdbcAdapter implements SandboxPruningStore {
                             + "  WHERE s.tenant_id NOT IN ('default', 'kebab', 'public') "
                             + "    AND EXISTS (SELECT 1 FROM public.tenant_locations l WHERE l.tenant_id = s.tenant_id) "
                             + "    AND (s.claim_expires_at IS NULL OR s.claim_expires_at <= ?) "
+                            + "    AND (s.wake_expires_at IS NULL OR s.wake_expires_at <= ?) "
                             + "    AND (s.last_evaluated_at IS NULL OR s.last_evaluated_at < ?) "
                             + "  ORDER BY s.last_evaluated_at NULLS FIRST, s.tenant_id ASC "
                             + "  LIMIT ? FOR UPDATE SKIP LOCKED"
@@ -582,8 +674,9 @@ public class SandboxPruningJdbcAdapter implements SandboxPruningStore {
                         ps.setString(1, claimToken);
                         ps.setTimestamp(2, Timestamp.from(expiresAt));
                         ps.setTimestamp(3, Timestamp.from(now));
-                        ps.setTimestamp(4, Timestamp.from(evaluateBefore));
-                        ps.setInt(5, safeLimit);
+                        ps.setTimestamp(4, Timestamp.from(now));
+                        ps.setTimestamp(5, Timestamp.from(evaluateBefore));
+                        ps.setInt(6, safeLimit);
                         try (ResultSet rs = ps.executeQuery()) {
                             while (rs.next()) {
                                 claimed.add(rs.getString(1));
@@ -595,12 +688,14 @@ public class SandboxPruningJdbcAdapter implements SandboxPruningStore {
                             + "WHERE s.tenant_id NOT IN ('default', 'kebab', 'public') "
                             + "  AND EXISTS (SELECT 1 FROM public.tenant_locations l WHERE l.tenant_id = s.tenant_id) "
                             + "  AND (s.claim_expires_at IS NULL OR s.claim_expires_at <= ?) "
+                            + "  AND (s.wake_expires_at IS NULL OR s.wake_expires_at <= ?) "
                             + "  AND (s.last_evaluated_at IS NULL OR s.last_evaluated_at < ?) "
                             + "ORDER BY s.last_evaluated_at NULLS FIRST, s.tenant_id ASC "
                             + "FETCH FIRST " + safeLimit + " ROWS ONLY FOR UPDATE SKIP LOCKED";
                     try (PreparedStatement ps = c.prepareStatement(selectSql)) {
                         ps.setTimestamp(1, Timestamp.from(now));
-                        ps.setTimestamp(2, Timestamp.from(evaluateBefore));
+                        ps.setTimestamp(2, Timestamp.from(now));
+                        ps.setTimestamp(3, Timestamp.from(evaluateBefore));
                         try (ResultSet rs = ps.executeQuery()) {
                             while (rs.next()) {
                                 claimed.add(rs.getString(1));
@@ -727,7 +822,11 @@ public class SandboxPruningJdbcAdapter implements SandboxPruningStore {
                 rs.getString(20),
                 toInstant(rs.getTimestamp(21)),
                 rs.getBoolean(22),
-                toInstant(rs.getTimestamp(23)));
+                toInstant(rs.getTimestamp(23)),
+                rs.getString(24),
+                toInstant(rs.getTimestamp(25)),
+                rs.getString(26),
+                toInstant(rs.getTimestamp(27)));
     }
 
     private static SandboxPruningStage parseStage(String value) {

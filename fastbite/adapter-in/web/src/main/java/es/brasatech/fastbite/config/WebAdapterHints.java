@@ -323,6 +323,7 @@ public class WebAdapterHints implements RuntimeHintsRegistrar {
         hints.reflection().registerType(TypeReference.of(SandboxPruningService.WakeResult.class), MemberCategory.values());
         hints.reflection().registerType(TypeReference.of(SandboxArchiveStoragePort.StoredArchive.class), MemberCategory.values());
         hints.reflection().registerType(TypeReference.of(SandboxPruningStore.EvaluationUpdate.class), MemberCategory.values());
+        hints.reflection().registerType(TypeReference.of(SandboxPruningStore.RestoredArchiveCleanup.class), MemberCategory.values());
         hints.reflection().registerType(TypeReference.of(PlatformSandboxPruningController.LocationRow.class), MemberCategory.values());
         hints.reflection().registerType(TypeReference.of(PlatformSandboxPruningController.AuditRow.class), MemberCategory.values());
     }

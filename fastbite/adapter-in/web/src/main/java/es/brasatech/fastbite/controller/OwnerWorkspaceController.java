@@ -145,7 +145,15 @@ public class OwnerWorkspaceController {
         if (environment.sandbox() && sandboxPruning != null && selected != null
                 && !selected.isClosed() && !selected.isPendingDelete()) {
             var wake = sandboxPruning.ensureAwake(selected.tenantId(), owner.getName());
-            if (wake == SandboxPruningService.WakeResult.FAILED) {
+            if (wake == SandboxPruningService.WakeResult.IN_PROGRESS) {
+                model.addAttribute("notice", messages.getMessage(
+                        "sandbox.pruning.restore.in_progress",
+                        null,
+                        "Restoring your sandbox, please reload in a few seconds.",
+                        locale));
+                selected = null;
+                area = "restaurants";
+            } else if (wake == SandboxPruningService.WakeResult.FAILED) {
                 model.addAttribute("error", messages.getMessage(
                         "sandbox.pruning.restore.error",
                         null,

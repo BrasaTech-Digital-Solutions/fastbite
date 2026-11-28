@@ -2,10 +2,12 @@ package es.brasatech.fastbite.security;
 
 import es.brasatech.fastbite.application.office.UserService;
 import es.brasatech.fastbite.application.platform.PlatformLink;
+import es.brasatech.fastbite.application.tenant.SandboxPruningService;
 import es.brasatech.fastbite.application.tenant.TenantLocationService;
 import es.brasatech.fastbite.domain.tenant.TenantContext;
 import es.brasatech.fastbite.domain.user.UserDto;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.security.core.userdetails.UserDetailsService;
@@ -29,17 +31,32 @@ public class UserDetailsServiceImpl implements UserDetailsService {
     private final UserService userService;
     private final TenantLocationService tenantLocationService;
     private final boolean ownersEnterThroughProduction;
+    private final SandboxPruningService sandboxPruning;
 
+    @Autowired
     public UserDetailsServiceImpl(UserService userService, TenantLocationService tenantLocationService,
-            PlatformLink link) {
+            PlatformLink link, @Autowired(required = false) SandboxPruningService sandboxPruning) {
         this.userService = userService;
         this.tenantLocationService = tenantLocationService;
         this.ownersEnterThroughProduction = link.linkedSandbox();
+        this.sandboxPruning = sandboxPruning;
+    }
+
+    public UserDetailsServiceImpl(UserService userService, TenantLocationService tenantLocationService,
+            PlatformLink link) {
+        this(userService, tenantLocationService, link, null);
     }
 
     @Override
     public UserDetails loadUserByUsername(String username) throws UsernameNotFoundException {
         String tenantId = TenantContext.getCurrentTenant();
+        if (tenantId != null && sandboxPruning != null && sandboxPruning.isSleeping(tenantId)) {
+            SandboxPruningService.WakeResult wake = inPlatformSchema(() -> sandboxPruning.ensureAwake(tenantId, null));
+            if (wake == SandboxPruningService.WakeResult.IN_PROGRESS
+                    || wake == SandboxPruningService.WakeResult.FAILED) {
+                throw new UsernameNotFoundException("Sandbox is waking up: " + tenantId);
+            }
+        }
         Optional<UserDto> platformUser = inPlatformSchema(() -> userService.findByUsername(username));
         // Preserve existing restaurant usernames, including legacy names containing @.
         if (platformUser.isEmpty() && tenantId != null) {

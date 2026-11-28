@@ -68,12 +68,50 @@ public class TenantAccessFilter extends OncePerRequestFilter {
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
+        String currentTenant = TenantContext.getCurrentTenant();
+        String path = request.getRequestURI().substring(request.getContextPath().length());
+        boolean exemptPath = path.equals("/error") || path.equals("/login") || path.equals("/logout")
+                || path.startsWith("/css/") || path.startsWith("/js/") || path.startsWith("/images/");
+
+        // Never allow any route (owner, staff, or direct /{tenant}/...) to hit a dropped sleeping sandbox schema.
+        if (!exemptPath && currentTenant != null && sandboxPruning != null && sandboxPruning.isSleeping(currentTenant)) {
+            Authentication existingAuth = SecurityContextHolder.getContext().getAuthentication();
+            boolean isOwnerOfTenant = existingAuth != null && existingAuth.isAuthenticated()
+                    && !(existingAuth instanceof AnonymousAuthenticationToken)
+                    && existingAuth.getPrincipal() instanceof TenantUser u && u.isPlatformAccount()
+                    && tenantLocationService.isOwnerOf(u.getUsername(), currentTenant);
+            if (isOwnerOfTenant && !TenantContextFilter.isApiOrJsonRequest(request)) {
+                response.sendRedirect(request.getContextPath() + "/owner/console?location=" + currentTenant);
+                return;
+            }
+            String prevTenant = TenantContext.getCurrentTenant();
+            TenantContext.clear();
+            SandboxPruningService.WakeResult wake;
+            try {
+                wake = sandboxPruning.ensureAwake(currentTenant, null);
+            } finally {
+                if (prevTenant != null) {
+                    TenantContext.setCurrentTenant(prevTenant);
+                }
+            }
+            if (wake == SandboxPruningService.WakeResult.IN_PROGRESS
+                    || wake == SandboxPruningService.WakeResult.FAILED) {
+                response.setStatus(HttpServletResponse.SC_SERVICE_UNAVAILABLE);
+                response.setHeader("Retry-After", "5");
+                if (TenantContextFilter.isApiOrJsonRequest(request)) {
+                    response.setContentType("application/json;charset=UTF-8");
+                    response.getWriter().write("{\"status\":\"waking\",\"message\":\"Restoring sandbox, please reload in a few seconds\"}");
+                } else {
+                    response.setContentType("text/plain;charset=UTF-8");
+                    response.getWriter().write("Restaurando tu sandbox, recarga en unos segundos / Restoring your sandbox, please reload in a few seconds.");
+                }
+                return;
+            }
+        }
+
         Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
         if (authentication != null && authentication.isAuthenticated()
                 && !(authentication instanceof AnonymousAuthenticationToken)) {
-            String path = request.getRequestURI().substring(request.getContextPath().length());
-            boolean exemptPath = path.equals("/error") || path.equals("/login") || path.equals("/logout")
-                    || path.startsWith("/css/") || path.startsWith("/js/") || path.startsWith("/images/");
             if (!exemptPath && authentication.getPrincipal() instanceof TenantUser user && !user.isPlatformAccount()) {
                 String homeTenant = user.getHomeTenantId();
                 boolean active = homeTenant != null && (routingResolver != null

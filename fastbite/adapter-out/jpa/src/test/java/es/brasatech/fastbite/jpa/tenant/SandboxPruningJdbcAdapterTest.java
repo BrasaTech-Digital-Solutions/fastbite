@@ -193,7 +193,10 @@ class SandboxPruningJdbcAdapterTest {
         List<String> claimed = adapter.claimBatch("tok-a", t0, t0.plus(15, ChronoUnit.MINUTES), t0.minus(6, ChronoUnit.HOURS), 20);
         assertThat(claimed).containsExactly("bistro");
         Instant exp = t0.plus(365, ChronoUnit.DAYS);
-        adapter.markLiveArchived("bistro", t0, exp, "bistro/arch1.zip", 4096L, "sha256hex", t0, t0, t0, "tok-a");
+        // Wrong claim token or mismatched last_login_at MUST return false!
+        assertThat(adapter.markLiveArchived("bistro", null, t0, exp, "bistro/bad.zip", 10L, "sha", t0, t0, t0, "wrong-tok")).isFalse();
+        assertThat(adapter.markLiveArchived("bistro", t0.minusSeconds(1), t0, exp, "bistro/bad.zip", 10L, "sha", t0, t0, t0, "tok-a")).isFalse();
+        assertThat(adapter.markLiveArchived("bistro", null, t0, exp, "bistro/arch1.zip", 4096L, "sha256hex", t0, t0, t0, "tok-a")).isTrue();
 
         SandboxPruningState archived = adapter.findState("bistro").orElseThrow();
         assertThat(archived.isArchived()).isTrue();
@@ -203,11 +206,26 @@ class SandboxPruningJdbcAdapterTest {
         assertThat(archived.archiveExpiresAt()).isEqualTo(exp);
         assertThat(archived.lastStage()).isEqualTo(SandboxPruningStage.ARCHIVED);
 
-        adapter.markAwakeFromArchive("bistro", t0.plus(1, ChronoUnit.DAYS));
+        // Multi-instance wake lock: first caller wins, second caller loses, and claimBatch skips active wake!
+        Instant tWake = t0.plus(1, ChronoUnit.DAYS);
+        assertThat(adapter.claimWake("bistro", "wake-1", tWake, tWake.plus(5, ChronoUnit.MINUTES))).isTrue();
+        assertThat(adapter.claimWake("bistro", "wake-2", tWake.plusSeconds(1), tWake.plus(6, ChronoUnit.MINUTES))).isFalse();
+        assertThat(adapter.claimBatch("tok-job", tWake.plusSeconds(2), tWake.plus(15, ChronoUnit.MINUTES), tWake.minus(6, ChronoUnit.HOURS), 20)).isEmpty();
+
+        // Wrong wake_token cannot mark awake; winning wake_token marks awake and schedules 7-day zip cleanup!
+        Instant deleteAfter = tWake.plus(7, ChronoUnit.DAYS);
+        assertThat(adapter.markAwakeFromArchive("bistro", "wake-2", "bistro/arch1.zip", deleteAfter, tWake)).isFalse();
+        assertThat(adapter.markAwakeFromArchive("bistro", "wake-1", "bistro/arch1.zip", deleteAfter, tWake)).isTrue();
         SandboxPruningState awake = adapter.findState("bistro").orElseThrow();
         assertThat(awake.isArchived()).isFalse();
         assertThat(awake.isSleeping()).isFalse();
         assertThat(awake.restoredBannerPending()).isTrue();
+        assertThat(awake.restoredArchivePath()).isEqualTo("bistro/arch1.zip");
+        assertThat(adapter.findExpiredRestoredArchives(deleteAfter.minusSeconds(1), 10)).isEmpty();
+        assertThat(adapter.findExpiredRestoredArchives(deleteAfter, 10))
+                .containsExactly(new SandboxPruningStore.RestoredArchiveCleanup("bistro", "bistro/arch1.zip"));
+        adapter.clearRestoredArchive("bistro", "bistro/arch1.zip");
+        assertThat(adapter.findExpiredRestoredArchives(deleteAfter.plusSeconds(1), 10)).isEmpty();
 
         assertThat(adapter.consumeRestoredBanner("bistro")).isTrue();
         assertThat(adapter.consumeRestoredBanner("bistro")).isFalse();

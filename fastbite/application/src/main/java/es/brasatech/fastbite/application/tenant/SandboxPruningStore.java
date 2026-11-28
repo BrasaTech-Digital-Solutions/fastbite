@@ -57,19 +57,35 @@ public interface SandboxPruningStore {
 
     void deleteState(String tenantId);
 
+    record RestoredArchiveCleanup(String tenantId, String archivePath) {
+    }
+
     default void recordPromotedBundleHash(String tenantId, String bundleHash) {
     }
 
-    default void markLiveDropped(
+    /**
+     * Atomically records a live-idle drop ONLY IF {@code claim_token} still matches AND
+     * {@code last_login_at} has not changed since {@code expectedLastLoginAt}. Returns {@code true}
+     * only when exactly 1 row was updated; callers MUST NOT drop the schema unless this returns {@code true}.
+     */
+    default boolean markLiveDropped(
             String tenantId,
+            Instant expectedLastLoginAt,
             Instant droppedAt,
             Instant liveNotifiedAt,
             Instant evaluatedAt,
             String claimToken) {
+        return false;
     }
 
-    default void markLiveArchived(
+    /**
+     * Atomically records a verified archive + drop ONLY IF {@code claim_token} still matches AND
+     * {@code last_login_at} has not changed since {@code expectedLastLoginAt}. Returns {@code true}
+     * only when exactly 1 row was updated; callers MUST delete the new zip and abort if this returns {@code false}.
+     */
+    default boolean markLiveArchived(
             String tenantId,
+            Instant expectedLastLoginAt,
             Instant archivedAt,
             Instant archiveExpiresAt,
             String archivePath,
@@ -79,6 +95,7 @@ public interface SandboxPruningStore {
             Instant liveNotifiedAt,
             Instant evaluatedAt,
             String claimToken) {
+        return false;
     }
 
     default void markArchiveExpired(
@@ -88,10 +105,35 @@ public interface SandboxPruningStore {
             String claimToken) {
     }
 
-    default void markAwakeFromRebuild(String tenantId, String promotedBundleHash, Instant now) {
+    /**
+     * Multi-instance DB wake lock: claims a sleeping location for wake-up so only one instance
+     * restores or rebuilds at a time. Returns {@code true} only if this caller won the lock.
+     */
+    default boolean claimWake(String tenantId, String wakeToken, Instant now, Instant expiresAt) {
+        return false;
     }
 
-    default void markAwakeFromArchive(String tenantId, Instant now) {
+    default void releaseWake(String tenantId, String wakeToken) {
+    }
+
+    default boolean markAwakeFromRebuild(String tenantId, String wakeToken, String promotedBundleHash, Instant now) {
+        return false;
+    }
+
+    default boolean markAwakeFromArchive(
+            String tenantId,
+            String wakeToken,
+            String restoredArchivePath,
+            Instant deleteAfter,
+            Instant now) {
+        return false;
+    }
+
+    default List<RestoredArchiveCleanup> findExpiredRestoredArchives(Instant now, int limit) {
+        return List.of();
+    }
+
+    default void clearRestoredArchive(String tenantId, String expectedArchivePath) {
     }
 
     default boolean consumeRestoredBanner(String tenantId) {

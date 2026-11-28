@@ -56,6 +56,9 @@ public class SandboxPruningService {
     private static final Logger log = LoggerFactory.getLogger(SandboxPruningService.class);
 
     public static final Duration CLAIM_LEASE = Duration.ofMinutes(15);
+    public static final Duration WAKE_LEASE = Duration.ofMinutes(5);
+    public static final Duration RESTORED_ARCHIVE_GRACE = Duration.ofDays(7);
+    public static final Duration ARCHIVE_TENANT_BUDGET = Duration.ofSeconds(30);
     public static final Duration EVALUATION_COOLDOWN = Duration.ofHours(6);
     public static final Duration ACTIVITY_THROTTLE = Duration.ofHours(24);
     public static final int DEFAULT_BATCH_SIZE = 20;
@@ -78,6 +81,7 @@ public class SandboxPruningService {
         ALREADY_AWAKE,
         REBUILT_FROM_PRODUCTION,
         RESTORED_FROM_ARCHIVE,
+        IN_PROGRESS,
         FAILED
     }
 
@@ -173,7 +177,6 @@ public class SandboxPruningService {
     private final TenantBackupRestorePort backupRestorePort;
     private final SandboxArchiveStoragePort archiveStorage;
     private final ConcurrentHashMap<String, Instant> recentActivity = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<String, Object> wakeLocks = new ConcurrentHashMap<>();
 
     @Autowired
     public SandboxPruningService(
@@ -326,11 +329,28 @@ public class SandboxPruningService {
         }
         String clean = tenantId.strip();
         recentActivity.remove(clean);
-        wakeLocks.remove(clean);
         try {
+            if (archiveStorage != null) {
+                store.findState(clean).ifPresent(state -> {
+                    deleteArchiveQuietly(state.archivePath(), clean);
+                    deleteArchiveQuietly(state.restoredArchivePath(), clean);
+                });
+            }
             store.deleteState(clean);
         } catch (RuntimeException e) {
             log.warn("Could not delete sandbox pruning state for '{}': {}", clean, e.getMessage());
+        }
+    }
+
+    private void deleteArchiveQuietly(String archivePath, String tenantId) {
+        if (archivePath == null || archivePath.isBlank() || archiveStorage == null) {
+            return;
+        }
+        try {
+            archiveStorage.deleteArchive(archivePath);
+        } catch (IOException | RuntimeException e) {
+            log.warn("Could not delete sandbox archive '{}' for erased location '{}': {}",
+                    archivePath, tenantId, e.getMessage());
         }
     }
 
@@ -392,11 +412,13 @@ public class SandboxPruningService {
     }
 
     /**
-     * Wakes a sleeping (dropped or archived) live sandbox location when the owner opens it:
+     * Wakes a sleeping (dropped or archived) live sandbox location when the owner or staff opens it,
+     * coordinated across instances via a DB wake claim ({@code wake_token}, {@code wake_expires_at}):
      * <ul>
+     *   <li>If another instance already holds the wake claim, returns {@link WakeResult#IN_PROGRESS}.</li>
      *   <li>If archived: verifies the archive, recreates the schema, restores from the archive, sets the
-     *       one-time restored banner flag, and deletes the archive only after restore succeeds. On any failure,
-     *       keeps the archive completely intact and returns {@link WakeResult#FAILED}.</li>
+     *       one-time restored banner flag, and schedules the zip for delayed cleanup after 7 days (never
+     *       deleting at wake time). On failure, releases the wake claim and keeps the archive intact.</li>
      *   <li>If dropped without archive: fetches production's current setup bundle over the existing signed link,
      *       recreates the schema, imports the bundle, and records the new promoted bundle hash.</li>
      * </ul>
@@ -410,23 +432,30 @@ public class SandboxPruningService {
         if (initial == null || !initial.isSleeping()) {
             return WakeResult.ALREADY_AWAKE;
         }
-        Object lock = wakeLocks.computeIfAbsent(clean, k -> new Object());
-        synchronized (lock) {
-            SandboxPruningState state = store.findState(clean).orElse(null);
-            if (state == null || !state.isSleeping()) {
+        Instant now = clock.instant();
+        String wakeToken = UUID.randomUUID().toString();
+        if (!store.claimWake(clean, wakeToken, now, now.plus(WAKE_LEASE))) {
+            SandboxPruningState recheck = store.findState(clean).orElse(null);
+            if (recheck == null || !recheck.isSleeping()) {
                 return WakeResult.ALREADY_AWAKE;
             }
-            Instant now = clock.instant();
-            if (state.isArchived()) {
-                return restoreFromArchive(clean, state, now);
-            }
-            return rebuildFromProduction(clean, ownerUsername, now);
+            return WakeResult.IN_PROGRESS;
         }
+        SandboxPruningState state = store.findState(clean).orElse(null);
+        if (state == null || !state.isSleeping()) {
+            store.releaseWake(clean, wakeToken);
+            return WakeResult.ALREADY_AWAKE;
+        }
+        if (state.isArchived()) {
+            return restoreFromArchive(clean, state, wakeToken, now);
+        }
+        return rebuildFromProduction(clean, ownerUsername, wakeToken, now);
     }
 
-    private WakeResult restoreFromArchive(String tenantId, SandboxPruningState state, Instant now) {
+    private WakeResult restoreFromArchive(String tenantId, SandboxPruningState state, String wakeToken, Instant now) {
         if (archiveStorage == null || backupRestorePort == null) {
             log.error("Cannot restore archived sandbox '{}': archive storage or backup port unavailable", tenantId);
+            store.releaseWake(tenantId, wakeToken);
             return WakeResult.FAILED;
         }
         String archivePath = state.archivePath();
@@ -434,32 +463,37 @@ public class SandboxPruningService {
             if (!archiveStorage.verifyArchive(archivePath, state.archiveSizeBytes(), state.archiveSha256())) {
                 log.error("Archive integrity check failed before restoring sandbox '{}'; keeping archive '{}'",
                         tenantId, archivePath);
+                store.releaseWake(tenantId, wakeToken);
                 return WakeResult.FAILED;
             }
             deletionPort.provisionTenantSchema(tenantId);
             try (InputStream in = archiveStorage.openArchive(archivePath)) {
                 backupRestorePort.importRestore(tenantId, in);
             }
-            store.markAwakeFromArchive(tenantId, now);
-            rememberActivity(tenantId, now);
-            try {
-                archiveStorage.deleteArchive(archivePath);
-            } catch (IOException deleteErr) {
-                log.warn("Restored sandbox '{}' but could not delete archive '{}': {}",
-                        tenantId, archivePath, deleteErr.getMessage());
+            // Keep the zip on storage for 7 days; the pruning job cleans it up after the grace window.
+            Instant deleteAfter = now.plus(RESTORED_ARCHIVE_GRACE);
+            if (!store.markAwakeFromArchive(tenantId, wakeToken, archivePath, deleteAfter, now)) {
+                log.warn("Lost wake lock while finalizing archive restore for '{}'; keeping archive '{}'",
+                        tenantId, archivePath);
+                store.releaseWake(tenantId, wakeToken);
+                return WakeResult.IN_PROGRESS;
             }
-            log.info("Restored sleeping sandbox '{}' from archive '{}'", tenantId, archivePath);
+            rememberActivity(tenantId, now);
+            log.info("Restored sleeping sandbox '{}' from archive '{}' (archive retained until {})",
+                    tenantId, archivePath, deleteAfter);
             return WakeResult.RESTORED_FROM_ARCHIVE;
         } catch (Exception e) {
             log.error("Failed to restore sleeping sandbox '{}' from archive '{}'; archive kept intact: {}",
                     tenantId, archivePath, e.getMessage(), e);
+            store.releaseWake(tenantId, wakeToken);
             return WakeResult.FAILED;
         }
     }
 
-    private WakeResult rebuildFromProduction(String tenantId, String ownerUsername, Instant now) {
+    private WakeResult rebuildFromProduction(String tenantId, String ownerUsername, String wakeToken, Instant now) {
         if (!isLinkedSandbox() || sandboxLink == null || backupRestorePort == null) {
             log.error("Cannot rebuild dropped sandbox '{}': production link or backup port unavailable", tenantId);
+            store.releaseWake(tenantId, wakeToken);
             return WakeResult.FAILED;
         }
         String effectiveOwner = ownerUsername;
@@ -468,6 +502,7 @@ public class SandboxPruningService {
         }
         if (effectiveOwner == null || effectiveOwner.isBlank()) {
             log.error("Cannot rebuild dropped sandbox '{}': owner unknown", tenantId);
+            store.releaseWake(tenantId, wakeToken);
             return WakeResult.FAILED;
         }
         Path tempBundle = null;
@@ -483,12 +518,17 @@ public class SandboxPruningService {
                 backupRestorePort.importProductionBundle(tenantId, in);
             }
             String bundleHash = backupRestorePort.computeProductionBundleHash(tenantId);
-            store.markAwakeFromRebuild(tenantId, bundleHash, now);
+            if (!store.markAwakeFromRebuild(tenantId, wakeToken, bundleHash, now)) {
+                log.warn("Lost wake lock while finalizing production rebuild for '{}'", tenantId);
+                store.releaseWake(tenantId, wakeToken);
+                return WakeResult.IN_PROGRESS;
+            }
             rememberActivity(tenantId, now);
             log.info("Rebuilt dropped sandbox '{}' from production setup", tenantId);
             return WakeResult.REBUILT_FROM_PRODUCTION;
         } catch (Exception e) {
             log.error("Failed to rebuild dropped sandbox '{}' from production: {}", tenantId, e.getMessage(), e);
+            store.releaseWake(tenantId, wakeToken);
             return WakeResult.FAILED;
         } finally {
             if (tempBundle != null) {
@@ -690,11 +730,12 @@ public class SandboxPruningService {
         }
         SandboxPruningSettings settings = store.loadSettings();
         boolean effectiveDryRun = settings.dryRun() || !liveAllowed;
+        int restoredCleaned = cleanupExpiredRestoredArchives(effectiveDryRun, now, limit, deadline);
         String claimToken = UUID.randomUUID().toString();
         List<String> claimedTenants = store.claimBatch(
                 claimToken, now, now.plus(CLAIM_LEASE), now.minus(EVALUATION_COOLDOWN), limit);
         if (claimedTenants.isEmpty()) {
-            return new RunSummary(0, 0, 0, 0, 0, 0, effectiveDryRun);
+            return new RunSummary(0, 0, 0, 0, 0, 0, effectiveDryRun, 0, 0, restoredCleaned);
         }
 
         Map<String, TenantLocation> locationByTenant = new HashMap<>();
@@ -713,7 +754,7 @@ public class SandboxPruningService {
         int skippedUnreachable = 0;
         int dropped = 0;
         int archived = 0;
-        int archivesExpired = 0;
+        int archivesExpired = restoredCleaned;
         int consecutiveUnreachable = 0;
 
         for (int i = 0; i < claimedTenants.size(); i++) {
@@ -782,7 +823,7 @@ public class SandboxPruningService {
                     }
                     if (prodStatus.exists()) {
                         LiveOutcome liveOutcome = handleLiveProductionSandbox(
-                                tenantId, loc, existing, createdAt, settings, effectiveDryRun, now, claimToken);
+                                tenantId, loc, existing, createdAt, settings, effectiveDryRun, now, deadline, claimToken);
                         emailsQueued += liveOutcome.emailsQueued();
                         skippedPromoted += liveOutcome.skippedPromoted();
                         skippedExempt += liveOutcome.skippedExempt();
@@ -928,6 +969,29 @@ public class SandboxPruningService {
         static final LiveOutcome NONE = new LiveOutcome(0, 0, 0, 0, 0, 0);
     }
 
+    private int cleanupExpiredRestoredArchives(boolean effectiveDryRun, Instant now, int limit, Instant deadline) {
+        if (effectiveDryRun || archiveStorage == null || isDeadlineNear(deadline)) {
+            return 0;
+        }
+        int cleaned = 0;
+        for (SandboxPruningStore.RestoredArchiveCleanup item : store.findExpiredRestoredArchives(now, limit)) {
+            if (isDeadlineNear(deadline)) {
+                break;
+            }
+            try {
+                archiveStorage.deleteArchive(item.archivePath());
+                store.clearRestoredArchive(item.tenantId(), item.archivePath());
+                cleaned++;
+                log.info("Deleted restored sandbox archive '{}' for '{}' after 7-day grace window",
+                        item.archivePath(), item.tenantId());
+            } catch (IOException | RuntimeException e) {
+                log.warn("Could not delete restored sandbox archive '{}' for '{}': {}",
+                        item.archivePath(), item.tenantId(), e.getMessage());
+            }
+        }
+        return cleaned;
+    }
+
     private LiveOutcome handleLiveProductionSandbox(
             String tenantId,
             TenantLocation loc,
@@ -936,8 +1000,20 @@ public class SandboxPruningService {
             SandboxPruningSettings settings,
             boolean effectiveDryRun,
             Instant now,
+            Instant deadline,
             String claimToken) {
-        // 1. Already archived: check retention expiry in the same job.
+        // 1. Check LEGAL_HOLD / PRUNING_EXEMPT BEFORE archive expiry so held archives are never deleted.
+        boolean underLegalHold = adminExceptions != null
+                && adminExceptions.isUnderLegalHold(tenantId, loc.ownerUsername());
+        boolean pruningExempt = adminExceptions != null
+                && adminExceptions.isPruningExempt(tenantId, loc.ownerUsername());
+        if (underLegalHold || pruningExempt) {
+            store.saveEvaluation(outcomeUpdate(tenantId,
+                    SandboxPruningStage.EXEMPT, SandboxPruningAction.NONE, null, null, null, now), claimToken);
+            return new LiveOutcome(0, 0, 1, 0, 0, 0);
+        }
+
+        // 2. Already archived: check retention expiry in the same job.
         if (existing != null && existing.isArchived()) {
             Instant expiresAt = existing.archiveExpiresAt();
             if (expiresAt != null && !now.isBefore(expiresAt)) {
@@ -978,7 +1054,7 @@ public class SandboxPruningService {
             return LiveOutcome.NONE;
         }
 
-        // 2. Already dropped (waiting for next open to rebuild from production).
+        // 3. Already dropped (waiting for next open to rebuild from production).
         if (existing != null && existing.droppedAt() != null) {
             store.saveEvaluation(outcomeUpdate(tenantId,
                     SandboxPruningStage.LIVE_IDLE_DROP,
@@ -990,20 +1066,18 @@ public class SandboxPruningService {
             return LiveOutcome.NONE;
         }
 
-        // 3. Respect LEGAL_HOLD / PRUNING_EXEMPT exceptions.
-        if (adminExceptions != null && adminExceptions.isPruningExempt(tenantId, loc.ownerUsername())) {
-            store.saveEvaluation(outcomeUpdate(tenantId,
-                    SandboxPruningStage.EXEMPT, SandboxPruningAction.NONE, null, null, null, now), claimToken);
-            return new LiveOutcome(0, 0, 1, 0, 0, 0);
-        }
+        // 4. Flush in-memory activity cache and re-read latest DB state before deciding drop/archive.
+        recentActivity.remove(tenantId);
+        SandboxPruningState fresh = store.findState(tenantId).orElse(existing);
+        Instant observedLastLoginAt = fresh == null ? null : fresh.lastLoginAt();
 
-        // 4. Evaluate live-idle threshold (overridden by custom pruning days if higher).
         int effectiveLiveIdleDays = adminExceptions != null
                 ? adminExceptions.effectivePruningDays(tenantId, loc.ownerUsername(), settings.liveIdleDays())
                         .orElse(settings.liveIdleDays())
                 : settings.liveIdleDays();
-        Instant lastLogin = existing == null ? null : existing.lastLoginAt();
-        Instant lastActivity = (lastLogin != null && lastLogin.isAfter(createdAt)) ? lastLogin : createdAt;
+        Instant lastActivity = (observedLastLoginAt != null && observedLastLoginAt.isAfter(createdAt))
+                ? observedLastLoginAt
+                : createdAt;
         Instant liveIdleDueAt = lastActivity.plus(effectiveLiveIdleDays, ChronoUnit.DAYS);
 
         if (now.isBefore(liveIdleDueAt)) {
@@ -1013,7 +1087,7 @@ public class SandboxPruningService {
         }
 
         // 5. Idle >= liveIdleDays: decide DROP (nothing unpromoted) vs ARCHIVE (unpromoted changes or unknown).
-        boolean unpromotedChanges = hasUnpromotedChanges(tenantId, existing);
+        boolean unpromotedChanges = hasUnpromotedChanges(tenantId, fresh);
 
         if (!unpromotedChanges) {
             if (effectiveDryRun) {
@@ -1026,14 +1100,21 @@ public class SandboxPruningService {
                         now), claimToken);
                 return LiveOutcome.NONE;
             }
+            Instant previousNotifiedAt = fresh != null ? fresh.liveNotifiedAt() : null;
+            Instant targetNotifiedAt = previousNotifiedAt != null ? previousNotifiedAt : now;
+            // Commit DB state FIRST conditionally on claim_token AND last_login_at; never drop if claim lost or user logged in.
+            boolean committed = store.markLiveDropped(
+                    tenantId, observedLastLoginAt, now, targetNotifiedAt, now, claimToken);
+            if (!committed) {
+                log.info("Aborted live sandbox drop for '{}': claim lost or concurrent login detected", tenantId);
+                store.releaseClaim(tenantId, claimToken);
+                return LiveOutcome.NONE;
+            }
             deletionPort.dropTenantDataKeepMapping(tenantId);
             int queued = 0;
-            Instant notifiedAt = existing != null ? existing.liveNotifiedAt() : null;
-            if (notifiedAt == null && enqueueNotice(tenantId, PURPOSE_LIVE_DROPPED, "days=" + effectiveLiveIdleDays, now)) {
+            if (previousNotifiedAt == null && enqueueNotice(tenantId, PURPOSE_LIVE_DROPPED, "days=" + effectiveLiveIdleDays, now)) {
                 queued = 1;
-                notifiedAt = now;
             }
-            store.markLiveDropped(tenantId, now, notifiedAt, now, claimToken);
             log.info("Dropped idle live-restaurant sandbox '{}' (no unpromoted changes; will rebuild from production on next open)",
                     tenantId);
             return new LiveOutcome(queued, 0, 0, 1, 0, 0);
@@ -1048,6 +1129,14 @@ public class SandboxPruningService {
                     SandboxPruningAction.ARCHIVE_LIVE_IDLE,
                     now,
                     now), claimToken);
+            return LiveOutcome.NONE;
+        }
+
+        // Per-tenant deadline budget check: skip archiving if remaining time is too short so next run picks it up.
+        if (deadline != null && clock.instant().plus(ARCHIVE_TENANT_BUDGET).isAfter(deadline)) {
+            log.info("Skipping archive for '{}' in this run: insufficient remaining deadline budget; will retry next run",
+                    tenantId);
+            store.releaseClaim(tenantId, claimToken);
             return LiveOutcome.NONE;
         }
 
@@ -1071,27 +1160,37 @@ public class SandboxPruningService {
         Instant archiveExpiresAt = ZonedDateTime.ofInstant(now, ZoneOffset.UTC)
                 .plusMonths(settings.archiveRetentionMonths())
                 .toInstant();
-        deletionPort.dropTenantDataKeepMapping(tenantId);
-        int queued = 0;
-        Instant notifiedAt = existing != null ? existing.liveNotifiedAt() : null;
-        String payload = "days=" + effectiveLiveIdleDays
-                + ";months=" + settings.archiveRetentionMonths()
-                + ";date=" + DATE_FMT.format(archiveExpiresAt);
-        if (notifiedAt == null && enqueueNotice(tenantId, PURPOSE_LIVE_ARCHIVED, payload, now)) {
-            queued = 1;
-            notifiedAt = now;
-        }
-        store.markLiveArchived(
+        Instant previousNotifiedAt = fresh != null ? fresh.liveNotifiedAt() : null;
+        Instant targetNotifiedAt = previousNotifiedAt != null ? previousNotifiedAt : now;
+        // Commit archive metadata + dropped_at FIRST conditionally on claim_token AND last_login_at!
+        boolean committed = store.markLiveArchived(
                 tenantId,
+                observedLastLoginAt,
                 now,
                 archiveExpiresAt,
                 stored.relativePath(),
                 stored.sizeBytes(),
                 stored.sha256(),
                 now,
-                notifiedAt,
+                targetNotifiedAt,
                 now,
                 claimToken);
+        if (!committed) {
+            log.info("Aborted live sandbox archive for '{}': claim lost or concurrent login detected; deleting new archive '{}'",
+                    tenantId, stored.relativePath());
+            deleteArchiveQuietly(stored.relativePath(), tenantId);
+            store.releaseClaim(tenantId, claimToken);
+            return LiveOutcome.NONE;
+        }
+
+        deletionPort.dropTenantDataKeepMapping(tenantId);
+        int queued = 0;
+        String payload = "days=" + effectiveLiveIdleDays
+                + ";months=" + settings.archiveRetentionMonths()
+                + ";date=" + DATE_FMT.format(archiveExpiresAt);
+        if (previousNotifiedAt == null && enqueueNotice(tenantId, PURPOSE_LIVE_ARCHIVED, payload, now)) {
+            queued = 1;
+        }
         log.info("Archived idle live-restaurant sandbox '{}' to '{}' ({} bytes, expires {})",
                 tenantId, stored.relativePath(), stored.sizeBytes(), archiveExpiresAt);
         return new LiveOutcome(queued, 0, 0, 0, 1, 0);

@@ -31,9 +31,14 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -171,7 +176,7 @@ class SandboxPruningLiveServiceTest {
     }
 
     @Test
-    void idleLiveWithUnpromotedChangesOrUnknownHashArchivesVerifiesRestoresWithOneTimeBanner() throws Exception {
+    void idleLiveWithUnpromotedChangesOrUnknownHashArchivesVerifiesRestoresWithOneTimeBannerAndKeepsZipFor7Days() {
         store.settings = new SandboxPruningSettings(false, 26, 33, 45, 55, 60, 7, 7, 30, 12, "brasatech", T0);
         when(locations.getAllLocations()).thenReturn(List.of(loc("changed", "ana"), loc("unknown", "luis")));
         store.register("changed", T0);
@@ -189,18 +194,20 @@ class SandboxPruningLiveServiceTest {
         assertThat(summary.emailsQueued()).isEqualTo(2);
 
         SandboxPruningState changedState = store.states.get("changed");
+        String originalZip = changedState.archivePath();
         assertThat(changedState.lastStage()).isEqualTo(SandboxPruningStage.ARCHIVED);
-        assertThat(changedState.archivePath()).isNotBlank();
+        assertThat(originalZip).isNotBlank();
         assertThat(changedState.archiveSizeBytes()).isGreaterThan(0L);
         assertThat(changedState.archiveSha256()).hasSize(64);
         Instant expectedExpiry = ZonedDateTime.ofInstant(d30, ZoneOffset.UTC).plusMonths(12).toInstant();
         assertThat(changedState.archiveExpiresAt()).isEqualTo(expectedExpiry);
-        assertThat(archiveStorage.verifyArchive(changedState.archivePath(), changedState.archiveSizeBytes(), changedState.archiveSha256())).isTrue();
+        assertThat(archiveStorage.verifyArchive(originalZip, changedState.archiveSizeBytes(), changedState.archiveSha256())).isTrue();
         verify(mailOutbox).enqueueSandboxPruningNotice(
                 eq("changed"), eq(SandboxPruningService.PURPOSE_LIVE_ARCHIVED), contains("months=12"), eq(d30));
 
-        // Open archived sandbox -> restored with one-time banner
-        SandboxPruningService svc = serviceAt(d30.plus(5, ChronoUnit.DAYS), true);
+        // Open archived sandbox -> restored with one-time banner; zip is KEPT for 7 days!
+        Instant wakeTime = d30.plus(5, ChronoUnit.DAYS);
+        SandboxPruningService svc = serviceAt(wakeTime, true);
         SandboxPruningService.WakeResult wake = svc.ensureAwake("changed", "ana");
         assertThat(wake).isEqualTo(SandboxPruningService.WakeResult.RESTORED_FROM_ARCHIVE);
         verify(deletionPort).provisionTenantSchema("changed");
@@ -208,6 +215,162 @@ class SandboxPruningLiveServiceTest {
         assertThat(svc.consumeRestoredBanner("changed")).isTrue();
         assertThat(svc.consumeRestoredBanner("changed")).isFalse();
         assertThat(store.states.get("changed").isArchived()).isFalse();
+        assertThat(store.states.get("changed").restoredArchivePath()).isEqualTo(originalZip);
+        assertThat(archiveStorage.verifyArchive(originalZip, null, null)).isTrue();
+
+        // Day +6 after wake: zip still retained
+        serviceAt(wakeTime.plus(6, ChronoUnit.DAYS), true).runBatch();
+        assertThat(archiveStorage.verifyArchive(originalZip, null, null)).isTrue();
+
+        // Day +7 after wake: pruning job deletes the restored zip
+        SandboxPruningService.RunSummary cleanup = serviceAt(wakeTime.plus(7, ChronoUnit.DAYS), true).runBatch();
+        assertThat(cleanup.archivesExpired()).isGreaterThanOrEqualTo(1);
+        assertThat(archiveStorage.verifyArchive(originalZip, null, null)).isFalse();
+        assertThat(store.states.get("changed").restoredArchivePath()).isNull();
+    }
+
+    @Test
+    void lostClaimPreventsDropAndDeletesNewArchiveZip() {
+        store.settings = new SandboxPruningSettings(false, 26, 33, 45, 55, 60, 7, 7, 30, 12, "brasatech", T0);
+        when(locations.getAllLocations()).thenReturn(List.of(loc("bistro", "ana")));
+        store.register("bistro", T0);
+        when(sandboxLink.fetchProductionLocationStatusForPruning("bistro", "ana"))
+                .thenReturn(new SandboxLinkPort.ProductionLocationStatus(true, false, true, false));
+
+        // Simulate claim loss while archiving (e.g., another instance took over after lease expired)
+        doAnswer(inv -> {
+            var out = (java.io.OutputStream) inv.getArgument(1);
+            out.write("PK\u0003\u0004zip-while-claim-lost".getBytes(StandardCharsets.UTF_8));
+            store.claimTokens.put("bistro", "other-instance-token");
+            return null;
+        }).when(backupRestorePort).exportBackup(eq("bistro"), any());
+
+        SandboxPruningService.RunSummary summary = serviceAt(T0.plus(35, ChronoUnit.DAYS), true).runBatch();
+        assertThat(summary.archived()).isZero();
+        assertThat(summary.dropped()).isZero();
+        verify(deletionPort, never()).dropTenantDataKeepMapping("bistro");
+        verify(mailOutbox, never()).enqueueSandboxPruningNotice(anyString(), anyString(), any(), any());
+        // New zip must have been deleted so no orphan zip remains!
+        assertThat(countZipFiles(archiveStorage.getArchivesRoot())).isZero();
+    }
+
+    @Test
+    void concurrentLoginDuringArchivePreventsDropAndDeletesNewArchiveZip() {
+        store.settings = new SandboxPruningSettings(false, 26, 33, 45, 55, 60, 7, 7, 30, 12, "brasatech", T0);
+        when(locations.getAllLocations()).thenReturn(List.of(loc("bistro", "ana")));
+        store.register("bistro", T0);
+        when(sandboxLink.fetchProductionLocationStatusForPruning("bistro", "ana"))
+                .thenReturn(new SandboxLinkPort.ProductionLocationStatus(true, false, true, false));
+
+        Instant d35 = T0.plus(35, ChronoUnit.DAYS);
+        // Simulate a login arriving on another instance while the zip is being exported!
+        doAnswer(inv -> {
+            var out = (java.io.OutputStream) inv.getArgument(1);
+            out.write("PK\u0003\u0004zip-during-login".getBytes(StandardCharsets.UTF_8));
+            store.recordLogin("bistro", d35.plusSeconds(1));
+            return null;
+        }).when(backupRestorePort).exportBackup(eq("bistro"), any());
+
+        SandboxPruningService.RunSummary summary = serviceAt(d35, true).runBatch();
+        assertThat(summary.archived()).isZero();
+        assertThat(summary.dropped()).isZero();
+        verify(deletionPort, never()).dropTenantDataKeepMapping("bistro");
+        verify(mailOutbox, never()).enqueueSandboxPruningNotice(anyString(), anyString(), any(), any());
+        assertThat(countZipFiles(archiveStorage.getArchivesRoot())).isZero();
+    }
+
+    @Test
+    void twoConcurrentWakesPerformSingleRestoreAndKeepZip() throws Exception {
+        store.settings = new SandboxPruningSettings(false, 26, 33, 45, 55, 60, 7, 7, 30, 12, "brasatech", T0);
+        when(locations.getAllLocations()).thenReturn(List.of(loc("bistro", "ana")));
+        store.register("bistro", T0);
+        when(sandboxLink.fetchProductionLocationStatusForPruning("bistro", "ana"))
+                .thenReturn(new SandboxLinkPort.ProductionLocationStatus(true, false, true, false));
+
+        Instant d30 = T0.plus(30, ChronoUnit.DAYS);
+        assertThat(serviceAt(d30, true).runBatch().archived()).isEqualTo(1);
+        String zipPath = store.states.get("bistro").archivePath();
+
+        CountDownLatch insideImport = new CountDownLatch(1);
+        CountDownLatch releaseImport = new CountDownLatch(1);
+        doAnswer(inv -> {
+            insideImport.countDown();
+            releaseImport.await(5, TimeUnit.SECONDS);
+            return TenantBackupRestorePort.RestoreResult.UNLOCKED;
+        }).when(backupRestorePort).importRestore(eq("bistro"), any());
+
+        // Two separate service instances (simulating two JVMs sharing the DB store)
+        SandboxPruningService instanceA = serviceAt(d30.plus(1, ChronoUnit.DAYS), true);
+        SandboxPruningService instanceB = serviceAt(d30.plus(1, ChronoUnit.DAYS), true);
+
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            Future<SandboxPruningService.WakeResult> fA = pool.submit(() -> instanceA.ensureAwake("bistro", "ana"));
+            assertThat(insideImport.await(5, TimeUnit.SECONDS)).isTrue();
+            SandboxPruningService.WakeResult rB = instanceB.ensureAwake("bistro", "ana");
+            assertThat(rB).isEqualTo(SandboxPruningService.WakeResult.IN_PROGRESS);
+            releaseImport.countDown();
+            assertThat(fA.get(5, TimeUnit.SECONDS)).isEqualTo(SandboxPruningService.WakeResult.RESTORED_FROM_ARCHIVE);
+        }
+
+        verify(backupRestorePort, times(1)).importRestore(eq("bistro"), any());
+        // Zip is kept for 7 days after wake!
+        assertThat(archiveStorage.verifyArchive(zipPath, null, null)).isTrue();
+    }
+
+    @Test
+    void legalHoldPreventsArchiveExpiry() {
+        store.settings = new SandboxPruningSettings(false, 26, 33, 45, 55, 60, 7, 7, 30, 12, "brasatech", T0);
+        when(locations.getAllLocations()).thenReturn(List.of(loc("bistro", "ana")));
+        store.register("bistro", T0);
+        when(sandboxLink.fetchProductionLocationStatusForPruning("bistro", "ana"))
+                .thenReturn(new SandboxLinkPort.ProductionLocationStatus(true, false, true, false));
+
+        Instant d30 = T0.plus(30, ChronoUnit.DAYS);
+        assertThat(serviceAt(d30, true).runBatch().archived()).isEqualTo(1);
+        String archivePath = store.states.get("bistro").archivePath();
+        Instant expiresAt = store.states.get("bistro").archiveExpiresAt();
+
+        // Place LEGAL_HOLD before expiry date passes
+        when(adminExceptions.isUnderLegalHold("bistro", "ana")).thenReturn(true);
+        SandboxPruningService.RunSummary after = serviceAt(expiresAt.plus(30, ChronoUnit.DAYS), true).runBatch();
+        assertThat(after.archivesExpired()).isZero();
+        assertThat(after.skippedExempt()).isEqualTo(1);
+        assertThat(archiveStorage.verifyArchive(archivePath, null, null)).isTrue();
+    }
+
+    @Test
+    void insufficientDeadlineBudgetSkipsArchiveForNextRun() {
+        store.settings = new SandboxPruningSettings(false, 26, 33, 45, 55, 60, 7, 7, 30, 12, "brasatech", T0);
+        when(locations.getAllLocations()).thenReturn(List.of(loc("bigshop", "ana")));
+        store.register("bigshop", T0);
+        when(sandboxLink.fetchProductionLocationStatusForPruning("bigshop", "ana"))
+                .thenReturn(new SandboxLinkPort.ProductionLocationStatus(true, false, true, false));
+
+        Instant now = T0.plus(35, ChronoUnit.DAYS);
+        // Only 15s remaining (< 30s ARCHIVE_TENANT_BUDGET)
+        SandboxPruningService.RunSummary summary = serviceAt(now, true).runBatch(20, now.plusSeconds(15));
+        assertThat(summary.archived()).isZero();
+        verify(deletionPort, never()).dropTenantDataKeepMapping("bigshop");
+        assertThat(store.states.get("bigshop").lastEvaluatedAt()).isNull();
+        assertThat(store.claimTokens).isEmpty();
+    }
+
+    @Test
+    void deleteStateRemovesStoredAndRestoredArchives() {
+        store.settings = new SandboxPruningSettings(false, 26, 33, 45, 55, 60, 7, 7, 30, 12, "brasatech", T0);
+        when(locations.getAllLocations()).thenReturn(List.of(loc("bistro", "ana")));
+        store.register("bistro", T0);
+        when(sandboxLink.fetchProductionLocationStatusForPruning("bistro", "ana"))
+                .thenReturn(new SandboxLinkPort.ProductionLocationStatus(true, false, true, false));
+
+        Instant d30 = T0.plus(30, ChronoUnit.DAYS);
+        assertThat(serviceAt(d30, true).runBatch().archived()).isEqualTo(1);
+        String archivePath = store.states.get("bistro").archivePath();
+        assertThat(archiveStorage.verifyArchive(archivePath, null, null)).isTrue();
+
+        serviceAt(d30.plus(1, ChronoUnit.DAYS), true).deleteState("bistro");
+        assertThat(store.states).doesNotContainKey("bistro");
+        assertThat(archiveStorage.verifyArchive(archivePath, null, null)).isFalse();
     }
 
     @Test
@@ -228,7 +391,6 @@ class SandboxPruningLiveServiceTest {
         SandboxPruningService.WakeResult wake = serviceAt(d30.plus(1, ChronoUnit.DAYS), true).ensureAwake("bistro", "ana");
         assertThat(wake).isEqualTo(SandboxPruningService.WakeResult.FAILED);
 
-        // Archive zip and state row MUST remain completely intact!
         assertThat(store.states.get("bistro").isArchived()).isTrue();
         assertThat(store.states.get("bistro").archivePath()).isEqualTo(archivePath);
         assertThat(archiveStorage.verifyArchive(archivePath, archiveSize, archiveSha)).isTrue();
@@ -266,12 +428,10 @@ class SandboxPruningLiveServiceTest {
         Instant expiresAt = store.states.get("bistro").archiveExpiresAt();
         assertThat(archiveStorage.verifyArchive(archivePath, null, null)).isTrue();
 
-        // Before expiry: archive stays
         SandboxPruningService.RunSummary before = serviceAt(expiresAt.minus(1, ChronoUnit.DAYS), true).runBatch();
         assertThat(before.archivesExpired()).isZero();
         assertThat(archiveStorage.verifyArchive(archivePath, null, null)).isTrue();
 
-        // At/after expiry: archive deleted, transitions to LIVE_IDLE_DROP
         SandboxPruningService.RunSummary after = serviceAt(expiresAt.plus(1, ChronoUnit.DAYS), true).runBatch();
         assertThat(after.archivesExpired()).isEqualTo(1);
         assertThat(archiveStorage.verifyArchive(archivePath, null, null)).isFalse();
@@ -281,7 +441,6 @@ class SandboxPruningLiveServiceTest {
 
     @Test
     void dryRunAndLiveLockNeverDropArchiveOrEmail() {
-        // Live lock (liveAllowed=false) forces dry-run even when DB has dryRun=false
         store.settings = new SandboxPruningSettings(false, 26, 33, 45, 55, 60, 7, 7, 30, 12, "brasatech", T0);
         when(locations.getAllLocations()).thenReturn(List.of(loc("clean", "ana"), loc("dirty", "luis")));
         store.register("clean", T0);
@@ -304,21 +463,25 @@ class SandboxPruningLiveServiceTest {
     }
 
     @Test
-    void productionUnreachableOr404AndExemptionsSkipLivePruning() {
+    void productionUnreachableOr404OrOwnerMismatchAndExemptionsSkipLivePruning() {
         store.settings = new SandboxPruningSettings(false, 26, 33, 45, 55, 60, 7, 7, 30, 12, "brasatech", T0);
-        when(locations.getAllLocations()).thenReturn(List.of(loc("a_exempt", "ana"), loc("b_down", "luis")));
+        when(locations.getAllLocations()).thenReturn(List.of(
+                loc("a_exempt", "ana"), loc("b_owner_mismatch_404", "luis"), loc("c_unreachable", "marta")));
         store.register("a_exempt", T0);
-        store.register("b_down", T0);
+        store.register("b_owner_mismatch_404", T0);
+        store.register("c_unreachable", T0);
 
         when(sandboxLink.fetchProductionLocationStatusForPruning("a_exempt", "ana"))
                 .thenReturn(new SandboxLinkPort.ProductionLocationStatus(true, false, true, false));
         when(adminExceptions.isPruningExempt("a_exempt", "ana")).thenReturn(true);
-        when(sandboxLink.fetchProductionLocationStatusForPruning("b_down", "luis"))
-                .thenThrow(new SandboxLinkPort.Unavailable("404"));
+        when(sandboxLink.fetchProductionLocationStatusForPruning("b_owner_mismatch_404", "luis"))
+                .thenThrow(new SandboxLinkPort.Unavailable("Production answered 404"));
+        when(sandboxLink.fetchProductionLocationStatusForPruning("c_unreachable", "marta"))
+                .thenThrow(new SandboxLinkPort.Unavailable("timeout"));
 
         SandboxPruningService.RunSummary summary = serviceAt(T0.plus(60, ChronoUnit.DAYS), true).runBatch();
         assertThat(summary.skippedExempt()).isEqualTo(1);
-        assertThat(summary.skippedUnreachable()).isEqualTo(1);
+        assertThat(summary.skippedUnreachable()).isEqualTo(2);
         assertThat(summary.dropped()).isZero();
         assertThat(summary.archived()).isZero();
         verify(deletionPort, never()).dropTenantDataKeepMapping(anyString());
@@ -352,11 +515,21 @@ class SandboxPruningLiveServiceTest {
                 "bistro", out -> out.write("hello-archive".getBytes(StandardCharsets.UTF_8)));
         assertThat(archiveStorage.verifyArchive(stored.relativePath(), stored.sizeBytes(), stored.sha256())).isTrue();
 
-        // Tamper with stored file -> verifyArchive returns false!
         Path physical = archiveStorage.getArchivesRoot().resolve(stored.relativePath());
         Files.writeString(physical, "tampered-data");
         assertThat(archiveStorage.verifyArchive(stored.relativePath(), stored.sizeBytes(), stored.sha256())).isFalse();
         assertThat(archiveStorage.verifyArchive("../escape.zip", null, null)).isFalse();
+    }
+
+    private static long countZipFiles(Path root) {
+        if (!Files.exists(root)) {
+            return 0;
+        }
+        try (var stream = Files.walk(root)) {
+            return stream.filter(p -> Files.isRegularFile(p) && p.toString().endsWith(".zip")).count();
+        } catch (IOException e) {
+            return -1;
+        }
     }
 
     private static class LiveInMemoryStore implements SandboxPruningStore {
@@ -367,7 +540,7 @@ class SandboxPruningLiveServiceTest {
         final Map<String, String> claimTokens = new HashMap<>();
         final Map<String, Instant> claimExpires = new HashMap<>();
 
-        void register(String tenantId, Instant created) {
+        synchronized void register(String tenantId, Instant created) {
             createdAt.put(tenantId, created);
             states.putIfAbsent(tenantId, new SandboxPruningState(
                     tenantId, null, null, null, null, null, null, null,
@@ -375,12 +548,12 @@ class SandboxPruningLiveServiceTest {
         }
 
         @Override
-        public SandboxPruningSettings loadSettings() {
+        public synchronized SandboxPruningSettings loadSettings() {
             return settings;
         }
 
         @Override
-        public SandboxPruningSettings saveSettings(SandboxPruningSettings s, String changedBy, Instant changedAt, String summary) {
+        public synchronized SandboxPruningSettings saveSettings(SandboxPruningSettings s, String changedBy, Instant changedAt, String summary) {
             settings = s;
             if (summary != null && !summary.isBlank()) {
                 audits.add(0, new SandboxPruningSettingsAudit(UUID.randomUUID(), changedBy, changedAt, summary));
@@ -389,27 +562,27 @@ class SandboxPruningLiveServiceTest {
         }
 
         @Override
-        public List<SandboxPruningSettingsAudit> listAudit(int limit) {
+        public synchronized List<SandboxPruningSettingsAudit> listAudit(int limit) {
             return audits.stream().limit(limit).toList();
         }
 
         @Override
-        public Optional<SandboxPruningState> findState(String tenantId) {
+        public synchronized Optional<SandboxPruningState> findState(String tenantId) {
             return Optional.ofNullable(states.get(tenantId));
         }
 
         @Override
-        public Map<String, SandboxPruningState> findAllStates() {
+        public synchronized Map<String, SandboxPruningState> findAllStates() {
             return Map.copyOf(states);
         }
 
         @Override
-        public Map<String, Instant> findAllLocationCreatedAt() {
+        public synchronized Map<String, Instant> findAllLocationCreatedAt() {
             return Map.copyOf(createdAt);
         }
 
         @Override
-        public void recordLogin(String tenantId, Instant loginAt) {
+        public synchronized void recordLogin(String tenantId, Instant loginAt) {
             SandboxPruningState prev = states.get(tenantId);
             if (prev == null) {
                 states.put(tenantId, new SandboxPruningState(tenantId, loginAt, null, null, null, null, null, null, null, null, null, null, null, null));
@@ -420,7 +593,8 @@ class SandboxPruningLiveServiceTest {
                         prev.dryRunWouldAction(), prev.dryRunWouldAt(), prev.lastEvaluatedAt(),
                         prev.lastPromotedBundleHash(), prev.archivedAt(), prev.archiveExpiresAt(), prev.archivePath(),
                         prev.archiveSizeBytes(), prev.archiveSha256(), prev.droppedAt(), prev.restoredBannerPending(),
-                        prev.liveNotifiedAt()));
+                        prev.liveNotifiedAt(), prev.wakeToken(), prev.wakeExpiresAt(),
+                        prev.restoredArchivePath(), prev.restoredArchiveDeleteAfter()));
             }
         }
 
@@ -429,12 +603,14 @@ class SandboxPruningLiveServiceTest {
         }
 
         @Override
-        public void deleteState(String tenantId) {
+        public synchronized void deleteState(String tenantId) {
             states.remove(tenantId);
+            claimTokens.remove(tenantId);
+            claimExpires.remove(tenantId);
         }
 
         @Override
-        public void recordPromotedBundleHash(String tenantId, String bundleHash) {
+        public synchronized void recordPromotedBundleHash(String tenantId, String bundleHash) {
             SandboxPruningState prev = states.get(tenantId);
             if (prev != null) {
                 states.put(tenantId, new SandboxPruningState(tenantId, prev.lastLoginAt(), prev.idleWarnedAt(),
@@ -443,66 +619,152 @@ class SandboxPruningLiveServiceTest {
                         prev.dryRunWouldAction(), prev.dryRunWouldAt(), prev.lastEvaluatedAt(),
                         bundleHash, prev.archivedAt(), prev.archiveExpiresAt(), prev.archivePath(),
                         prev.archiveSizeBytes(), prev.archiveSha256(), prev.droppedAt(), prev.restoredBannerPending(),
-                        prev.liveNotifiedAt()));
+                        prev.liveNotifiedAt(), prev.wakeToken(), prev.wakeExpiresAt(),
+                        prev.restoredArchivePath(), prev.restoredArchiveDeleteAfter()));
             }
         }
 
         @Override
-        public void markLiveDropped(String tenantId, Instant droppedAt, Instant liveNotifiedAt, Instant evaluatedAt, String claimToken) {
+        public synchronized boolean markLiveDropped(
+                String tenantId, Instant expectedLastLoginAt, Instant droppedAt, Instant liveNotifiedAt,
+                Instant evaluatedAt, String claimToken) {
             SandboxPruningState prev = states.get(tenantId);
+            if (prev == null || !claimToken.equals(claimTokens.get(tenantId))
+                    || !Objects.equals(prev.lastLoginAt(), expectedLastLoginAt)) {
+                return false;
+            }
             states.put(tenantId, new SandboxPruningState(tenantId, prev.lastLoginAt(), prev.idleWarnedAt(),
                     prev.promoteWarn1At(), prev.promoteWarn2At(), prev.promoteDeadlineNotifiedAt(),
                     prev.lastHiddenAt(), prev.lastUndoneAt(), SandboxPruningStage.LIVE_IDLE_DROP, SandboxPruningAction.NONE, null,
                     null, null, evaluatedAt, prev.lastPromotedBundleHash(), null, null, null, null, null,
-                    droppedAt, false, liveNotifiedAt != null ? liveNotifiedAt : prev.liveNotifiedAt()));
+                    droppedAt, false, liveNotifiedAt != null ? liveNotifiedAt : prev.liveNotifiedAt(),
+                    prev.wakeToken(), prev.wakeExpiresAt(), prev.restoredArchivePath(), prev.restoredArchiveDeleteAfter()));
             releaseClaim(tenantId, claimToken);
+            return true;
         }
 
         @Override
-        public void markLiveArchived(String tenantId, Instant archivedAt, Instant archiveExpiresAt, String archivePath,
-                long archiveSizeBytes, String archiveSha256, Instant droppedAt, Instant liveNotifiedAt, Instant evaluatedAt, String claimToken) {
+        public synchronized boolean markLiveArchived(
+                String tenantId, Instant expectedLastLoginAt, Instant archivedAt, Instant archiveExpiresAt,
+                String archivePath, long archiveSizeBytes, String archiveSha256, Instant droppedAt,
+                Instant liveNotifiedAt, Instant evaluatedAt, String claimToken) {
             SandboxPruningState prev = states.get(tenantId);
+            if (prev == null || !claimToken.equals(claimTokens.get(tenantId))
+                    || !Objects.equals(prev.lastLoginAt(), expectedLastLoginAt)) {
+                return false;
+            }
             states.put(tenantId, new SandboxPruningState(tenantId, prev.lastLoginAt(), prev.idleWarnedAt(),
                     prev.promoteWarn1At(), prev.promoteWarn2At(), prev.promoteDeadlineNotifiedAt(),
                     prev.lastHiddenAt(), prev.lastUndoneAt(), SandboxPruningStage.ARCHIVED, SandboxPruningAction.EXPIRE_ARCHIVE, archiveExpiresAt,
                     null, null, evaluatedAt, prev.lastPromotedBundleHash(), archivedAt, archiveExpiresAt, archivePath,
-                    archiveSizeBytes, archiveSha256, droppedAt, false, liveNotifiedAt != null ? liveNotifiedAt : prev.liveNotifiedAt()));
+                    archiveSizeBytes, archiveSha256, droppedAt, false, liveNotifiedAt != null ? liveNotifiedAt : prev.liveNotifiedAt(),
+                    prev.wakeToken(), prev.wakeExpiresAt(), prev.restoredArchivePath(), prev.restoredArchiveDeleteAfter()));
             releaseClaim(tenantId, claimToken);
+            return true;
         }
 
         @Override
-        public void markArchiveExpired(String tenantId, Instant droppedAt, Instant evaluatedAt, String claimToken) {
+        public synchronized void markArchiveExpired(String tenantId, Instant droppedAt, Instant evaluatedAt, String claimToken) {
             SandboxPruningState prev = states.get(tenantId);
             states.put(tenantId, new SandboxPruningState(tenantId, prev.lastLoginAt(), prev.idleWarnedAt(),
                     prev.promoteWarn1At(), prev.promoteWarn2At(), prev.promoteDeadlineNotifiedAt(),
                     prev.lastHiddenAt(), prev.lastUndoneAt(), SandboxPruningStage.LIVE_IDLE_DROP, SandboxPruningAction.NONE, null,
                     null, null, evaluatedAt, prev.lastPromotedBundleHash(), null, null, null, null, null,
-                    droppedAt, false, prev.liveNotifiedAt()));
+                    droppedAt, false, prev.liveNotifiedAt(), prev.wakeToken(), prev.wakeExpiresAt(),
+                    prev.restoredArchivePath(), prev.restoredArchiveDeleteAfter()));
             releaseClaim(tenantId, claimToken);
         }
 
         @Override
-        public void markAwakeFromRebuild(String tenantId, String promotedBundleHash, Instant now) {
+        public synchronized boolean claimWake(String tenantId, String wakeToken, Instant now, Instant expiresAt) {
             SandboxPruningState prev = states.get(tenantId);
+            if (prev == null || !prev.isSleeping()) {
+                return false;
+            }
+            if (prev.wakeExpiresAt() != null && prev.wakeExpiresAt().isAfter(now)) {
+                return false;
+            }
+            states.put(tenantId, new SandboxPruningState(tenantId, prev.lastLoginAt(), prev.idleWarnedAt(),
+                    prev.promoteWarn1At(), prev.promoteWarn2At(), prev.promoteDeadlineNotifiedAt(),
+                    prev.lastHiddenAt(), prev.lastUndoneAt(), prev.lastStage(), prev.nextAction(), prev.nextActionAt(),
+                    prev.dryRunWouldAction(), prev.dryRunWouldAt(), prev.lastEvaluatedAt(),
+                    prev.lastPromotedBundleHash(), prev.archivedAt(), prev.archiveExpiresAt(), prev.archivePath(),
+                    prev.archiveSizeBytes(), prev.archiveSha256(), prev.droppedAt(), prev.restoredBannerPending(),
+                    prev.liveNotifiedAt(), wakeToken, expiresAt,
+                    prev.restoredArchivePath(), prev.restoredArchiveDeleteAfter()));
+            return true;
+        }
+
+        @Override
+        public synchronized void releaseWake(String tenantId, String wakeToken) {
+            SandboxPruningState prev = states.get(tenantId);
+            if (prev != null && wakeToken.equals(prev.wakeToken())) {
+                states.put(tenantId, new SandboxPruningState(tenantId, prev.lastLoginAt(), prev.idleWarnedAt(),
+                        prev.promoteWarn1At(), prev.promoteWarn2At(), prev.promoteDeadlineNotifiedAt(),
+                        prev.lastHiddenAt(), prev.lastUndoneAt(), prev.lastStage(), prev.nextAction(), prev.nextActionAt(),
+                        prev.dryRunWouldAction(), prev.dryRunWouldAt(), prev.lastEvaluatedAt(),
+                        prev.lastPromotedBundleHash(), prev.archivedAt(), prev.archiveExpiresAt(), prev.archivePath(),
+                        prev.archiveSizeBytes(), prev.archiveSha256(), prev.droppedAt(), prev.restoredBannerPending(),
+                        prev.liveNotifiedAt(), null, null,
+                        prev.restoredArchivePath(), prev.restoredArchiveDeleteAfter()));
+            }
+        }
+
+        @Override
+        public synchronized boolean markAwakeFromRebuild(String tenantId, String wakeToken, String promotedBundleHash, Instant now) {
+            SandboxPruningState prev = states.get(tenantId);
+            if (prev == null || !wakeToken.equals(prev.wakeToken())) {
+                return false;
+            }
             states.put(tenantId, new SandboxPruningState(tenantId, now, prev.idleWarnedAt(),
                     prev.promoteWarn1At(), prev.promoteWarn2At(), prev.promoteDeadlineNotifiedAt(),
                     prev.lastHiddenAt(), prev.lastUndoneAt(), SandboxPruningStage.PROMOTED, SandboxPruningAction.NONE, null,
                     null, null, prev.lastEvaluatedAt(), promotedBundleHash, null, null, null, null, null,
-                    null, false, null));
+                    null, false, null, null, null, prev.restoredArchivePath(), prev.restoredArchiveDeleteAfter()));
+            return true;
         }
 
         @Override
-        public void markAwakeFromArchive(String tenantId, Instant now) {
+        public synchronized boolean markAwakeFromArchive(
+                String tenantId, String wakeToken, String restoredArchivePath, Instant deleteAfter, Instant now) {
             SandboxPruningState prev = states.get(tenantId);
+            if (prev == null || !wakeToken.equals(prev.wakeToken())) {
+                return false;
+            }
             states.put(tenantId, new SandboxPruningState(tenantId, now, prev.idleWarnedAt(),
                     prev.promoteWarn1At(), prev.promoteWarn2At(), prev.promoteDeadlineNotifiedAt(),
                     prev.lastHiddenAt(), prev.lastUndoneAt(), SandboxPruningStage.PROMOTED, SandboxPruningAction.NONE, null,
                     null, null, prev.lastEvaluatedAt(), prev.lastPromotedBundleHash(), null, null, null, null, null,
-                    null, true, null));
+                    null, true, null, null, null, restoredArchivePath, deleteAfter));
+            return true;
         }
 
         @Override
-        public boolean consumeRestoredBanner(String tenantId) {
+        public synchronized List<RestoredArchiveCleanup> findExpiredRestoredArchives(Instant now, int limit) {
+            return states.values().stream()
+                    .filter(s -> s.restoredArchivePath() != null && s.restoredArchiveDeleteAfter() != null
+                            && !s.restoredArchiveDeleteAfter().isAfter(now))
+                    .limit(limit)
+                    .map(s -> new RestoredArchiveCleanup(s.tenantId(), s.restoredArchivePath()))
+                    .toList();
+        }
+
+        @Override
+        public synchronized void clearRestoredArchive(String tenantId, String expectedArchivePath) {
+            SandboxPruningState prev = states.get(tenantId);
+            if (prev != null && expectedArchivePath.equals(prev.restoredArchivePath())) {
+                states.put(tenantId, new SandboxPruningState(tenantId, prev.lastLoginAt(), prev.idleWarnedAt(),
+                        prev.promoteWarn1At(), prev.promoteWarn2At(), prev.promoteDeadlineNotifiedAt(),
+                        prev.lastHiddenAt(), prev.lastUndoneAt(), prev.lastStage(), prev.nextAction(), prev.nextActionAt(),
+                        prev.dryRunWouldAction(), prev.dryRunWouldAt(), prev.lastEvaluatedAt(),
+                        prev.lastPromotedBundleHash(), prev.archivedAt(), prev.archiveExpiresAt(), prev.archivePath(),
+                        prev.archiveSizeBytes(), prev.archiveSha256(), prev.droppedAt(), prev.restoredBannerPending(),
+                        prev.liveNotifiedAt(), prev.wakeToken(), prev.wakeExpiresAt(), null, null));
+            }
+        }
+
+        @Override
+        public synchronized boolean consumeRestoredBanner(String tenantId) {
             SandboxPruningState prev = states.get(tenantId);
             if (prev == null || !prev.restoredBannerPending()) {
                 return false;
@@ -512,17 +774,19 @@ class SandboxPruningLiveServiceTest {
                     prev.lastHiddenAt(), prev.lastUndoneAt(), prev.lastStage(), prev.nextAction(), prev.nextActionAt(),
                     prev.dryRunWouldAction(), prev.dryRunWouldAt(), prev.lastEvaluatedAt(),
                     prev.lastPromotedBundleHash(), prev.archivedAt(), prev.archiveExpiresAt(), prev.archivePath(),
-                    prev.archiveSizeBytes(), prev.archiveSha256(), prev.droppedAt(), false, prev.liveNotifiedAt()));
+                    prev.archiveSizeBytes(), prev.archiveSha256(), prev.droppedAt(), false, prev.liveNotifiedAt(),
+                    prev.wakeToken(), prev.wakeExpiresAt(), prev.restoredArchivePath(), prev.restoredArchiveDeleteAfter()));
             return true;
         }
 
         @Override
-        public List<String> claimBatch(String claimToken, Instant now, Instant expiresAt, Instant evaluateBefore, int limit) {
+        public synchronized List<String> claimBatch(String claimToken, Instant now, Instant expiresAt, Instant evaluateBefore, int limit) {
             List<String> eligible = states.values().stream()
                     .filter(s -> {
                         Instant exp = claimExpires.get(s.tenantId());
                         return exp == null || !exp.isAfter(now);
                     })
+                    .filter(s -> s.wakeExpiresAt() == null || !s.wakeExpiresAt().isAfter(now))
                     .filter(s -> s.lastEvaluatedAt() == null || s.lastEvaluatedAt().isBefore(evaluateBefore))
                     .sorted(Comparator.comparing(SandboxPruningState::lastEvaluatedAt, Comparator.nullsFirst(Comparator.naturalOrder()))
                             .thenComparing(SandboxPruningState::tenantId))
@@ -537,7 +801,7 @@ class SandboxPruningLiveServiceTest {
         }
 
         @Override
-        public void saveEvaluation(EvaluationUpdate u, String claimToken) {
+        public synchronized void saveEvaluation(EvaluationUpdate u, String claimToken) {
             if (!claimToken.equals(claimTokens.get(u.tenantId()))) {
                 return;
             }
@@ -550,12 +814,13 @@ class SandboxPruningLiveServiceTest {
                     u.dryRunWouldAction(), u.dryRunWouldAt(), u.lastEvaluatedAt(),
                     prev.lastPromotedBundleHash(), prev.archivedAt(), prev.archiveExpiresAt(), prev.archivePath(),
                     prev.archiveSizeBytes(), prev.archiveSha256(), prev.droppedAt(), prev.restoredBannerPending(),
-                    prev.liveNotifiedAt()));
+                    prev.liveNotifiedAt(), prev.wakeToken(), prev.wakeExpiresAt(),
+                    prev.restoredArchivePath(), prev.restoredArchiveDeleteAfter()));
             releaseClaim(u.tenantId(), claimToken);
         }
 
         @Override
-        public void releaseClaim(String tenantId, String claimToken) {
+        public synchronized void releaseClaim(String tenantId, String claimToken) {
             if (claimToken.equals(claimTokens.get(tenantId))) {
                 claimTokens.remove(tenantId);
                 claimExpires.remove(tenantId);
