@@ -1,6 +1,7 @@
 package es.brasatech.fastbite.security;
 
 import es.brasatech.fastbite.application.office.OwnerEmailService;
+import es.brasatech.fastbite.application.platform.PlatformAdmins;
 import es.brasatech.fastbite.application.platform.PlatformEnvironment;
 import es.brasatech.fastbite.application.tenant.PendingSignupService;
 import es.brasatech.fastbite.application.tenant.SandboxPruningService;
@@ -49,6 +50,7 @@ public class SecurityConfig {
             ObjectProvider<UserDetailsServiceImpl> users, PasswordEncoder encoder,
             ObjectProvider<PendingSignupService> pendingSignup,
             ObjectProvider<SandboxPruningService> sandboxPruning,
+            ObjectProvider<PlatformAdmins> platformAdmins,
             MessageSource messages) throws Exception {
         var userDetails = users.getIfAvailable();
         if (userDetails != null) {
@@ -100,7 +102,7 @@ public class SecurityConfig {
                         // Everything else requires authentication
                         .anyRequest().authenticated())
                 // Roles only count inside the restaurant they belong to; see TenantAccessFilter.
-                .addFilterBefore(new TenantAccessFilter(tenantLocationService, routingResolver.getIfAvailable(), sandboxPruning.getIfAvailable()), AnonymousAuthenticationFilter.class)
+                .addFilterBefore(new TenantAccessFilter(tenantLocationService, routingResolver.getIfAvailable(), sandboxPruning.getIfAvailable(), platformAdmins.getIfAvailable()), AnonymousAuthenticationFilter.class)
                 .formLogin(form -> form
                         .loginPage("/login")
                         .successHandler(new TenantAuthenticationSuccessHandler(sandboxPruning.getIfAvailable()))

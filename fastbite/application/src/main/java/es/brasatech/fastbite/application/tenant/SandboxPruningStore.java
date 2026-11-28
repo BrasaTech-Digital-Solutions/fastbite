@@ -55,6 +55,8 @@ public interface SandboxPruningStore {
 
     void recordUndo(String tenantId, Instant undoneAt);
 
+    void deleteState(String tenantId);
+
     /**
      * Atomically claims up to {@code limit} eligible sandbox locations whose claim has expired
      * and whose {@code last_evaluated_at} is null or older than {@code evaluateBefore},

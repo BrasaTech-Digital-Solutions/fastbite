@@ -242,6 +242,23 @@ public class SandboxPruningService {
         }
     }
 
+    /**
+     * Deletes the pruning state row when a sandbox location is permanently erased so orphan rows
+     * never accumulate.
+     */
+    public void deleteState(String tenantId) {
+        if (!environment.sandbox() || tenantId == null || tenantId.isBlank()) {
+            return;
+        }
+        String clean = tenantId.strip();
+        recentActivity.remove(clean);
+        try {
+            store.deleteState(clean);
+        } catch (RuntimeException e) {
+            log.warn("Could not delete sandbox pruning state for '{}': {}", clean, e.getMessage());
+        }
+    }
+
     public SandboxPruningSettings getSettings(String admin) {
         requireSandboxAdmin(admin);
         return store.loadSettings();
@@ -267,15 +284,14 @@ public class SandboxPruningService {
         validateSettings(idleWarnDays, idleHideDays, promoteWarn1Days, promoteWarn2Days,
                 promoteDeadlineDays, promoteHideGraceDays, undoGraceDays);
         SandboxPruningSettings current = store.loadSettings();
-        // A missing dryRun parameter never changes dry_run.
-        boolean effectiveDryRun = requestedDryRun == null ? current.dryRun() : requestedDryRun;
-        if (!effectiveDryRun) {
-            if (!liveAllowed) {
-                throw new LocalizedRejection(
-                        "workspace.pruning.error.live_locked",
-                        "Live pruning mode is locked by server configuration (requires a new terms version).");
-            }
-            if (current.dryRun() && !confirmLive) {
+        // When live mode is locked by server config, force dry_run=true so admins can always save thresholds.
+        // When unlocked, a missing dryRun parameter never changes dry_run, and switching to live requires confirmLive=true.
+        boolean effectiveDryRun;
+        if (!liveAllowed) {
+            effectiveDryRun = true;
+        } else {
+            effectiveDryRun = requestedDryRun == null ? current.dryRun() : requestedDryRun;
+            if (!effectiveDryRun && current.dryRun() && !confirmLive) {
                 throw new LocalizedRejection(
                         "workspace.pruning.error.live_confirm_required",
                         "Explicit confirmation is required to switch sandbox pruning to live mode.");
@@ -299,19 +315,6 @@ public class SandboxPruningService {
         SandboxPruningSettings saved = store.saveSettings(next, cleanAdmin, clock.instant(), summary);
         log.info("Platform admin '{}' updated sandbox pruning settings: {}", cleanAdmin, summary);
         return saved;
-    }
-
-    public SandboxPruningSettings updateSettings(
-            boolean dryRun,
-            int idleWarnDays,
-            int idleHideDays,
-            int promoteWarn1Days,
-            int promoteWarn2Days,
-            int promoteDeadlineDays,
-            int promoteHideGraceDays,
-            String admin) {
-        return updateSettings(dryRun, !dryRun, idleWarnDays, idleHideDays, promoteWarn1Days,
-                promoteWarn2Days, promoteDeadlineDays, promoteHideGraceDays, 7, admin);
     }
 
     public List<LocationView> listLocationViews(String admin) {
@@ -411,11 +414,12 @@ public class SandboxPruningService {
             return RunSummary.EMPTY;
         }
         SandboxPruningSettings settings = store.loadSettings();
+        boolean effectiveDryRun = settings.dryRun() || !liveAllowed;
         String claimToken = UUID.randomUUID().toString();
         List<String> claimedTenants = store.claimBatch(
                 claimToken, now, now.plus(CLAIM_LEASE), now.minus(EVALUATION_COOLDOWN), limit);
         if (claimedTenants.isEmpty()) {
-            return new RunSummary(0, 0, 0, 0, 0, 0, settings.dryRun());
+            return new RunSummary(0, 0, 0, 0, 0, 0, effectiveDryRun);
         }
 
         Map<String, TenantLocation> locationByTenant = new HashMap<>();
@@ -486,7 +490,19 @@ public class SandboxPruningService {
                         }
                         continue;
                     }
-                    if (prodStatus != null && prodStatus.exists()) {
+                    if (prodStatus == null) {
+                        log.warn("Skipping sandbox pruning for '{}': production returned null status", tenantId);
+                        skippedUnreachable++;
+                        consecutiveUnreachable++;
+                        store.saveEvaluation(outcomeUpdate(tenantId,
+                                SandboxPruningStage.SKIPPED_UNREACHABLE, SandboxPruningAction.NONE, null, null, null, now), claimToken);
+                        if (consecutiveUnreachable >= MAX_CONSECUTIVE_UNREACHABLE) {
+                            store.releaseClaims(claimedTenants.subList(i + 1, claimedTenants.size()), claimToken);
+                            break;
+                        }
+                        continue;
+                    }
+                    if (prodStatus.exists()) {
                         skippedPromoted++;
                         store.saveEvaluation(outcomeUpdate(tenantId,
                                 SandboxPruningStage.PROMOTED, SandboxPruningAction.NONE, null, null, null, now), claimToken);
@@ -504,7 +520,7 @@ public class SandboxPruningService {
                 EffectiveThresholds thresholds = effectiveThresholds(tenantId, loc.ownerUsername(), settings);
                 PlannedEvaluation plan = evaluate(createdAt, existing, thresholds, now);
 
-                if (settings.dryRun()) {
+                if (effectiveDryRun) {
                     SandboxPruningAction wouldAction = plan.dueAction() != SandboxPruningAction.NONE
                             ? plan.dueAction()
                             : plan.nextAction();
@@ -614,7 +630,7 @@ public class SandboxPruningService {
             }
         }
 
-        return new RunSummary(evaluated, emailsQueued, hidden, skippedPromoted, skippedExempt, skippedUnreachable, settings.dryRun());
+        return new RunSummary(evaluated, emailsQueued, hidden, skippedPromoted, skippedExempt, skippedUnreachable, effectiveDryRun);
     }
 
     private boolean enqueueNotice(String tenantId, String purpose, String payload, Instant now) {
@@ -622,7 +638,7 @@ public class SandboxPruningService {
     }
 
     private boolean isDeadlineNear(Instant deadline) {
-        return deadline != null && !clock.instant().isBefore(deadline.minusSeconds(2));
+        return deadline != null && !clock.instant().isBefore(deadline.minusSeconds(5));
     }
 
     private PlannedEvaluation evaluate(
@@ -648,7 +664,10 @@ public class SandboxPruningService {
         Instant promoteWarn2At = createdAt.plus(t.promoteWarn2Days(), ChronoUnit.DAYS);
         Instant promoteDeadlineAt = createdAt.plus(t.promoteDeadlineDays(), ChronoUnit.DAYS);
         Instant promoteDeadlineNotifiedAt = existing == null ? null : existing.promoteDeadlineNotifiedAt();
-        Instant promoteHideEligibleAt = promoteDeadlineNotifiedAt != null
+        // After an undo, require a fresh deadline notice once the undo grace elapses before hiding again.
+        boolean validPromoteDeadlineNotified = promoteDeadlineNotifiedAt != null
+                && (lastUndone == null || !promoteDeadlineNotifiedAt.isBefore(lastUndone));
+        Instant promoteHideEligibleAt = validPromoteDeadlineNotified
                 ? maxInstant(promoteDeadlineNotifiedAt.plus(t.promoteHideGraceDays(), ChronoUnit.DAYS), undoGraceUntil)
                 : maxInstant(promoteDeadlineAt.plus(t.promoteHideGraceDays(), ChronoUnit.DAYS), undoGraceUntil);
 
@@ -660,7 +679,7 @@ public class SandboxPruningService {
                     SandboxPruningAction.HIDE_IDLE,
                     idleHideEligibleAt);
         }
-        if (!inUndoGrace && promoteDeadlineNotifiedAt != null && !now.isBefore(promoteHideEligibleAt)) {
+        if (!inUndoGrace && validPromoteDeadlineNotified && !now.isBefore(promoteHideEligibleAt)) {
             return new PlannedEvaluation(
                     SandboxPruningStage.PROMOTE_HIDE_DUE,
                     SandboxPruningAction.HIDE_UNPROMOTED,
@@ -677,7 +696,7 @@ public class SandboxPruningService {
 
         if (!now.isBefore(promoteDeadlineAt)) {
             stage = SandboxPruningStage.PROMOTE_DEADLINE;
-            if (promoteDeadlineNotifiedAt == null) {
+            if (!validPromoteDeadlineNotified && !inUndoGrace) {
                 dueAction = SandboxPruningAction.SEND_PROMOTE_DEADLINE;
             }
         } else if (!now.isBefore(promoteWarn2At)) {
@@ -696,7 +715,7 @@ public class SandboxPruningService {
             if (stage == SandboxPruningStage.ACTIVE) {
                 stage = SandboxPruningStage.IDLE_WARNING;
             }
-            if (dueAction == SandboxPruningAction.NONE && !validIdleWarnSent) {
+            if (dueAction == SandboxPruningAction.NONE && !validIdleWarnSent && !inUndoGrace) {
                 dueAction = SandboxPruningAction.SEND_IDLE_WARNING;
             }
         }
@@ -708,9 +727,12 @@ public class SandboxPruningService {
             if (now.isBefore(idleWarnAt)) {
                 nextIdleAction = SandboxPruningAction.SEND_IDLE_WARNING;
                 nextIdleTime = idleWarnAt;
+            } else if (inUndoGrace) {
+                nextIdleAction = SandboxPruningAction.SEND_IDLE_WARNING;
+                nextIdleTime = undoGraceUntil;
             } else {
                 nextIdleAction = SandboxPruningAction.HIDE_IDLE;
-                nextIdleTime = maxInstant(now.plus(idleGraceDays, ChronoUnit.DAYS), undoGraceUntil);
+                nextIdleTime = now.plus(idleGraceDays, ChronoUnit.DAYS);
             }
         } else {
             nextIdleAction = SandboxPruningAction.HIDE_IDLE;
@@ -728,9 +750,14 @@ public class SandboxPruningService {
         } else if (now.isBefore(promoteDeadlineAt)) {
             nextPromoteAction = SandboxPruningAction.SEND_PROMOTE_DEADLINE;
             nextPromoteTime = promoteDeadlineAt;
-        } else if (promoteDeadlineNotifiedAt == null) {
-            nextPromoteAction = SandboxPruningAction.HIDE_UNPROMOTED;
-            nextPromoteTime = maxInstant(now.plus(t.promoteHideGraceDays(), ChronoUnit.DAYS), undoGraceUntil);
+        } else if (!validPromoteDeadlineNotified) {
+            if (inUndoGrace) {
+                nextPromoteAction = SandboxPruningAction.SEND_PROMOTE_DEADLINE;
+                nextPromoteTime = undoGraceUntil;
+            } else {
+                nextPromoteAction = SandboxPruningAction.HIDE_UNPROMOTED;
+                nextPromoteTime = now.plus(t.promoteHideGraceDays(), ChronoUnit.DAYS);
+            }
         } else {
             nextPromoteAction = SandboxPruningAction.HIDE_UNPROMOTED;
             nextPromoteTime = promoteHideEligibleAt;

@@ -442,6 +442,9 @@ public class LocationLifecycleService {
                     }
                 }
                 deletionPort.deleteTenantCompletely(tenantId);
+                if (environment.sandbox() && sandboxPruning != null) {
+                    sandboxPruning.deleteState(tenantId);
+                }
                 if (isLinkedProduction() && sandboxDeletionSync != null) {
                     sandboxDeletionSync.deleteNowOrEnqueue(tenantId, loc.ownerUsername());
                 }

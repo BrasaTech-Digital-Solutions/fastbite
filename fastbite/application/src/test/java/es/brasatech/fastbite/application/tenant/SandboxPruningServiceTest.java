@@ -77,7 +77,7 @@ class SandboxPruningServiceTest {
     }
 
     private SandboxPruningService serviceAt(Instant now, boolean sandbox, PlatformLink link) {
-        return serviceAt(now, sandbox, link, false);
+        return serviceAt(now, sandbox, link, true);
     }
 
     private SandboxPruningService serviceAt(Instant now, boolean sandbox, PlatformLink link, boolean liveAllowed) {
@@ -194,9 +194,16 @@ class SandboxPruningServiceTest {
         assertThat(d76.hidden()).isZero();
         verify(locations, never()).markPendingDelete(anyString(), anyString(), any(), any(), any());
 
-        // Day 77 (7 days after undo): grace elapsed -> may hide again
-        SandboxPruningService.RunSummary d77 = serviceAt(day70.plus(7, ChronoUnit.DAYS), true, null).runBatch();
-        assertThat(d77.hidden()).isEqualTo(1);
+        // Day 77 (7 days after undo): grace elapsed -> sends a FRESH deadline notice first (does not hide immediately!)
+        Instant day77 = day70.plus(7, ChronoUnit.DAYS);
+        SandboxPruningService.RunSummary d77 = serviceAt(day77, true, null).runBatch();
+        assertThat(d77.hidden()).isZero();
+        assertThat(d77.emailsQueued()).isEqualTo(1);
+        verify(locations, never()).markPendingDelete(anyString(), anyString(), any(), any(), any());
+
+        // Day 84 (7 days after fresh notice): now eligible to hide
+        SandboxPruningService.RunSummary d84 = serviceAt(day77.plus(7, ChronoUnit.DAYS), true, null).runBatch();
+        assertThat(d84.hidden()).isEqualTo(1);
     }
 
     @Test
@@ -323,22 +330,34 @@ class SandboxPruningServiceTest {
     }
 
     @Test
-    void settingsLiveModeLockedAndValidationUsesLocalizedKeys() {
-        SandboxPruningService locked = serviceAt(T0, true, null, false);
-        assertThatThrownBy(() -> locked.updateSettings(false, true, 26, 33, 45, 55, 60, 7, 7, "brasatech"))
-                .isInstanceOf(LocalizedRejection.class)
-                .satisfies(e -> assertThat(((LocalizedRejection) e).key()).isEqualTo("workspace.pruning.error.live_locked"));
+    void settingsLiveModeLockedForcesDryRunInBothRunBatchAndSave() {
+        // DB has dry_run=false, but server property liveAllowed=false -> runBatch MUST NOT hide or email!
+        store.settings = new SandboxPruningSettings(false, 26, 33, 45, 55, 60, 7, 7, "brasatech", T0);
+        when(locations.getAllLocations()).thenReturn(List.of(loc("protected", "ana")));
+        store.register("protected", T0);
 
-        // Missing dryRun (null) keeps dry_run=true unchanged
-        SandboxPruningSettings kept = locked.updateSettings(null, false, 24, 33, 45, 55, 60, 7, 7, "brasatech");
-        assertThat(kept.dryRun()).isTrue();
-        assertThat(kept.idleWarnDays()).isEqualTo(24);
+        SandboxPruningService locked = serviceAt(T0.plus(40, ChronoUnit.DAYS), true, null, false);
+        SandboxPruningService.RunSummary run = locked.runBatch();
+        assertThat(run.dryRun()).isTrue();
+        assertThat(run.hidden()).isZero();
+        assertThat(run.emailsQueued()).isZero();
+        verify(mailOutbox, never()).enqueueSandboxPruningNotice(anyString(), anyString(), any(), any());
+        verify(locations, never()).markPendingDelete(anyString(), anyString(), any(), any(), any());
 
-        // liveAllowed=true still requires confirmLive=true
+        // Saving when liveAllowed=false forces dry_run=true instead of throwing, so admin can always save thresholds
+        SandboxPruningSettings forced = locked.updateSettings(false, true, 24, 33, 45, 55, 60, 7, 7, "brasatech");
+        assertThat(forced.dryRun()).isTrue();
+        assertThat(forced.idleWarnDays()).isEqualTo(24);
+
+        // liveAllowed=true still requires confirmLive=true when switching from dry_run=true to false
         SandboxPruningService unlocked = serviceAt(T0, true, null, true);
         assertThatThrownBy(() -> unlocked.updateSettings(false, false, 24, 33, 45, 55, 60, 7, 7, "brasatech"))
                 .isInstanceOf(LocalizedRejection.class)
                 .satisfies(e -> assertThat(((LocalizedRejection) e).key()).isEqualTo("workspace.pruning.error.live_confirm_required"));
+
+        // Missing dryRun (null) keeps dry_run=true unchanged
+        SandboxPruningSettings kept = unlocked.updateSettings(null, false, 23, 33, 45, 55, 60, 7, 7, "brasatech");
+        assertThat(kept.dryRun()).isTrue();
 
         SandboxPruningSettings live = unlocked.updateSettings(false, true, 24, 33, 45, 55, 60, 7, 7, "brasatech");
         assertThat(live.dryRun()).isFalse();
@@ -427,6 +446,13 @@ class SandboxPruningServiceTest {
                         prev.lastStage(), prev.nextAction(), prev.nextActionAt(),
                         prev.dryRunWouldAction(), prev.dryRunWouldAt(), prev.lastEvaluatedAt()));
             }
+        }
+
+        @Override
+        public void deleteState(String tenantId) {
+            states.remove(tenantId);
+            claimTokens.remove(tenantId);
+            claimExpires.remove(tenantId);
         }
 
         @Override

@@ -1,5 +1,6 @@
 package es.brasatech.fastbite.security;
 
+import es.brasatech.fastbite.application.platform.PlatformAdmins;
 import es.brasatech.fastbite.application.tenant.SandboxPruningService;
 import es.brasatech.fastbite.application.tenant.TenantLocationService;
 import es.brasatech.fastbite.config.TenantContextFilter;
@@ -41,20 +42,27 @@ public class TenantAccessFilter extends OncePerRequestFilter {
     private final TenantLocationService tenantLocationService;
     private final TenantRoutingResolver routingResolver;
     private final SandboxPruningService sandboxPruning;
+    private final PlatformAdmins platformAdmins;
 
     public TenantAccessFilter(TenantLocationService tenantLocationService) {
-        this(tenantLocationService, null, null);
+        this(tenantLocationService, null, null, null);
     }
 
     public TenantAccessFilter(TenantLocationService tenantLocationService, TenantRoutingResolver routingResolver) {
-        this(tenantLocationService, routingResolver, null);
+        this(tenantLocationService, routingResolver, null, null);
     }
 
     public TenantAccessFilter(TenantLocationService tenantLocationService, TenantRoutingResolver routingResolver,
             SandboxPruningService sandboxPruning) {
+        this(tenantLocationService, routingResolver, sandboxPruning, null);
+    }
+
+    public TenantAccessFilter(TenantLocationService tenantLocationService, TenantRoutingResolver routingResolver,
+            SandboxPruningService sandboxPruning, PlatformAdmins platformAdmins) {
         this.tenantLocationService = tenantLocationService;
         this.routingResolver = routingResolver;
         this.sandboxPruning = sandboxPruning;
+        this.platformAdmins = platformAdmins;
     }
 
     @Override
@@ -97,7 +105,8 @@ public class TenantAccessFilter extends OncePerRequestFilter {
                 context.setAuthentication(scoped);
                 SecurityContextHolder.setContext(context);
             }
-            if (!exemptPath && sandboxPruning != null && scoped != null) {
+            boolean isPlatformAdmin = platformAdmins != null && platformAdmins.isAdmin(authentication.getName());
+            if (!exemptPath && sandboxPruning != null && scoped != null && !isPlatformAdmin) {
                 if (authentication.getPrincipal() instanceof TenantUser user && !user.isPlatformAccount()
                         && user.getHomeTenantId() != null) {
                     sandboxPruning.recordActivityThrottled(user.getHomeTenantId());

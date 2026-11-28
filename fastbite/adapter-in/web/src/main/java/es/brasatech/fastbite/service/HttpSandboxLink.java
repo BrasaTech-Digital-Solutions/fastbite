@@ -223,7 +223,20 @@ public class HttpSandboxLink implements SandboxLinkPort {
                             + reason.substring(0, Math.min(300, reason.length())));
         }
         try {
+            if (!treat404AsAbsent) {
+                String body = response.body();
+                if (body == null || body.isBlank()) {
+                    throw new Unavailable(Reason.UNREACHABLE, "Production returned an empty status body");
+                }
+                var tree = json.readTree(body);
+                if (tree == null || !tree.isObject() || !tree.has("exists") || !tree.get("exists").isBoolean()) {
+                    throw new Unavailable(Reason.UNREACHABLE, "Production status response missing boolean 'exists' field");
+                }
+                return json.treeToValue(tree, ProductionLocationStatus.class);
+            }
             return json.readValue(response.body(), ProductionLocationStatus.class);
+        } catch (Unavailable u) {
+            throw u;
         } catch (Exception e) {
             throw new Unavailable(Reason.UNREACHABLE, "Could not parse production status response: " + e.getMessage(), e);
         }

@@ -94,6 +94,37 @@ class SandboxPruningJdbcAdapterTest {
         assertThat(adapter.claimBatch("tok-3", t0.plus(1, ChronoUnit.HOURS), t0.plus(2, ChronoUnit.HOURS), t0.minus(5, ChronoUnit.HOURS), 20)).isEmpty();
         assertThat(adapter.claimBatch("tok-4", t0.plus(7, ChronoUnit.HOURS), t0.plus(8, ChronoUnit.HOURS), t0.plus(1, ChronoUnit.HOURS), 20))
                 .containsExactly("bistro");
+
+        adapter.deleteState("bistro");
+        assertThat(adapter.findState("bistro")).isEmpty();
+    }
+
+    @Test
+    void orphanStateRowsDoNotStarveLiveLocations() throws Exception {
+        JdbcDataSource ds = freshDb("v47_orphans");
+        migratePlatform(ds);
+        SandboxPruningJdbcAdapter adapter = new SandboxPruningJdbcAdapter(ds);
+        Instant t0 = Instant.parse("2026-06-01T12:00:00Z");
+
+        try (Connection c = ds.getConnection()) {
+            // 25 orphan state rows (no matching tenant_locations row)
+            try (PreparedStatement ps = c.prepareStatement(
+                    "INSERT INTO public.sandbox_pruning_state (tenant_id) VALUES (?)")) {
+                for (int i = 0; i < 25; i++) {
+                    ps.setString(1, String.format("orphan%02d", i));
+                    ps.addBatch();
+                }
+                ps.executeBatch();
+            }
+            // 1 real live location
+            try (PreparedStatement ps = c.prepareStatement(
+                    "INSERT INTO public.tenant_locations (id, owner_username, tenant_id, plan) VALUES ('l1', 'ana', 'zzzlive', 'RESTAURANT')")) {
+                ps.executeUpdate();
+            }
+        }
+
+        List<String> claimed = adapter.claimBatch("tok-1", t0, t0.plus(15, ChronoUnit.MINUTES), t0.minus(6, ChronoUnit.HOURS), 20);
+        assertThat(claimed).containsExactly("zzzlive");
     }
 
     @Test

@@ -286,6 +286,18 @@ class HttpSandboxLinkTest {
                 .isInstanceOf(SandboxLinkPort.Unavailable.class)
                 .satisfies(e -> assertThat(((SandboxLinkPort.Unavailable) e).reason()).isEqualTo(Reason.UNREACHABLE));
 
+        for (String badBody : new String[]{"", "{}", "{\"exists\":null}"}) {
+            HttpResponse<String> bad200 = mock(HttpResponse.class);
+            when(bad200.statusCode()).thenReturn(200);
+            when(bad200.body()).thenReturn(badBody);
+            when(http.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
+                    .thenReturn((HttpResponse) bad200);
+
+            assertThatThrownBy(() -> client.fetchProductionLocationStatusForPruning("anacafe", "ana"))
+                    .isInstanceOf(SandboxLinkPort.Unavailable.class)
+                    .satisfies(e -> assertThat(((SandboxLinkPort.Unavailable) e).reason()).isEqualTo(Reason.UNREACHABLE));
+        }
+
         HttpResponse<String> absent200 = mock(HttpResponse.class);
         when(absent200.statusCode()).thenReturn(200);
         when(absent200.body()).thenReturn("{\"exists\":false,\"closed\":false,\"hasFiscalOrPaidActivity\":false,\"hasOrdersInProgress\":false,\"pendingDelete\":false,\"eraseAfter\":null}");
