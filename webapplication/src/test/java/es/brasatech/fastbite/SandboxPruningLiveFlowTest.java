@@ -1,51 +1,69 @@
 package es.brasatech.fastbite;
 
 import com.sun.net.httpserver.HttpServer;
+import es.brasatech.fastbite.application.office.ProductService;
 import es.brasatech.fastbite.application.platform.LinkSignature;
+import es.brasatech.fastbite.application.platform.LinkedLocationService;
+import es.brasatech.fastbite.application.platform.PlatformEnvironment;
+import es.brasatech.fastbite.application.platform.PlatformLink;
 import es.brasatech.fastbite.application.platform.SandboxSignInLink;
 import es.brasatech.fastbite.application.tenant.LocalSandboxArchiveStorage;
 import es.brasatech.fastbite.application.tenant.SandboxPruningService;
 import es.brasatech.fastbite.application.tenant.SandboxPruningStore;
 import es.brasatech.fastbite.application.tenant.SubscriptionGateway;
 import es.brasatech.fastbite.application.tenant.TenantBackupRestorePort;
+import es.brasatech.fastbite.application.tenant.TenantDeletionPort;
+import es.brasatech.fastbite.application.tenant.TenantLocationService;
+import es.brasatech.fastbite.controller.LinkController;
 import es.brasatech.fastbite.domain.tenant.SandboxPruningStage;
 import es.brasatech.fastbite.domain.tenant.SandboxPruningState;
+import es.brasatech.fastbite.domain.tenant.TenantLocation;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
-import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
-import java.io.ByteArrayOutputStream;
+import java.io.OutputStream;
 import java.math.BigDecimal;
 import java.net.CookieManager;
 import java.net.InetSocketAddress;
 import java.net.URI;
+import java.net.URLDecoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.sql.Timestamp;
+import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * End-to-end live-mode flow tests for pruning sandboxes of live production restaurants
- * (live-allowed=true in test profile only), using the real {@code HttpSandboxLink} over real HTTP:
+ * (live-allowed=true in test profile only), using the real {@code HttpSandboxLink} calling the
+ * real production-configured {@link LinkController} over real HTTP:
  * <ol>
- *   <li>Idle with no unpromoted changes -> DROP -> modify product in production -> open -> rebuilt from
- *       production via real signed {@code /internal/link/production-setup-bundle} with the NEW product!</li>
- *   <li>Idle with unpromoted changes -> ARCHIVE -> open -> restored with one-time banner (and zip kept for 7 days).</li>
+ *   <li>Verifies real {@link LinkController#productionSetupBundle} owner/location/version-409 guards,
+ *       drops idle unchanged sandbox, modifies a product in production, opens sandbox -> rebuilt with NEW product.</li>
+ *   <li>Archives idle sandbox with unpromoted changes, verifies anonymous guest GET returns 404 sleeping page
+ *       without waking or resetting idle time, then owner opens -> restored with one-time banner.</li>
  * </ol>
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
@@ -64,77 +82,73 @@ class SandboxPruningLiveFlowTest {
 
     static final String SECRET = "a-secret-of-at-least-thirty-two-characters";
     private static final ObjectMapper JSON = new ObjectMapper();
-    private static HttpServer fakeProductionServer;
-    private static int fakeProductionPort;
-    private static final AtomicReference<TenantBackupRestorePort> PROD_EXPORTER = new AtomicReference<>();
-    private static final AtomicReference<String> PROD_SOURCE_TENANT = new AtomicReference<>();
+    private static HttpServer productionHttpBridge;
+    private static int productionPort;
+    private static final AtomicReference<LinkController> PRODUCTION_CONTROLLER = new AtomicReference<>();
 
     @BeforeAll
-    static void startProductionLinkPeer() throws Exception {
-        fakeProductionServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        fakeProductionPort = fakeProductionServer.getAddress().getPort();
+    static void startProductionHttpBridge() throws Exception {
+        productionHttpBridge = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        productionPort = productionHttpBridge.getAddress().getPort();
 
-        // Real signed /internal/link/location-status handler (production side)
-        fakeProductionServer.createContext("/internal/link/location-status", exchange -> {
+        // Delegates directly to the real production-side LinkController.locationStatus
+        productionHttpBridge.createContext("/internal/link/location-status", exchange -> {
             String query = exchange.getRequestURI().getQuery();
             String owner = queryParam(query, "owner");
             String tenant = queryParam(query, "tenant");
             String sig = exchange.getRequestHeaders().getFirst("X-FastBite-Signature");
             String ver = exchange.getRequestHeaders().getFirst("X-FastBite-Version");
-            byte[] payload = LinkSignature.locationStatusPayload(owner, tenant);
-            if (!"9.9.9".equals(ver) || !LinkSignature.verify(SECRET, sig, payload, Instant.now())) {
-                byte[] err = "{\"message\":\"unauthorized\"}".getBytes(StandardCharsets.UTF_8);
-                exchange.sendResponseHeaders(401, err.length);
-                exchange.getResponseBody().write(err);
-                exchange.close();
-                return;
+            ResponseEntity<?> entity = PRODUCTION_CONTROLLER.get().locationStatus(owner, tenant, sig, ver);
+            byte[] respBytes = entity.getBody() == null ? new byte[0] : JSON.writeValueAsBytes(entity.getBody());
+            if (respBytes.length > 0) {
+                exchange.getResponseHeaders().add("Content-Type", "application/json");
             }
-            byte[] ok = "{\"exists\":true,\"closed\":false,\"hasFiscalOrPaidActivity\":true,\"hasOrdersInProgress\":false,\"pendingDelete\":false}"
-                    .getBytes(StandardCharsets.UTF_8);
-            exchange.getResponseHeaders().add("Content-Type", "application/json");
-            exchange.sendResponseHeaders(200, ok.length);
-            exchange.getResponseBody().write(ok);
+            exchange.sendResponseHeaders(entity.getStatusCode().value(), respBytes.length == 0 ? -1 : respBytes.length);
+            if (respBytes.length > 0) {
+                exchange.getResponseBody().write(respBytes);
+            }
             exchange.close();
         });
 
-        // Real signed /internal/link/production-setup-bundle handler streaming live production setup
-        fakeProductionServer.createContext("/internal/link/production-setup-bundle", exchange -> {
+        // Delegates directly to the real production-side LinkController.productionSetupBundle
+        productionHttpBridge.createContext("/internal/link/production-setup-bundle", exchange -> {
             byte[] content = exchange.getRequestBody().readAllBytes();
             String sig = exchange.getRequestHeaders().getFirst("X-FastBite-Signature");
             String ver = exchange.getRequestHeaders().getFirst("X-FastBite-Version");
-            if (!"9.9.9".equals(ver) || !LinkSignature.verify(SECRET, sig, content, Instant.now())) {
-                byte[] err = "{\"message\":\"unauthorized\"}".getBytes(StandardCharsets.UTF_8);
-                exchange.sendResponseHeaders(401, err.length);
-                exchange.getResponseBody().write(err);
-                exchange.close();
-                return;
+            MockHttpServletResponse servletResp = new MockHttpServletResponse();
+            ResponseEntity<?> entity = PRODUCTION_CONTROLLER.get().productionSetupBundle(content, sig, ver, servletResp);
+            if (entity == null) {
+                byte[] zipBytes = servletResp.getContentAsByteArray();
+                exchange.getResponseHeaders().add("Content-Type", "application/zip");
+                exchange.sendResponseHeaders(servletResp.getStatus(), zipBytes.length);
+                exchange.getResponseBody().write(zipBytes);
+            } else {
+                byte[] errBytes = entity.getBody() == null ? new byte[0] : JSON.writeValueAsBytes(entity.getBody());
+                if (errBytes.length > 0) {
+                    exchange.getResponseHeaders().add("Content-Type", "application/json");
+                }
+                exchange.sendResponseHeaders(entity.getStatusCode().value(), errBytes.length == 0 ? -1 : errBytes.length);
+                if (errBytes.length > 0) {
+                    exchange.getResponseBody().write(errBytes);
+                }
             }
-            JsonNode body = JSON.readTree(content);
-            String requestedTenant = body.get("tenantId").asString();
-            String sourceTenant = PROD_SOURCE_TENANT.get() != null ? PROD_SOURCE_TENANT.get() : requestedTenant;
-            ByteArrayOutputStream zipOut = new ByteArrayOutputStream();
-            PROD_EXPORTER.get().exportProductionBundle(sourceTenant, zipOut);
-            byte[] zipBytes = zipOut.toByteArray();
-            exchange.getResponseHeaders().add("Content-Type", "application/zip");
-            exchange.sendResponseHeaders(200, zipBytes.length);
-            exchange.getResponseBody().write(zipBytes);
             exchange.close();
         });
 
-        fakeProductionServer.start();
+        productionHttpBridge.start();
     }
 
     @AfterAll
-    static void stopProductionLinkPeer() {
-        if (fakeProductionServer != null) {
-            fakeProductionServer.stop(0);
+    static void stopProductionHttpBridge() {
+        if (productionHttpBridge != null) {
+            productionHttpBridge.stop(0);
         }
     }
 
     @DynamicPropertySource
     static void configureDynamicProperties(DynamicPropertyRegistry registry) {
-        registry.add("fastbite.link.url", () -> "http://127.0.0.1:" + fakeProductionPort);
-        registry.add("fastbite.link.internal-url", () -> "http://127.0.0.1:" + fakeProductionPort);
+        registry.add("fastbite.link.url", () -> "http://127.0.0.1:" + productionPort);
+        registry.add("fastbite.link.internal-url", () -> "http://127.0.0.1:" + productionPort);
         String pgUrl = System.getProperty("fastbite.pg.test.url");
         if (pgUrl != null && !pgUrl.isBlank()) {
             registry.add("spring.datasource.url", () -> pgUrl);
@@ -151,7 +165,7 @@ class SandboxPruningLiveFlowTest {
         for (String part : query.split("&")) {
             int eq = part.indexOf('=');
             if (eq > 0 && part.substring(0, eq).equals(key)) {
-                return java.net.URLDecoder.decode(part.substring(eq + 1), StandardCharsets.UTF_8);
+                return URLDecoder.decode(part.substring(eq + 1), StandardCharsets.UTF_8);
             }
         }
         return "";
@@ -163,7 +177,45 @@ class SandboxPruningLiveFlowTest {
     @Autowired SandboxPruningStore pruningStore;
     @Autowired TenantBackupRestorePort backupRestorePort;
     @Autowired LocalSandboxArchiveStorage archiveStorage;
+    @Autowired PasswordEncoder passwordEncoder;
     @MockitoBean SubscriptionGateway gateway;
+
+    private void wireRealProductionLinkController(String prodSourceTenant) {
+        PlatformEnvironment prodEnv = new PlatformEnvironment("production");
+        PlatformLink prodLink = new PlatformLink(prodEnv, "http://localhost:" + port, "http://localhost:" + port, SECRET, false);
+
+        TenantLocationService prodLocations = mock(TenantLocationService.class);
+        when(prodLocations.getLocation("liveclean"))
+                .thenReturn(Optional.of(new TenantLocation("p-clean", "cleanowner", "liveclean", "RESTAURANT", null)));
+        when(prodLocations.isOwnerOf("cleanowner", "liveclean")).thenReturn(true);
+        when(prodLocations.getLocation("livedirty"))
+                .thenReturn(Optional.of(new TenantLocation("p-dirty", "dirtyowner", "livedirty", "RESTAURANT", null)));
+        when(prodLocations.isOwnerOf("dirtyowner", "livedirty")).thenReturn(true);
+        when(prodLocations.isClosed(anyString())).thenReturn(false);
+
+        TenantDeletionPort prodDeletion = mock(TenantDeletionPort.class);
+        when(prodDeletion.hasFiscalOrPaidActivity(anyString())).thenReturn(true);
+
+        // Real backupRestorePort exporting the production tenant's current database setup!
+        TenantBackupRestorePort prodBackup = new TenantBackupRestorePort() {
+            @Override public void exportBackup(String tenantId, OutputStream out) { backupRestorePort.exportBackup(prodSourceTenant, out); }
+            @Override public void exportProductionBundle(String tenantId, OutputStream out) { backupRestorePort.exportProductionBundle(prodSourceTenant, out); }
+            @Override public RestoreResult importRestore(String tenantId, java.io.InputStream in) { throw new UnsupportedOperationException(); }
+            @Override public RestoreResult importProductionBundle(String tenantId, java.io.InputStream in) { throw new UnsupportedOperationException(); }
+            @Override public RestoreResult restorePromotionSnapshot(String tenantId, java.io.InputStream in) { throw new UnsupportedOperationException(); }
+            @Override public RestoreResult importDemoTemplate(String tenantId, java.io.InputStream in) { throw new UnsupportedOperationException(); }
+            @Override public RestoreResult importDemoTemplate(String tenantId, String templateId) { throw new UnsupportedOperationException(); }
+            @Override public void cleanTenantData(String tenantId) { throw new UnsupportedOperationException(); }
+            @Override public BackupPreview previewBackup(String tenantId, java.io.InputStream in) { throw new UnsupportedOperationException(); }
+            @Override public PromotionPreview previewPromotion(String tenantId, java.nio.file.Path bundlePath) { throw new UnsupportedOperationException(); }
+            @Override public java.util.List<DemoTemplateDescriptor> getAvailableTemplates(java.util.Locale locale) { return java.util.List.of(); }
+        };
+
+        PRODUCTION_CONTROLLER.set(new LinkController(
+                prodEnv, prodLink, mock(LinkedLocationService.class), passwordEncoder, JSON, "9.9.9",
+                prodLocations, mock(ProductService.class), prodBackup, prodDeletion, null, null, null,
+                Clock.systemUTC(), "Europe/Madrid"));
+    }
 
     private HttpClient client() {
         return HttpClient.newBuilder()
@@ -206,8 +258,7 @@ class SandboxPruningLiveFlowTest {
     }
 
     @Test
-    void dropThenModifyProductionThenOpenRebuildsWithNewProductOverRealHttpLink() throws Exception {
-        PROD_EXPORTER.set(backupRestorePort);
+    void dropThenModifyProductionThenOpenRebuildsViaRealLinkControllerWithNewProduct() throws Exception {
         String tenant = "liveclean";
         String prodSource = "prodsource";
         String owner = "cleanowner";
@@ -215,7 +266,35 @@ class SandboxPruningLiveFlowTest {
         provisionLinkedLocation(prodSource, owner);
         backupRestorePort.importDemoTemplate(tenant, "kebab");
         backupRestorePort.importDemoTemplate(prodSource, "kebab");
-        PROD_SOURCE_TENANT.set(prodSource);
+        wireRealProductionLinkController(prodSource);
+
+        // Verify real LinkController.productionSetupBundle guards: 409 version mismatch, 403 wrong owner, 404 unknown tenant
+        byte[] validReq = "{\"tenantId\":\"liveclean\",\"ownerUsername\":\"cleanowner\"}".getBytes(StandardCharsets.UTF_8);
+        var ver409 = client().send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + productionPort + "/internal/link/production-setup-bundle"))
+                .header("Content-Type", "application/json")
+                .header("X-FastBite-Signature", LinkSignature.header(SECRET, Instant.now(), validReq))
+                .header("X-FastBite-Version", "0.0.1")
+                .POST(HttpRequest.BodyPublishers.ofByteArray(validReq))
+                .build(), HttpResponse.BodyHandlers.ofString());
+        assertThat(ver409.statusCode()).isEqualTo(409);
+
+        byte[] wrongOwnerReq = "{\"tenantId\":\"liveclean\",\"ownerUsername\":\"intruder\"}".getBytes(StandardCharsets.UTF_8);
+        var owner403 = client().send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + productionPort + "/internal/link/production-setup-bundle"))
+                .header("Content-Type", "application/json")
+                .header("X-FastBite-Signature", LinkSignature.header(SECRET, Instant.now(), wrongOwnerReq))
+                .header("X-FastBite-Version", "9.9.9")
+                .POST(HttpRequest.BodyPublishers.ofByteArray(wrongOwnerReq))
+                .build(), HttpResponse.BodyHandlers.ofString());
+        assertThat(owner403.statusCode()).isEqualTo(403);
+
+        byte[] unknownLocReq = "{\"tenantId\":\"unknownloc\",\"ownerUsername\":\"cleanowner\"}".getBytes(StandardCharsets.UTF_8);
+        var loc404 = client().send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + productionPort + "/internal/link/production-setup-bundle"))
+                .header("Content-Type", "application/json")
+                .header("X-FastBite-Signature", LinkSignature.header(SECRET, Instant.now(), unknownLocReq))
+                .header("X-FastBite-Version", "9.9.9")
+                .POST(HttpRequest.BodyPublishers.ofByteArray(unknownLocReq))
+                .build(), HttpResponse.BodyHandlers.ofString());
+        assertThat(loc404.statusCode()).isEqualTo(404);
 
         int initialProducts = productCount(tenant);
         assertThat(initialProducts).isGreaterThan(0);
@@ -236,7 +315,7 @@ class SandboxPruningLiveFlowTest {
 
         enableLivePruningAndBackdate(tenant, 40);
 
-        // Run pruning (using real HttpSandboxLink -> /internal/link/location-status) -> DROP
+        // Run pruning (using real HttpSandboxLink -> real production LinkController.locationStatus) -> DROP
         SandboxPruningService.RunSummary summary = pruningService.runBatch();
         assertThat(summary.dryRun()).isFalse();
         assertThat(summary.dropped()).isGreaterThanOrEqualTo(1);
@@ -252,7 +331,7 @@ class SandboxPruningLiveFlowTest {
         jdbc.update("UPDATE tenant_" + prodSource + ".products SET name = ?, price = ? WHERE id = ?",
                 "Rebuilt Production Burger", new BigDecimal("19.99"), targetProductId);
 
-        // Owner enters sandbox -> real HttpSandboxLink streams /internal/link/production-setup-bundle -> rebuilds!
+        // Owner enters sandbox -> real HttpSandboxLink -> real LinkController.productionSetupBundle -> rebuilds!
         String token = SandboxSignInLink.issue(SECRET, owner, tenant, "9.9.9", Instant.now());
         HttpClient browser = client();
         var opened = browser.send(HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/link/enter?token=" + token))
@@ -261,6 +340,7 @@ class SandboxPruningLiveFlowTest {
         assertThat(opened.statusCode()).isEqualTo(200);
         assertThat(schemaExists(tenant)).isTrue();
         assertThat(productCount(tenant)).isEqualTo(initialProducts);
+
         // Assert rebuilt sandbox has the NEW production product name and price!
         String rebuiltName = jdbc.queryForObject(
                 "SELECT name FROM tenant_" + tenant + ".products WHERE id = ?", String.class, targetProductId);
@@ -272,12 +352,12 @@ class SandboxPruningLiveFlowTest {
     }
 
     @Test
-    void archiveThenOpenRestoresWithOneTimeBannerAndKeepsZipFor7Days() throws Exception {
-        PROD_EXPORTER.set(backupRestorePort);
+    void archiveThenGuestGets404WithoutWakeThenOwnerRestoresWithOneTimeBanner() throws Exception {
         String tenant = "livedirty";
         String owner = "dirtyowner";
         provisionLinkedLocation(tenant, owner);
         backupRestorePort.importDemoTemplate(tenant, "kebab");
+        wireRealProductionLinkController(tenant);
         int initialProducts = productCount(tenant);
         assertThat(initialProducts).isGreaterThan(0);
 
@@ -290,9 +370,19 @@ class SandboxPruningLiveFlowTest {
 
         SandboxPruningState archived = pruningStore.findState(tenant).orElseThrow();
         String archivePath = archived.archivePath();
+        Instant lastLoginBeforeGuest = archived.lastLoginAt();
         assertThat(archived.lastStage()).isEqualTo(SandboxPruningStage.ARCHIVED);
         assertThat(archived.isArchived()).isTrue();
         assertThat(archiveStorage.verifyArchive(archivePath, archived.archiveSizeBytes(), archived.archiveSha256())).isTrue();
+
+        // Decision J57: anonymous guest hit on sleeping sandbox returns 404, does NOT wake it, does NOT reset idle time!
+        var guestHitEs = client().send(HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/" + tenant + "/menu"))
+                .header("Accept-Language", "es")
+                .GET().build(), HttpResponse.BodyHandlers.ofString());
+        assertThat(guestHitEs.statusCode()).isEqualTo(404);
+        assertThat(guestHitEs.body()).contains("Este sandbox está en reposo");
+        assertThat(schemaExists(tenant)).isFalse();
+        assertThat(pruningStore.findState(tenant).orElseThrow().lastLoginAt()).isEqualTo(lastLoginBeforeGuest);
 
         String shotsDir = System.getProperty("fastbite.shots.dir");
         if (shotsDir != null && !shotsDir.isBlank()) {

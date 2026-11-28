@@ -98,18 +98,24 @@ public interface SandboxPruningStore {
         return false;
     }
 
-    default void markArchiveExpired(
+    default boolean markArchiveExpired(
             String tenantId,
             Instant droppedAt,
             Instant evaluatedAt,
             String claimToken) {
+        return false;
     }
 
     /**
-     * Multi-instance DB wake lock: claims a sleeping location for wake-up so only one instance
-     * restores or rebuilds at a time. Returns {@code true} only if this caller won the lock.
+     * Multi-instance DB wake lock: claims a sleeping location for wake-up only when no active
+     * pruning claim or wake lease holds the row. Returns {@code true} only if this caller won the lock.
      */
     default boolean claimWake(String tenantId, String wakeToken, Instant now, Instant expiresAt) {
+        return false;
+    }
+
+    /** Renews an active wake lease conditionally on {@code wakeToken}; returns {@code false} if lost. */
+    default boolean renewWake(String tenantId, String wakeToken, Instant newExpiresAt) {
         return false;
     }
 

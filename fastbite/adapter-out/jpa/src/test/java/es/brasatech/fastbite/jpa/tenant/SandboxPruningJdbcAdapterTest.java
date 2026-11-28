@@ -206,10 +206,16 @@ class SandboxPruningJdbcAdapterTest {
         assertThat(archived.archiveExpiresAt()).isEqualTo(exp);
         assertThat(archived.lastStage()).isEqualTo(SandboxPruningStage.ARCHIVED);
 
-        // Multi-instance wake lock: first caller wins, second caller loses, and claimBatch skips active wake!
+        // While claim_token is still held (between commit and drop), claimWake MUST return false!
+        assertThat(adapter.claimWake("bistro", "wake-early", t0.plusSeconds(1), t0.plus(15, ChronoUnit.MINUTES))).isFalse();
+        adapter.releaseClaim("bistro", "tok-a");
+
+        // Multi-instance wake lock: first caller wins, second caller loses, renewWake works only for holder, and claimBatch skips active wake!
         Instant tWake = t0.plus(1, ChronoUnit.DAYS);
-        assertThat(adapter.claimWake("bistro", "wake-1", tWake, tWake.plus(5, ChronoUnit.MINUTES))).isTrue();
-        assertThat(adapter.claimWake("bistro", "wake-2", tWake.plusSeconds(1), tWake.plus(6, ChronoUnit.MINUTES))).isFalse();
+        assertThat(adapter.claimWake("bistro", "wake-1", tWake, tWake.plus(15, ChronoUnit.MINUTES))).isTrue();
+        assertThat(adapter.claimWake("bistro", "wake-2", tWake.plusSeconds(1), tWake.plus(16, ChronoUnit.MINUTES))).isFalse();
+        assertThat(adapter.renewWake("bistro", "wake-2", tWake.plus(20, ChronoUnit.MINUTES))).isFalse();
+        assertThat(adapter.renewWake("bistro", "wake-1", tWake.plus(20, ChronoUnit.MINUTES))).isTrue();
         assertThat(adapter.claimBatch("tok-job", tWake.plusSeconds(2), tWake.plus(15, ChronoUnit.MINUTES), tWake.minus(6, ChronoUnit.HOURS), 20)).isEmpty();
 
         // Wrong wake_token cannot mark awake; winning wake_token marks awake and schedules 7-day zip cleanup!

@@ -318,6 +318,119 @@ class SandboxPruningLiveServiceTest {
     }
 
     @Test
+    void wakeBetweenCommitAndDropIsBlockedUntilDropFinishes() {
+        store.settings = new SandboxPruningSettings(false, 26, 33, 45, 55, 60, 7, 7, 30, 12, "brasatech", T0);
+        when(locations.getAllLocations()).thenReturn(List.of(loc("bistro", "ana")));
+        store.register("bistro", T0);
+        when(sandboxLink.fetchProductionLocationStatusForPruning("bistro", "ana"))
+                .thenReturn(new SandboxLinkPort.ProductionLocationStatus(true, false, true, false));
+
+        Instant d30 = T0.plus(30, ChronoUnit.DAYS);
+        SandboxPruningService wakingInstance = serviceAt(d30, true);
+        List<SandboxPruningService.WakeResult> concurrentResults = new ArrayList<>();
+        doAnswer(inv -> {
+            // While drop is in flight AFTER commit, another instance tries to wake -> MUST be blocked (IN_PROGRESS)!
+            concurrentResults.add(wakingInstance.ensureAwake("bistro", "ana"));
+            return null;
+        }).when(deletionPort).dropTenantDataKeepMapping("bistro");
+
+        assertThat(serviceAt(d30, true).runBatch().archived()).isEqualTo(1);
+        assertThat(concurrentResults).containsExactly(SandboxPruningService.WakeResult.IN_PROGRESS);
+        verify(backupRestorePort, never()).importRestore(eq("bistro"), any());
+        // After drop finishes and claim is released, wake succeeds!
+        assertThat(wakingInstance.ensureAwake("bistro", "ana")).isEqualTo(SandboxPruningService.WakeResult.RESTORED_FROM_ARCHIVE);
+    }
+
+    @Test
+    void expiryDuringActiveWakeKeepsZipIntact() {
+        store.settings = new SandboxPruningSettings(false, 26, 33, 45, 55, 60, 7, 7, 30, 12, "brasatech", T0);
+        when(locations.getAllLocations()).thenReturn(List.of(loc("bistro", "ana")));
+        store.register("bistro", T0);
+        when(sandboxLink.fetchProductionLocationStatusForPruning("bistro", "ana"))
+                .thenReturn(new SandboxLinkPort.ProductionLocationStatus(true, false, true, false));
+
+        Instant d30 = T0.plus(30, ChronoUnit.DAYS);
+        assertThat(serviceAt(d30, true).runBatch().archived()).isEqualTo(1);
+        String archivePath = store.states.get("bistro").archivePath();
+        Instant expiresAt = store.states.get("bistro").archiveExpiresAt();
+
+        // Simulate an active wake holding the wake lock at expiry time
+        Instant tExp = expiresAt.plus(1, ChronoUnit.DAYS);
+        assertThat(store.claimWake("bistro", "active-wake", tExp, tExp.plus(15, ChronoUnit.MINUTES))).isTrue();
+
+        SandboxPruningService.RunSummary summary = serviceAt(tExp, true).runBatch();
+        assertThat(summary.archivesExpired()).isZero();
+        assertThat(archiveStorage.verifyArchive(archivePath, null, null)).isTrue();
+    }
+
+    @Test
+    void wakeAbortsBeforeImportIfWakeTokenLost() {
+        store.settings = new SandboxPruningSettings(false, 26, 33, 45, 55, 60, 7, 7, 30, 12, "brasatech", T0);
+        when(locations.getAllLocations()).thenReturn(List.of(loc("bistro", "ana")));
+        store.register("bistro", T0);
+        when(sandboxLink.fetchProductionLocationStatusForPruning("bistro", "ana"))
+                .thenReturn(new SandboxLinkPort.ProductionLocationStatus(true, false, true, false));
+
+        Instant d30 = T0.plus(30, ChronoUnit.DAYS);
+        assertThat(serviceAt(d30, true).runBatch().archived()).isEqualTo(1);
+
+        // Simulate wake token being lost/overwritten while provisioning schema (before importRestore)
+        doAnswer(inv -> {
+            SandboxPruningState prev = store.states.get("bistro");
+            store.states.put("bistro", new SandboxPruningState("bistro", prev.lastLoginAt(), prev.idleWarnedAt(),
+                    prev.promoteWarn1At(), prev.promoteWarn2At(), prev.promoteDeadlineNotifiedAt(),
+                    prev.lastHiddenAt(), prev.lastUndoneAt(), prev.lastStage(), prev.nextAction(), prev.nextActionAt(),
+                    prev.dryRunWouldAction(), prev.dryRunWouldAt(), prev.lastEvaluatedAt(),
+                    prev.lastPromotedBundleHash(), prev.archivedAt(), prev.archiveExpiresAt(), prev.archivePath(),
+                    prev.archiveSizeBytes(), prev.archiveSha256(), prev.droppedAt(), prev.restoredBannerPending(),
+                    prev.liveNotifiedAt(), "stolen-wake-token", d30.plus(2, ChronoUnit.DAYS),
+                    prev.restoredArchivePath(), prev.restoredArchiveDeleteAfter()));
+            return null;
+        }).when(deletionPort).provisionTenantSchema("bistro");
+
+        SandboxPruningService.WakeResult result = serviceAt(d30.plus(1, ChronoUnit.DAYS), true).ensureAwake("bistro", "ana");
+        assertThat(result).isEqualTo(SandboxPruningService.WakeResult.IN_PROGRESS);
+        verify(backupRestorePort, never()).importRestore(eq("bistro"), any());
+    }
+
+    @Test
+    void secondRestoreDeletesOlderRestoredArchiveZip() throws Exception {
+        store.settings = new SandboxPruningSettings(false, 26, 33, 45, 55, 60, 7, 7, 30, 12, "brasatech", T0);
+        when(locations.getAllLocations()).thenReturn(List.of(loc("bistro", "ana")));
+        store.register("bistro", T0);
+        when(sandboxLink.fetchProductionLocationStatusForPruning("bistro", "ana"))
+                .thenReturn(new SandboxLinkPort.ProductionLocationStatus(true, false, true, false));
+
+        // First archive + restore -> zip1 stored in restored_archive_path
+        Instant d30 = T0.plus(30, ChronoUnit.DAYS);
+        assertThat(serviceAt(d30, true).runBatch().archived()).isEqualTo(1);
+        String zip1 = store.states.get("bistro").archivePath();
+        assertThat(serviceAt(d30.plus(1, ChronoUnit.DAYS), true).ensureAwake("bistro", "ana"))
+                .isEqualTo(SandboxPruningService.WakeResult.RESTORED_FROM_ARCHIVE);
+        assertThat(archiveStorage.verifyArchive(zip1, null, null)).isTrue();
+
+        // Second archive + restore (before 7-day cleanup) -> zip1 must be deleted when zip2 replaces it!
+        Instant d70 = d30.plus(40, ChronoUnit.DAYS);
+        // Simulate zip1 still present (not yet cleaned) on second archive/restore cycle
+        store.states.computeIfPresent("bistro", (k, prev) -> new SandboxPruningState(
+                prev.tenantId(), prev.lastLoginAt(), prev.idleWarnedAt(),
+                prev.promoteWarn1At(), prev.promoteWarn2At(), prev.promoteDeadlineNotifiedAt(),
+                prev.lastHiddenAt(), prev.lastUndoneAt(), prev.lastStage(), prev.nextAction(), prev.nextActionAt(),
+                prev.dryRunWouldAction(), prev.dryRunWouldAt(), prev.lastEvaluatedAt(),
+                prev.lastPromotedBundleHash(), prev.archivedAt(), prev.archiveExpiresAt(), prev.archivePath(),
+                prev.archiveSizeBytes(), prev.archiveSha256(), prev.droppedAt(), prev.restoredBannerPending(),
+                prev.liveNotifiedAt(), prev.wakeToken(), prev.wakeExpiresAt(), zip1, d70.plus(5, ChronoUnit.DAYS)));
+
+        assertThat(serviceAt(d70, true).runBatch().archived()).isEqualTo(1);
+        String zip2 = store.states.get("bistro").archivePath();
+        assertThat(zip2).isNotEqualTo(zip1);
+        assertThat(serviceAt(d70.plus(1, ChronoUnit.DAYS), true).ensureAwake("bistro", "ana"))
+                .isEqualTo(SandboxPruningService.WakeResult.RESTORED_FROM_ARCHIVE);
+        assertThat(archiveStorage.verifyArchive(zip1, null, null)).isFalse();
+        assertThat(archiveStorage.verifyArchive(zip2, null, null)).isTrue();
+    }
+
+    @Test
     void legalHoldPreventsArchiveExpiry() {
         store.settings = new SandboxPruningSettings(false, 26, 33, 45, 55, 60, 7, 7, 30, 12, "brasatech", T0);
         when(locations.getAllLocations()).thenReturn(List.of(loc("bistro", "ana")));
@@ -639,7 +752,6 @@ class SandboxPruningLiveServiceTest {
                     null, null, evaluatedAt, prev.lastPromotedBundleHash(), null, null, null, null, null,
                     droppedAt, false, liveNotifiedAt != null ? liveNotifiedAt : prev.liveNotifiedAt(),
                     prev.wakeToken(), prev.wakeExpiresAt(), prev.restoredArchivePath(), prev.restoredArchiveDeleteAfter()));
-            releaseClaim(tenantId, claimToken);
             return true;
         }
 
@@ -659,26 +771,35 @@ class SandboxPruningLiveServiceTest {
                     null, null, evaluatedAt, prev.lastPromotedBundleHash(), archivedAt, archiveExpiresAt, archivePath,
                     archiveSizeBytes, archiveSha256, droppedAt, false, liveNotifiedAt != null ? liveNotifiedAt : prev.liveNotifiedAt(),
                     prev.wakeToken(), prev.wakeExpiresAt(), prev.restoredArchivePath(), prev.restoredArchiveDeleteAfter()));
-            releaseClaim(tenantId, claimToken);
             return true;
         }
 
         @Override
-        public synchronized void markArchiveExpired(String tenantId, Instant droppedAt, Instant evaluatedAt, String claimToken) {
+        public synchronized boolean markArchiveExpired(String tenantId, Instant droppedAt, Instant evaluatedAt, String claimToken) {
             SandboxPruningState prev = states.get(tenantId);
+            if (prev == null || !claimToken.equals(claimTokens.get(tenantId))) {
+                return false;
+            }
+            if (prev.wakeExpiresAt() != null && prev.wakeExpiresAt().isAfter(evaluatedAt)) {
+                return false;
+            }
             states.put(tenantId, new SandboxPruningState(tenantId, prev.lastLoginAt(), prev.idleWarnedAt(),
                     prev.promoteWarn1At(), prev.promoteWarn2At(), prev.promoteDeadlineNotifiedAt(),
                     prev.lastHiddenAt(), prev.lastUndoneAt(), SandboxPruningStage.LIVE_IDLE_DROP, SandboxPruningAction.NONE, null,
                     null, null, evaluatedAt, prev.lastPromotedBundleHash(), null, null, null, null, null,
                     droppedAt, false, prev.liveNotifiedAt(), prev.wakeToken(), prev.wakeExpiresAt(),
                     prev.restoredArchivePath(), prev.restoredArchiveDeleteAfter()));
-            releaseClaim(tenantId, claimToken);
+            return true;
         }
 
         @Override
         public synchronized boolean claimWake(String tenantId, String wakeToken, Instant now, Instant expiresAt) {
             SandboxPruningState prev = states.get(tenantId);
             if (prev == null || !prev.isSleeping()) {
+                return false;
+            }
+            Instant claimExp = claimExpires.get(tenantId);
+            if (claimTokens.get(tenantId) != null && (claimExp == null || claimExp.isAfter(now))) {
                 return false;
             }
             if (prev.wakeExpiresAt() != null && prev.wakeExpiresAt().isAfter(now)) {
@@ -691,6 +812,23 @@ class SandboxPruningLiveServiceTest {
                     prev.lastPromotedBundleHash(), prev.archivedAt(), prev.archiveExpiresAt(), prev.archivePath(),
                     prev.archiveSizeBytes(), prev.archiveSha256(), prev.droppedAt(), prev.restoredBannerPending(),
                     prev.liveNotifiedAt(), wakeToken, expiresAt,
+                    prev.restoredArchivePath(), prev.restoredArchiveDeleteAfter()));
+            return true;
+        }
+
+        @Override
+        public synchronized boolean renewWake(String tenantId, String wakeToken, Instant newExpiresAt) {
+            SandboxPruningState prev = states.get(tenantId);
+            if (prev == null || !wakeToken.equals(prev.wakeToken())) {
+                return false;
+            }
+            states.put(tenantId, new SandboxPruningState(tenantId, prev.lastLoginAt(), prev.idleWarnedAt(),
+                    prev.promoteWarn1At(), prev.promoteWarn2At(), prev.promoteDeadlineNotifiedAt(),
+                    prev.lastHiddenAt(), prev.lastUndoneAt(), prev.lastStage(), prev.nextAction(), prev.nextActionAt(),
+                    prev.dryRunWouldAction(), prev.dryRunWouldAt(), prev.lastEvaluatedAt(),
+                    prev.lastPromotedBundleHash(), prev.archivedAt(), prev.archiveExpiresAt(), prev.archivePath(),
+                    prev.archiveSizeBytes(), prev.archiveSha256(), prev.droppedAt(), prev.restoredBannerPending(),
+                    prev.liveNotifiedAt(), wakeToken, newExpiresAt,
                     prev.restoredArchivePath(), prev.restoredArchiveDeleteAfter()));
             return true;
         }

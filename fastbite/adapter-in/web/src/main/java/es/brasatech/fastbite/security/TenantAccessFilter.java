@@ -23,6 +23,7 @@ import org.springframework.web.filter.OncePerRequestFilter;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.function.Predicate;
 
 /**
@@ -73,15 +74,27 @@ public class TenantAccessFilter extends OncePerRequestFilter {
         boolean exemptPath = path.equals("/error") || path.equals("/login") || path.equals("/logout")
                 || path.startsWith("/css/") || path.startsWith("/js/") || path.startsWith("/images/");
 
-        // Never allow any route (owner, staff, or direct /{tenant}/...) to hit a dropped sleeping sandbox schema.
-        if (!exemptPath && currentTenant != null && sandboxPruning != null && sandboxPruning.isSleeping(currentTenant)) {
+        // Never allow any route (owner, staff, or anonymous guest /{tenant}/...) to hit a dropped sleeping sandbox schema.
+        // Decision (J57): anonymous guest hits do NOT wake the sandbox and do NOT reset idle time; they receive a 404 sleeping page.
+        boolean isTenantLoginPath = currentTenant != null && path.equals("/" + currentTenant + "/login");
+        if (!exemptPath && !isTenantLoginPath && currentTenant != null
+                && sandboxPruning != null && sandboxPruning.isSleeping(currentTenant)) {
             Authentication existingAuth = SecurityContextHolder.getContext().getAuthentication();
-            boolean isOwnerOfTenant = existingAuth != null && existingAuth.isAuthenticated()
-                    && !(existingAuth instanceof AnonymousAuthenticationToken)
+            boolean authenticated = existingAuth != null && existingAuth.isAuthenticated()
+                    && !(existingAuth instanceof AnonymousAuthenticationToken);
+            boolean isOwnerOfTenant = authenticated
                     && existingAuth.getPrincipal() instanceof TenantUser u && u.isPlatformAccount()
                     && tenantLocationService.isOwnerOf(u.getUsername(), currentTenant);
+            boolean isStaffOfTenant = authenticated
+                    && existingAuth.getPrincipal() instanceof TenantUser u && !u.isPlatformAccount()
+                    && u.belongsTo(currentTenant);
+
             if (isOwnerOfTenant && !TenantContextFilter.isApiOrJsonRequest(request)) {
                 response.sendRedirect(request.getContextPath() + "/owner/console?location=" + currentTenant);
+                return;
+            }
+            if (!isOwnerOfTenant && !isStaffOfTenant) {
+                writeSleepingGuestNotFound(request, response);
                 return;
             }
             String prevTenant = TenantContext.getCurrentTenant();
@@ -98,12 +111,13 @@ public class TenantAccessFilter extends OncePerRequestFilter {
                     || wake == SandboxPruningService.WakeResult.FAILED) {
                 response.setStatus(HttpServletResponse.SC_SERVICE_UNAVAILABLE);
                 response.setHeader("Retry-After", "5");
+                String msg = wakingMessage(request);
                 if (TenantContextFilter.isApiOrJsonRequest(request)) {
                     response.setContentType("application/json;charset=UTF-8");
-                    response.getWriter().write("{\"status\":\"waking\",\"message\":\"Restoring sandbox, please reload in a few seconds\"}");
+                    response.getWriter().write("{\"status\":\"waking\",\"message\":\"" + msg + "\"}");
                 } else {
                     response.setContentType("text/plain;charset=UTF-8");
-                    response.getWriter().write("Restaurando tu sandbox, recarga en unos segundos / Restoring your sandbox, please reload in a few seconds.");
+                    response.getWriter().write(msg);
                 }
                 return;
             }
@@ -192,5 +206,48 @@ public class TenantAccessFilter extends OncePerRequestFilter {
                 UsernamePasswordAuthenticationToken.authenticated(authentication.getPrincipal(), null, authorities);
         scoped.setDetails(authentication.getDetails());
         return scoped;
+    }
+
+    private static void writeSleepingGuestNotFound(HttpServletRequest request, HttpServletResponse response) throws IOException {
+        response.setStatus(HttpServletResponse.SC_NOT_FOUND);
+        String msg = sleepingGuestMessage(request);
+        if (TenantContextFilter.isApiOrJsonRequest(request)) {
+            response.setContentType("application/json;charset=UTF-8");
+            response.getWriter().write("{\"status\":\"sleeping\",\"message\":\"" + msg + "\"}");
+        } else {
+            response.setContentType("text/html;charset=UTF-8");
+            response.getWriter().write("<!DOCTYPE html><html><head><meta charset=\"UTF-8\"><title>"
+                    + msg + "</title></head><body><h1>" + msg + "</h1></body></html>");
+        }
+    }
+
+    private static String sleepingGuestMessage(HttpServletRequest request) {
+        String lang = preferredLanguage(request);
+        if ("es".equals(lang)) {
+            return "Este sandbox está en reposo";
+        }
+        if ("pt".equals(lang)) {
+            return "Este sandbox está em repouso";
+        }
+        return "This sandbox is sleeping";
+    }
+
+    private static String wakingMessage(HttpServletRequest request) {
+        String lang = preferredLanguage(request);
+        if ("es".equals(lang)) {
+            return "Restaurando tu sandbox, recarga en unos segundos";
+        }
+        if ("pt".equals(lang)) {
+            return "A restaurar o seu sandbox, recarregue dentro de alguns segundos";
+        }
+        return "Restoring your sandbox, please reload in a few seconds";
+    }
+
+    private static String preferredLanguage(HttpServletRequest request) {
+        if (request == null || request.getLocale() == null) {
+            return "en";
+        }
+        String lang = request.getLocale().getLanguage();
+        return lang == null ? "en" : lang.toLowerCase(Locale.ROOT);
     }
 }
