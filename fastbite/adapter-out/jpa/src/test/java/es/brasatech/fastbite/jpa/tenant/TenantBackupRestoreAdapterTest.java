@@ -3,6 +3,7 @@ package es.brasatech.fastbite.jpa.tenant;
 import es.brasatech.fastbite.domain.tenant.TenantContext;
 import es.brasatech.fastbite.jpa.customization.CustomizationEntity;
 import es.brasatech.fastbite.jpa.customization.CustomizationJpaRepository;
+import es.brasatech.fastbite.jpa.fiscal.FiscalProfileEntity;
 import es.brasatech.fastbite.jpa.group.GroupEntity;
 import es.brasatech.fastbite.jpa.group.GroupJpaRepository;
 import es.brasatech.fastbite.jpa.product.ProductEntity;
@@ -25,6 +26,8 @@ import java.util.List;
 import java.util.HashMap;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -295,6 +298,68 @@ class TenantBackupRestoreAdapterTest {
         // A demo template keeps the theme the owner chose for it
         backupRestoreAdapter.importDemoTemplate(production, "kebab");
         assertEquals("cafe", appearance.locationTheme(production));
+
+        // Promotion undo snapshot restores the previous theme, and clearing back to inherit (null) clears the override
+        appearance.saveLocationTheme(sandbox, null);
+        ByteArrayOutputStream inheritBundle = new ByteArrayOutputStream();
+        TenantContext.setCurrentTenant(sandbox);
+        backupRestoreAdapter.exportProductionBundle(sandbox, inheritBundle);
+
+        TenantContext.setCurrentTenant(production);
+        ByteArrayOutputStream preSnapshot = new ByteArrayOutputStream();
+        backupRestoreAdapter.exportProductionBundle(production, preSnapshot);
+        backupRestoreAdapter.importProductionBundle(production, new ByteArrayInputStream(inheritBundle.toByteArray()));
+        assertNull(appearance.locationTheme(production));
+
+        backupRestoreAdapter.restorePromotionSnapshot(production, new ByteArrayInputStream(preSnapshot.toByteArray()));
+        assertEquals("cafe", appearance.locationTheme(production));
+    }
+
+    @Test
+    void promotionPreservesOpenedProductionNifEvenWithoutRealTickets() {
+        String sandbox = "nifsandbox";
+        String production = "nifproduction";
+        for (String tenant : new String[] {sandbox, production}) {
+            tenantProvisionerAdapter.provisionTenant(tenant);
+            jdbc.update("INSERT INTO public.tenant_locations (id, owner_username, tenant_id) VALUES (?, 'nifowner', ?)",
+                    java.util.UUID.randomUUID().toString(), tenant);
+        }
+        jdbc.update("INSERT INTO public.owner_onboarding (tenant_id, opened) VALUES (?, TRUE)", production);
+
+        TenantContext.setCurrentTenant(production);
+        transactionTemplate.execute(s -> {
+            FiscalProfileEntity prodProfile = new FiscalProfileEntity();
+            prodProfile.setId(FiscalProfileEntity.ID);
+            prodProfile.setLegalName("Prod SL");
+            prodProfile.setTradeName("Prod Bistro");
+            prodProfile.setTaxId("B12345678");
+            prodProfile.setDefaultVatRate(new BigDecimal("10.00"));
+            prodProfile.setSeriesPrefix("FB");
+            entityManager.merge(prodProfile);
+            return null;
+        });
+
+        TenantContext.setCurrentTenant(sandbox);
+        transactionTemplate.execute(s -> {
+            FiscalProfileEntity sandProfile = new FiscalProfileEntity();
+            sandProfile.setId(FiscalProfileEntity.ID);
+            sandProfile.setLegalName("Sandbox SL");
+            sandProfile.setTradeName("Sandbox Bistro");
+            sandProfile.setTaxId("B99999999");
+            sandProfile.setDefaultVatRate(new BigDecimal("10.00"));
+            sandProfile.setSeriesPrefix("FB");
+            entityManager.merge(sandProfile);
+            return null;
+        });
+        ByteArrayOutputStream bundle = new ByteArrayOutputStream();
+        backupRestoreAdapter.exportProductionBundle(sandbox, bundle);
+
+        TenantContext.setCurrentTenant(production);
+        var result = backupRestoreAdapter.importProductionBundle(production, new ByteArrayInputStream(bundle.toByteArray()));
+        assertTrue(result.fiscalProfileLocked());
+        FiscalProfileEntity after = transactionTemplate.execute(s -> entityManager.find(FiscalProfileEntity.class, FiscalProfileEntity.ID));
+        assertNotNull(after);
+        assertEquals("B12345678", after.getTaxId());
     }
 
     @Test

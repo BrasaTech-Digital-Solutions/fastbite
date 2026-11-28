@@ -246,13 +246,13 @@ public class InternalJobsController {
         if (pendingSignup != null) pendingSignup.expire();
         if (accountMail != null) accountMail.run(5);
         var cleaned = accountMail == null ? null : accountMail.cleanup();
-        int provisioned = sandboxProvisioning.run();
         if (locationEraseJob != null) {
             locationEraseJob.run();
         }
         if (sandboxDeletionSync != null) {
             sandboxDeletionSync.run();
         }
+        int provisioned = sandboxProvisioning.run();
         if (sandboxExceptionSync != null) {
             sandboxExceptionSync.run();
         }

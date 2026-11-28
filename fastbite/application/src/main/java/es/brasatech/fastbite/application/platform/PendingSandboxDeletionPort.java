@@ -2,6 +2,7 @@ package es.brasatech.fastbite.application.platform;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 
 /**
  * Persists sandbox lifecycle sync retries (hide, restore, erase) when production hides,
@@ -39,6 +40,10 @@ public interface PendingSandboxDeletionPort {
     void enqueue(String tenantId, String ownerUsername, Action action, String lastError, Instant now, Instant nextAttemptAt);
 
     List<PendingDeletion> due(Instant now, int limit);
+
+    default Optional<PendingDeletion> find(String tenantId) {
+        return Optional.empty();
+    }
 
     /**
      * Atomically claims a due sandbox sync entry so concurrent instances do not dispatch it twice.

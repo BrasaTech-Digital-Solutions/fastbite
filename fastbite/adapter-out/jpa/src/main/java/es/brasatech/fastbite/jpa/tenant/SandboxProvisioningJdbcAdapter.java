@@ -21,7 +21,7 @@ import static es.brasatech.fastbite.jpa.tenant.RegistrationJdbc.update;
 public class SandboxProvisioningJdbcAdapter implements SandboxProvisioningPort {
 
     private static final String SELECT = "SELECT p.tenant_id, p.owner_username, u.full_name, p.plan, p.state, p.attempts, "
-            + "p.last_error, p.next_attempt_at FROM public.sandbox_provisioning p "
+            + "p.last_error, p.next_attempt_at, u.email, u.email_verified_at, u.account_language FROM public.sandbox_provisioning p "
             + "LEFT JOIN public.users u ON u.username = p.owner_username ";
 
     private final DataSource dataSource;
@@ -37,6 +37,22 @@ public class SandboxProvisioningJdbcAdapter implements SandboxProvisioningPort {
                 update(connection, "INSERT INTO public.sandbox_provisioning (tenant_id, owner_username, plan, state, attempts, "
                                 + "next_attempt_at, created_at) VALUES (?, ?, ?, ?, 0, ?, ?)",
                         tenantId, ownerUsername, plan, State.PENDING.name(), now.toEpochMilli(), now.toEpochMilli());
+            }
+            return null;
+        });
+    }
+
+    @Override
+    public void resetToPending(String tenantId, String ownerUsername, Instant now) {
+        transaction(dataSource, connection -> {
+            int updated = update(connection,
+                    "UPDATE public.sandbox_provisioning SET owner_username = ?, state = ?, attempts = 0, "
+                            + "last_error = NULL, next_attempt_at = ?, claimed_at = NULL, done_at = NULL WHERE tenant_id = ?",
+                    ownerUsername, State.PENDING.name(), now.toEpochMilli(), tenantId);
+            if (updated == 0) {
+                update(connection, "INSERT INTO public.sandbox_provisioning (tenant_id, owner_username, plan, state, attempts, "
+                                + "next_attempt_at, created_at) VALUES (?, ?, ?, ?, 0, ?, ?)",
+                        tenantId, ownerUsername, null, State.PENDING.name(), now.toEpochMilli(), now.toEpochMilli());
             }
             return null;
         });
@@ -98,7 +114,10 @@ public class SandboxProvisioningJdbcAdapter implements SandboxProvisioningPort {
     }
 
     private static Entry entry(ResultSet rows) throws SQLException {
+        Object verifiedRaw = rows.getObject(10);
+        Instant verifiedAt = verifiedRaw instanceof Number n ? Instant.ofEpochMilli(n.longValue()) : null;
         return new Entry(rows.getString(1), rows.getString(2), rows.getString(3), rows.getString(4),
-                State.valueOf(rows.getString(5)), rows.getInt(6), rows.getString(7), Instant.ofEpochMilli(rows.getLong(8)));
+                State.valueOf(rows.getString(5)), rows.getInt(6), rows.getString(7), Instant.ofEpochMilli(rows.getLong(8)),
+                rows.getString(9), verifiedAt, rows.getString(11));
     }
 }

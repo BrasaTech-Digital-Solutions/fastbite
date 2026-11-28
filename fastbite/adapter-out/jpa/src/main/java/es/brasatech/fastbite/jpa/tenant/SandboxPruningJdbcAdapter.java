@@ -380,6 +380,21 @@ public class SandboxPruningJdbcAdapter implements SandboxPruningStore {
     }
 
     @Override
+    public void clearPromotedBundleHash(String tenantId) {
+        if (tenantId == null || tenantId.isBlank()) {
+            return;
+        }
+        String sql = "UPDATE public.sandbox_pruning_state SET last_promoted_bundle_hash = NULL WHERE tenant_id = ?";
+        try (Connection c = dataSource.getConnection();
+             PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, tenantId.strip());
+            ps.executeUpdate();
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to clear promoted bundle hash for " + tenantId, e);
+        }
+    }
+
+    @Override
     public boolean markLiveDropped(
             String tenantId,
             Instant expectedLastLoginAt,

@@ -17,6 +17,26 @@ public class OwnerEmailJdbcAdapter implements OwnerEmailPort {
         return jdbc.query("SELECT id, email, pending_email, email_verified_at FROM public.users WHERE username = ? AND active = TRUE",
                 (r, n) -> new Status(r.getString(1), r.getString(2), r.getString(3), r.getObject(4) != null), username).stream().findFirst();
     }
+    @Override public Optional<OwnerContact> findContactById(String userId) {
+        return jdbc.query("SELECT username, full_name, email, email_verified_at, account_language FROM public.users WHERE id = ? AND active = TRUE",
+                (r, n) -> new OwnerContact(
+                        r.getString(1),
+                        r.getString(2),
+                        r.getString(3),
+                        r.getObject(4) instanceof Number num ? Instant.ofEpochMilli(num.longValue()) : null,
+                        r.getString(5)),
+                userId).stream().findFirst();
+    }
+    @Override public Optional<OwnerContact> findContactByUsername(String username) {
+        return jdbc.query("SELECT username, full_name, email, email_verified_at, account_language FROM public.users WHERE username = ? AND active = TRUE",
+                (r, n) -> new OwnerContact(
+                        r.getString(1),
+                        r.getString(2),
+                        r.getString(3),
+                        r.getObject(4) instanceof Number num ? Instant.ofEpochMilli(num.longValue()) : null,
+                        r.getString(5)),
+                username).stream().findFirst();
+    }
     @Override public boolean request(String username, String email, String language, Instant now) {
         return Boolean.TRUE.equals(transactions.execute(tx -> {
             lock();

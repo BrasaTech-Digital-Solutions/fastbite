@@ -294,6 +294,15 @@ public class PromotionService {
 
             promotionPort.markUndone(latest.id(), now);
 
+            // Clear sandbox's last_promoted_bundle_hash so idle pruning protects the undone sandbox draft (archives instead of dropping).
+            if (sandboxLinkPort != null) {
+                try {
+                    sandboxLinkPort.recordPromotionBundleHash(tenantId, ownerUsername, "");
+                } catch (Exception e) {
+                    log.info("Could not clear promoted bundle hash on sandbox after undo for {}: {}", tenantId, e.getMessage());
+                }
+            }
+
             log.info("Promotion undone for location {} by owner {}: restored snapshot {}",
                     tenantId, ownerUsername, latest.snapshotName());
 

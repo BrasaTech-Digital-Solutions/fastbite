@@ -98,7 +98,7 @@ public class TenantBackupRestoreAdapter implements TenantBackupRestorePort {
     private final es.brasatech.fastbite.application.tenant.FreePlanLock freePlanLock;
 
     /** A theme id as the theme catalog names them; anything else in an archive is ignored. */
-    private static final java.util.regex.Pattern THEME_ID = java.util.regex.Pattern.compile("[a-z0-9-]{1,40}");
+    private static final java.util.regex.Pattern THEME_ID = java.util.regex.Pattern.compile("[a-z][a-z0-9-]{0,63}");
 
     @Override
     public void exportBackup(String tenantId, OutputStream outputStream) {
@@ -479,9 +479,16 @@ public class TenantBackupRestoreAdapter implements TenantBackupRestorePort {
             });
             media.committed();
             String theme = backupData.getLocationTheme();
-            // Backups and bundles bring their theme; a demo template keeps the one chosen with it
-            if (check != VersionCheck.NEVER && theme != null && THEME_ID.matcher(theme).matches()) {
-                appearance.saveLocationTheme(tenantId, theme);
+            // Backups, promotion bundles, and promotion undo snapshots carry their theme (including null = inherit owner default);
+            // a demo template keeps the one chosen with it.
+            if (check != VersionCheck.NEVER || bundle) {
+                if (theme != null && !theme.isBlank()) {
+                    if (THEME_ID.matcher(theme).matches()) {
+                        appearance.saveLocationTheme(tenantId, theme);
+                    }
+                } else if (bundle && backupData.getFormatVersion() >= 3 && appearance.locationTheme(tenantId) != null) {
+                    appearance.saveLocationTheme(tenantId, null);
+                }
             }
             log.info("Successfully restored backup data for tenant: {}", tenantId);
             return RestoreResult.of(locked.get());
@@ -716,18 +723,33 @@ public class TenantBackupRestoreAdapter implements TenantBackupRestorePort {
         }
         boolean fiscalProfileLocked = false;
         boolean hasRealTickets = tickets.anyRealTicket();
-        if (hasRealTickets) {
+        boolean openedInProduction = bundle && isLocationOpened(tenantId);
+        if (hasRealTickets || openedInProduction) {
             FiscalProfileEntity existing = entityManager.find(FiscalProfileEntity.class, FiscalProfileEntity.ID);
             if (existing != null && backupData.getFiscalProfile() != null) {
                 FiscalProfileEntity incoming = backupData.getFiscalProfile();
-                if (!java.util.Objects.equals(incoming.getTaxId(), existing.getTaxId())
-                        || !java.util.Objects.equals(incoming.getSeriesPrefix(), existing.getSeriesPrefix())) {
-                    fiscalProfileLocked = true;
+                boolean existingHasTaxId = existing.getTaxId() != null && !existing.getTaxId().isBlank();
+                if (hasRealTickets) {
+                    if (!java.util.Objects.equals(incoming.getTaxId(), existing.getTaxId())
+                            || !java.util.Objects.equals(incoming.getSeriesPrefix(), existing.getSeriesPrefix())) {
+                        fiscalProfileLocked = true;
+                    }
+                    incoming.setId(FiscalProfileEntity.ID);
+                    incoming.setTaxId(existing.getTaxId());
+                    incoming.setSeriesPrefix(existing.getSeriesPrefix());
+                } else if (existingHasTaxId) {
+                    if (!java.util.Objects.equals(incoming.getTaxId(), existing.getTaxId())) {
+                        fiscalProfileLocked = true;
+                    }
+                    incoming.setId(FiscalProfileEntity.ID);
+                    incoming.setTaxId(existing.getTaxId());
+                } else {
+                    incoming.setId(FiscalProfileEntity.ID);
                 }
-                incoming.setId(FiscalProfileEntity.ID);
-                incoming.setTaxId(existing.getTaxId());
-                incoming.setSeriesPrefix(existing.getSeriesPrefix());
                 entityManager.merge(incoming);
+            } else if (!hasRealTickets) {
+                if (backupData.getFormatVersion() >= 3) entityManager.createNativeQuery("DELETE FROM fiscal_profile").executeUpdate();
+                if (backupData.getFiscalProfile() != null) entityManager.merge(backupData.getFiscalProfile());
             }
         } else {
             // Archives from before fiscal profiles leave the destination's profile as it is
@@ -741,6 +763,17 @@ public class TenantBackupRestoreAdapter implements TenantBackupRestorePort {
         }
         return fiscalProfileLocked;
 
+    }
+
+    private boolean isLocationOpened(String tenantId) {
+        try {
+            List<?> rows = entityManager.createNativeQuery("SELECT opened FROM public.owner_onboarding WHERE tenant_id = ?1")
+                    .setParameter(1, tenantId)
+                    .getResultList();
+            return !rows.isEmpty() && Boolean.TRUE.equals(rows.getFirst());
+        } catch (RuntimeException ignored) {
+            return false;
+        }
     }
 
     private void restoreGuestPrivacyNotice(String tenantId,

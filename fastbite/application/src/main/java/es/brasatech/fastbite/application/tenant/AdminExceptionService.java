@@ -409,7 +409,8 @@ public class AdminExceptionService {
                 }
                 yield upper;
             }
-            case LOCATION, OWNER -> trimmed;
+            case LOCATION -> trimmed.toLowerCase(Locale.ROOT);
+            case OWNER -> trimmed;
         };
     }
 }

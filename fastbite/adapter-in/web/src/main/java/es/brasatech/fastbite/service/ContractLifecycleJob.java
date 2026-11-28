@@ -2,6 +2,7 @@ package es.brasatech.fastbite.service;
 
 import es.brasatech.fastbite.application.mail.ContractLifecycleMailPort;
 import es.brasatech.fastbite.application.platform.PlatformEnvironment;
+import es.brasatech.fastbite.application.platform.SandboxDeletionSyncService;
 import es.brasatech.fastbite.application.tenant.BillingPort;
 import es.brasatech.fastbite.application.tenant.TenantBackupRestorePort;
 import es.brasatech.fastbite.application.tenant.TenantLocationService;
@@ -55,6 +56,7 @@ public class ContractLifecycleJob {
     private final boolean inProcess;
     private final boolean deletionEnabled;
     private final Clock clock;
+    private final SandboxDeletionSyncService sandboxDeletionSync;
 
     @Autowired
     public ContractLifecycleJob(BillingPort billing,
@@ -65,7 +67,8 @@ public class ContractLifecycleJob {
             PlatformEnvironment environment,
             @Value("${fastbite.jobs.in-process:true}") boolean inProcess,
             @Value("${fastbite.contract.deletion-enabled:false}") boolean deletionEnabled,
-            Clock clock) {
+            Clock clock,
+            @Autowired(required = false) SandboxDeletionSyncService sandboxDeletionSync) {
         this.billing = Objects.requireNonNull(billing, "billing");
         this.locations = Objects.requireNonNull(locations, "locations");
         this.backups = Objects.requireNonNull(backups, "backups");
@@ -75,6 +78,19 @@ public class ContractLifecycleJob {
         this.inProcess = inProcess;
         this.deletionEnabled = deletionEnabled;
         this.clock = Objects.requireNonNull(clock, "clock");
+        this.sandboxDeletionSync = sandboxDeletionSync;
+    }
+
+    public ContractLifecycleJob(BillingPort billing,
+            TenantLocationService locations,
+            TenantBackupRestorePort backups,
+            ContractLifecycleMailPort mail,
+            TenantRoutingResolver routingResolver,
+            PlatformEnvironment environment,
+            boolean inProcess,
+            boolean deletionEnabled,
+            Clock clock) {
+        this(billing, locations, backups, mail, routingResolver, environment, inProcess, deletionEnabled, clock, null);
     }
 
     public ContractLifecycleJob(BillingPort billing,
@@ -283,6 +299,9 @@ public class ContractLifecycleJob {
                 routingResolver.evictTenant(tenantId);
                 if (customDomain != null) {
                     routingResolver.evictCache(customDomain);
+                }
+                if (sandboxDeletionSync != null) {
+                    sandboxDeletionSync.deleteNowOrEnqueue(tenantId, d.owner());
                 }
                 actions.incrementAndGet();
                 log.info("ContractLifecycleJob: deleted non-fiscal data and closed location {}", tenantId);

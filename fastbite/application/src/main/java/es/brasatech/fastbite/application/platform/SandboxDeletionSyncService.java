@@ -32,6 +32,7 @@ public class SandboxDeletionSyncService {
     private final SandboxLinkPort sandboxLink;
     private final PendingSandboxDeletionPort pending;
     private final TenantLocationService locations;
+    private final SandboxProvisioningPort provisioningQueue;
     private final Clock clock;
 
     @Autowired
@@ -40,11 +41,13 @@ public class SandboxDeletionSyncService {
             SandboxLinkPort sandboxLink,
             PendingSandboxDeletionPort pending,
             @Autowired(required = false) TenantLocationService locations,
+            @Autowired(required = false) SandboxProvisioningPort provisioningQueue,
             Clock clock) {
         this.link = Objects.requireNonNull(link, "link");
         this.sandboxLink = Objects.requireNonNull(sandboxLink, "sandboxLink");
         this.pending = Objects.requireNonNull(pending, "pending");
         this.locations = locations;
+        this.provisioningQueue = provisioningQueue;
         this.clock = Objects.requireNonNull(clock, "clock");
     }
 
@@ -52,8 +55,17 @@ public class SandboxDeletionSyncService {
             PlatformLink link,
             SandboxLinkPort sandboxLink,
             PendingSandboxDeletionPort pending,
+            TenantLocationService locations,
             Clock clock) {
-        this(link, sandboxLink, pending, null, clock);
+        this(link, sandboxLink, pending, locations, null, clock);
+    }
+
+    public SandboxDeletionSyncService(
+            PlatformLink link,
+            SandboxLinkPort sandboxLink,
+            PendingSandboxDeletionPort pending,
+            Clock clock) {
+        this(link, sandboxLink, pending, null, null, clock);
     }
 
     /**
@@ -64,6 +76,12 @@ public class SandboxDeletionSyncService {
             return false;
         }
         Instant now = clock.instant();
+        if (isProvisioningPending(tenantId)) {
+            log.info("Sandbox provisioning still pending for '{}'; deferring HIDE until provisioned", tenantId);
+            pending.enqueue(tenantId, ownerUsername, PendingSandboxDeletionPort.Action.HIDE,
+                    "Waiting for initial sandbox provisioning", now, now.plus(FIRST_RETRY));
+            return false;
+        }
         try {
             sandboxLink.hideSandboxLocation(tenantId, ownerUsername, eraseAfter);
             pending.markDone(tenantId);
@@ -80,16 +98,27 @@ public class SandboxDeletionSyncService {
 
     /**
      * Restores the sandbox copy now; if the call fails, persists a RESTORE retry entry.
+     * If the sandbox reports the copy was already absent, re-enqueues sandbox provisioning.
      */
     public boolean restoreNowOrEnqueue(String tenantId, String ownerUsername) {
         if (!link.linkedProduction()) {
             return false;
         }
         Instant now = clock.instant();
-        try {
-            sandboxLink.restoreSandboxLocation(tenantId, ownerUsername);
+        if (isProvisioningPending(tenantId)) {
+            log.info("Sandbox provisioning still pending for '{}'; clearing any queued HIDE", tenantId);
             pending.markDone(tenantId);
-            log.info("Restored sandbox copy of location '{}' for owner '{}'", tenantId, ownerUsername);
+            return true;
+        }
+        try {
+            boolean present = sandboxLink.restoreSandboxLocationAndReportPresence(tenantId, ownerUsername);
+            pending.markDone(tenantId);
+            if (!present && provisioningQueue != null) {
+                provisioningQueue.resetToPending(tenantId, ownerUsername, now);
+                log.info("Sandbox copy of '{}' was absent during restore; re-enqueued sandbox provisioning", tenantId);
+            } else {
+                log.info("Restored sandbox copy of location '{}' for owner '{}'", tenantId, ownerUsername);
+            }
             return true;
         } catch (RuntimeException e) {
             log.warn("Could not restore sandbox copy of location '{}' immediately; queued for retry: {}",
@@ -143,6 +172,12 @@ public class SandboxDeletionSyncService {
             PendingSandboxDeletionPort.Action action = item.action() == null
                     ? PendingSandboxDeletionPort.Action.ERASE
                     : item.action();
+            if ((action == PendingSandboxDeletionPort.Action.HIDE || action == PendingSandboxDeletionPort.Action.RESTORE)
+                    && isProvisioningPending(item.tenantId())) {
+                pending.reschedule(item.tenantId(), item.attempts(), now.plus(FIRST_RETRY),
+                        "Waiting for initial sandbox provisioning", now);
+                continue;
+            }
             try {
                 switch (action) {
                     case HIDE -> {
@@ -150,7 +185,14 @@ public class SandboxDeletionSyncService {
                                 : locations.getLocation(item.tenantId()).map(TenantLocation::eraseAfter).orElse(null);
                         sandboxLink.hideSandboxLocation(item.tenantId(), item.ownerUsername(), eraseAfter);
                     }
-                    case RESTORE -> sandboxLink.restoreSandboxLocation(item.tenantId(), item.ownerUsername());
+                    case RESTORE -> {
+                        boolean present = sandboxLink.restoreSandboxLocationAndReportPresence(item.tenantId(), item.ownerUsername());
+                        if (!present && provisioningQueue != null) {
+                            provisioningQueue.resetToPending(item.tenantId(), item.ownerUsername(), now);
+                            log.info("Sandbox copy of '{}' was absent during retry restore; re-enqueued sandbox provisioning",
+                                    item.tenantId());
+                        }
+                    }
                     case ERASE -> sandboxLink.deleteSandboxLocation(item.tenantId(), item.ownerUsername());
                 }
                 pending.markDone(item.tenantId());
@@ -166,6 +208,13 @@ public class SandboxDeletionSyncService {
             }
         }
         return completed;
+    }
+
+    private boolean isProvisioningPending(String tenantId) {
+        return provisioningQueue != null
+                && provisioningQueue.find(tenantId)
+                        .filter(e -> e.state() == SandboxProvisioningPort.State.PENDING)
+                        .isPresent();
     }
 
     static Duration backoff(int attemptsBefore) {

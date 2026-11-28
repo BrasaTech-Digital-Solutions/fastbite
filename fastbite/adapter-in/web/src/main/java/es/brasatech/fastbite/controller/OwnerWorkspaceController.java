@@ -645,6 +645,26 @@ public class OwnerWorkspaceController {
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(new PromotionErrorResponse("promotion.failed", msg));
         }
     }
+
+    @PostMapping("/owner/workspace/{tenant}/sync-from-production")
+    public String syncFromProduction(@PathVariable String tenant, Principal owner, RedirectAttributes flash) {
+        checkOpen(owner, tenant);
+        if (!environment.sandbox() || sandboxPruning == null) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        }
+        try {
+            boolean synced = sandboxPruning.syncFromProduction(tenant, owner.getName());
+            if (synced) {
+                flash.addFlashAttribute("notice", workspaceMessage("workspace.flash.syncedFromProduction"));
+            } else {
+                flash.addFlashAttribute("error", workspaceMessage("workspace.flash.failed"));
+            }
+        } catch (RuntimeException e) {
+            log.warn("Manual sync from production failed for tenant {}: {}", tenant, e.getMessage());
+            flash.addFlashAttribute("error", workspaceMessage("workspace.flash.failed"));
+        }
+        return "redirect:/owner/console?location=" + tenant + "&view=settings";
+    }
     @es.brasatech.fastbite.config.ProductionOnly
     @PostMapping("/owner/marketing-consent")
     public String updateMarketingConsent(@RequestParam(defaultValue="false") boolean marketing,

@@ -3,14 +3,17 @@ package es.brasatech.fastbite.controller;
 import com.stripe.exception.SignatureVerificationException;
 import com.stripe.model.Event;
 import com.stripe.model.checkout.Session;
+import es.brasatech.fastbite.application.platform.PlatformEnvironment;
+import es.brasatech.fastbite.application.tenant.OwnerSetupPort;
+import es.brasatech.fastbite.application.tenant.OwnerSetupService;
+import es.brasatech.fastbite.application.tenant.SubscriptionService;
+import es.brasatech.fastbite.application.tenant.TenantLocationService;
 import es.brasatech.fastbite.application.tenant.TenantSignupService;
 import es.brasatech.fastbite.service.OrderCheckoutService;
 import es.brasatech.fastbite.service.StripeService;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
-import es.brasatech.fastbite.application.tenant.OwnerSetupService;
-import es.brasatech.fastbite.application.tenant.OwnerSetupPort;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
@@ -22,17 +25,49 @@ import java.util.HashMap;
 import java.util.Map;
 
 @RestController
-@RequiredArgsConstructor
 @Slf4j
 public class StripeWebhookController {
 
     private final StripeService stripeService;
-    private final es.brasatech.fastbite.application.tenant.SubscriptionService subscriptions;
+    private final SubscriptionService subscriptions;
     private final TenantSignupService tenantSignupService;
     private final OrderCheckoutService orderCheckoutService;
     private final OwnerSetupService ownerSetupService;
-    private final es.brasatech.fastbite.application.tenant.TenantLocationService locationService;
+    private final TenantLocationService locationService;
     private final ObjectMapper objectMapper;
+    private final PlatformEnvironment environment;
+
+    @Autowired
+    public StripeWebhookController(
+            StripeService stripeService,
+            SubscriptionService subscriptions,
+            TenantSignupService tenantSignupService,
+            OrderCheckoutService orderCheckoutService,
+            OwnerSetupService ownerSetupService,
+            TenantLocationService locationService,
+            ObjectMapper objectMapper,
+            @Autowired(required = false) PlatformEnvironment environment) {
+        this.stripeService = stripeService;
+        this.subscriptions = subscriptions;
+        this.tenantSignupService = tenantSignupService;
+        this.orderCheckoutService = orderCheckoutService;
+        this.ownerSetupService = ownerSetupService;
+        this.locationService = locationService;
+        this.objectMapper = objectMapper;
+        this.environment = environment;
+    }
+
+    public StripeWebhookController(
+            StripeService stripeService,
+            SubscriptionService subscriptions,
+            TenantSignupService tenantSignupService,
+            OrderCheckoutService orderCheckoutService,
+            OwnerSetupService ownerSetupService,
+            TenantLocationService locationService,
+            ObjectMapper objectMapper) {
+        this(stripeService, subscriptions, tenantSignupService, orderCheckoutService,
+                ownerSetupService, locationService, objectMapper, new PlatformEnvironment("production"));
+    }
 
     @PostMapping("/api/webhooks/stripe")
     public ResponseEntity<String> handleStripeWebhook(
@@ -67,12 +102,18 @@ public class StripeWebhookController {
             }
 
             if (eventType.startsWith("customer.subscription.")) {
+                if (environment != null && environment.sandbox()) {
+                    return ResponseEntity.ok("Subscription webhook ignored in sandbox");
+                }
                 String id = objectMapper.readTree(payload).path("data").path("object").path("id").asText();
                 if (id.isBlank()) return ResponseEntity.badRequest().body("Missing subscription");
                 subscriptions.refreshSubscription(id);
                 return ResponseEntity.ok("Subscription synchronized");
             }
             if ("invoice.paid".equals(eventType) || "invoice.payment_failed".equals(eventType)) {
+                if (environment != null && environment.sandbox()) {
+                    return ResponseEntity.ok("Invoice webhook ignored in sandbox");
+                }
                 JsonNode invoice = objectMapper.readTree(payload).path("data").path("object");
                 String id = invoice.path("subscription").asText("");
                 if (id.isBlank()) id = invoice.path("parent").path("subscription_details").path("subscription").asText("");

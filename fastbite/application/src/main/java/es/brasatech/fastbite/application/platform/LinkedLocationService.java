@@ -4,6 +4,7 @@ import es.brasatech.fastbite.application.tenant.TenantLocationService;
 import es.brasatech.fastbite.application.tenant.TenantRegistrationPort;
 import es.brasatech.fastbite.application.tenant.TenantRegistrationRules;
 import es.brasatech.fastbite.application.tenant.TenantSignupService;
+import es.brasatech.fastbite.domain.tenant.TenantProvisioningInProgressException;
 import org.springframework.stereotype.Service;
 
 /**
@@ -43,6 +44,8 @@ public class LinkedLocationService {
             if (!owner.equals(existing.get().ownerUsername())) {
                 throw new IllegalArgumentException("Location " + tenant + " belongs to another owner in the sandbox");
             }
+            registration.syncOwnerContact(owner, location.ownerName(), location.ownerEmail(),
+                    location.ownerEmailVerifiedAt(), location.ownerLanguage());
             return;
         }
         try {
@@ -52,9 +55,13 @@ public class LinkedLocationService {
                 String name = location.ownerName() == null || location.ownerName().isBlank() ? owner : location.ownerName();
                 signup.registerTenant(tenant, owner, unusablePassword, name, SANDBOX_PLAN);
             }
-        } catch (es.brasatech.fastbite.domain.tenant.TenantProvisioningInProgressException e) {
+            registration.syncOwnerContact(owner, location.ownerName(), location.ownerEmail(),
+                    location.ownerEmailVerifiedAt(), location.ownerLanguage());
+        } catch (TenantProvisioningInProgressException e) {
             var recheck = locations.getLocation(tenant);
             if (recheck.isPresent() && owner.equals(recheck.get().ownerUsername())) {
+                registration.syncOwnerContact(owner, location.ownerName(), location.ownerEmail(),
+                        location.ownerEmailVerifiedAt(), location.ownerLanguage());
                 return;
             }
             throw e;

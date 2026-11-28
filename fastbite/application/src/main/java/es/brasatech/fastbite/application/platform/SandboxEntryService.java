@@ -1,5 +1,6 @@
 package es.brasatech.fastbite.application.platform;
 
+import es.brasatech.fastbite.application.office.OwnerEmailPort;
 import es.brasatech.fastbite.application.tenant.SubscriptionService;
 import es.brasatech.fastbite.application.tenant.TenantLocationService;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -38,21 +39,38 @@ public class SandboxEntryService {
     private final PlatformLink link;
     private final String version;
     private final Clock clock;
+    private final OwnerEmailPort ownerEmails;
+    private final SandboxLinkPort sandboxLink;
 
     @Autowired
     public SandboxEntryService(SandboxProvisioningService provisioning, TenantLocationService locations,
-            SubscriptionService subscriptions, PlatformLink link, @Value("${fastbite.version:dev}") String version) {
-        this(provisioning, locations, subscriptions, link, version, Clock.systemUTC());
+            SubscriptionService subscriptions, PlatformLink link, @Value("${fastbite.version:dev}") String version,
+            @Autowired(required = false) OwnerEmailPort ownerEmails,
+            @Autowired(required = false) SandboxLinkPort sandboxLink) {
+        this(provisioning, locations, subscriptions, link, version, Clock.systemUTC(), ownerEmails, sandboxLink);
+    }
+
+    public SandboxEntryService(SandboxProvisioningService provisioning, TenantLocationService locations,
+            SubscriptionService subscriptions, PlatformLink link, String version) {
+        this(provisioning, locations, subscriptions, link, version, Clock.systemUTC(), null, null);
     }
 
     SandboxEntryService(SandboxProvisioningService provisioning, TenantLocationService locations,
             SubscriptionService subscriptions, PlatformLink link, String version, Clock clock) {
+        this(provisioning, locations, subscriptions, link, version, clock, null, null);
+    }
+
+    SandboxEntryService(SandboxProvisioningService provisioning, TenantLocationService locations,
+            SubscriptionService subscriptions, PlatformLink link, String version, Clock clock,
+            OwnerEmailPort ownerEmails, SandboxLinkPort sandboxLink) {
         this.provisioning = provisioning;
         this.locations = locations;
         this.subscriptions = subscriptions;
         this.link = link;
         this.version = version;
         this.clock = clock;
+        this.ownerEmails = ownerEmails;
+        this.sandboxLink = sandboxLink;
     }
 
     /** Whether this environment has a sandbox to send owners to. */
@@ -74,6 +92,14 @@ public class SandboxEntryService {
         }
         if (!provisioning.ensure(tenantId, owner)) {
             return new Entry(State.PREPARING, null);
+        }
+        if (ownerEmails != null && sandboxLink != null) {
+            try {
+                ownerEmails.findContactByUsername(owner).ifPresent(c ->
+                        sandboxLink.syncOwnerProfile(c.username(), c.fullName(), c.email(), c.emailVerifiedAt(), c.language()));
+            } catch (RuntimeException ignored) {
+                // Best-effort profile refresh; never blocks sandbox entry.
+            }
         }
         String token = SandboxSignInLink.issue(link.secret(), owner, tenantId, version, clock.instant());
         return new Entry(State.READY, link.url() + ENTER_PATH + "?token=" + token);

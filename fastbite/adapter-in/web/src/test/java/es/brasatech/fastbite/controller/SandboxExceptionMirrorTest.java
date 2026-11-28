@@ -114,7 +114,7 @@ class SandboxExceptionMirrorTest {
                  "reason":"Prod only","createdBy":"admin","createdAt":"%s"}
                 """).formatted(prodOnlyId, NOW).getBytes(StandardCharsets.UTF_8);
         var prodOnlyResp = controller.mirrorAdminExceptionUpsert(prodOnlyPayload, LinkSignature.header(SECRET, NOW, prodOnlyPayload), VERSION);
-        assertThat(prodOnlyResp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(prodOnlyResp.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
         assertThat(store.findById(prodOnlyId)).isEmpty();
 
         // 6. Production refuses mirror endpoints with 404 (sandbox never writes to production!)

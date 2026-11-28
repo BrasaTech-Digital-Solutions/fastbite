@@ -6,11 +6,13 @@ import es.brasatech.fastbite.application.platform.LinkedLocationService;
 import es.brasatech.fastbite.application.platform.PlatformEnvironment;
 import es.brasatech.fastbite.application.platform.PlatformLink;
 import es.brasatech.fastbite.application.platform.SandboxLinkPort;
+import es.brasatech.fastbite.application.tenant.AdminExceptionService;
 import es.brasatech.fastbite.application.tenant.AdminExceptionStore;
 import es.brasatech.fastbite.application.tenant.SandboxPruningService;
 import es.brasatech.fastbite.application.tenant.TenantBackupRestorePort;
 import es.brasatech.fastbite.application.tenant.TenantDeletionPort;
 import es.brasatech.fastbite.application.tenant.TenantLocationService;
+import es.brasatech.fastbite.application.tenant.TenantRegistrationPort;
 import es.brasatech.fastbite.config.TenantRoutingResolver;
 import es.brasatech.fastbite.domain.tenant.AdminException;
 import es.brasatech.fastbite.domain.tenant.AdminExceptionTargetType;
@@ -44,6 +46,7 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.Base64;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -70,6 +73,8 @@ public class LinkController {
     private final TenantDeletionPort deletionPort;
     private final TenantRoutingResolver routingResolver;
     private final AdminExceptionStore adminExceptionStore;
+    private final AdminExceptionService adminExceptionService;
+    private final TenantRegistrationPort registrationPort;
     private final SandboxPruningService sandboxPruningService;
     private final Clock clock;
     private final ZoneId ordersTimeZone;
@@ -82,6 +87,8 @@ public class LinkController {
             @Autowired(required = false) TenantDeletionPort deletionPort,
             @Autowired(required = false) TenantRoutingResolver routingResolver,
             @Autowired(required = false) AdminExceptionStore adminExceptionStore,
+            @Autowired(required = false) AdminExceptionService adminExceptionService,
+            @Autowired(required = false) TenantRegistrationPort registrationPort,
             @Autowired(required = false) SandboxPruningService sandboxPruningService,
             @Autowired(required = false) Clock clock,
             @Value("${fastbite.orders.time-zone:Europe/Madrid}") String ordersTimeZone) {
@@ -97,9 +104,26 @@ public class LinkController {
         this.deletionPort = deletionPort;
         this.routingResolver = routingResolver;
         this.adminExceptionStore = adminExceptionStore;
+        this.adminExceptionService = adminExceptionService;
+        this.registrationPort = registrationPort;
         this.sandboxPruningService = sandboxPruningService;
         this.clock = clock == null ? Clock.systemUTC() : clock;
         this.ordersTimeZone = ZoneId.of(ordersTimeZone == null || ordersTimeZone.isBlank() ? "Europe/Madrid" : ordersTimeZone);
+    }
+
+    public LinkController(PlatformEnvironment environment, PlatformLink link, LinkedLocationService locations,
+            PasswordEncoder passwords, ObjectMapper json, String version,
+            TenantLocationService tenantLocationService, ProductService productService,
+            TenantBackupRestorePort backupRestorePort,
+            TenantDeletionPort deletionPort,
+            TenantRoutingResolver routingResolver,
+            AdminExceptionStore adminExceptionStore,
+            SandboxPruningService sandboxPruningService,
+            Clock clock,
+            String ordersTimeZone) {
+        this(environment, link, locations, passwords, json, version, tenantLocationService, productService,
+                backupRestorePort, deletionPort, routingResolver, adminExceptionStore, null, null,
+                sandboxPruningService, clock, ordersTimeZone);
     }
 
     public LinkController(PlatformEnvironment environment, PlatformLink link, LinkedLocationService locations,
@@ -152,8 +176,17 @@ public class LinkController {
                     "The sandbox runs FastBite " + version + ", production " + senderVersion));
         }
         JsonNode body = json.readTree(content);
+        String verifiedRaw = text(body, "ownerEmailVerifiedAt");
+        Instant verifiedAt = null;
+        if (verifiedRaw != null && !verifiedRaw.isBlank()) {
+            try {
+                verifiedAt = Instant.parse(verifiedRaw);
+            } catch (Exception ignored) {
+            }
+        }
         var location = new SandboxLinkPort.LinkedLocation(text(body, "tenantId"), text(body, "ownerUsername"),
-                text(body, "ownerName"), text(body, "plan"));
+                text(body, "ownerName"), text(body, "plan"), text(body, "ownerEmail"), verifiedAt,
+                text(body, "ownerLanguage"));
         try {
             locations.receive(location, unusablePassword());
         } catch (IllegalArgumentException e) {
@@ -167,6 +200,45 @@ public class LinkController {
         }
         log.info("Location {} of {} is set up in the sandbox", location.tenantId(), location.ownerUsername());
         return ResponseEntity.ok(Map.of("status", "ready"));
+    }
+
+    /**
+     * Sandbox-only endpoint called by production when an owner verifies or changes their email/profile
+     * or enters the sandbox, keeping sandbox owner contact fields aligned for pruning notices.
+     */
+    @PostMapping("/internal/link/owner-profile")
+    public ResponseEntity<Map<String, String>> ownerProfile(@RequestBody(required = false) byte[] content,
+            @RequestHeader(value = "X-FastBite-Signature", required = false) String signature,
+            @RequestHeader(value = "X-FastBite-Version", required = false) String senderVersion) {
+        if (!environment.sandbox() || !link.linked()) {
+            return ResponseEntity.notFound().build();
+        }
+        if (content == null || content.length == 0 || !LinkSignature.verify(link.secret(), signature, content, clock.instant())) {
+            log.warn("Refused an owner-profile link call without a valid signature");
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("message", "Not signed by production"));
+        }
+        if (!version.equals(senderVersion)) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("message",
+                    "The sandbox runs FastBite " + version + ", production " + senderVersion));
+        }
+        JsonNode body = json.readTree(content);
+        String ownerUsername = text(body, "ownerUsername");
+        if (ownerUsername == null || ownerUsername.isBlank()) {
+            return ResponseEntity.badRequest().body(Map.of("message", "ownerUsername is required"));
+        }
+        Instant verifiedAt = null;
+        String verifiedRaw = text(body, "emailVerifiedAt");
+        if (verifiedRaw != null && !verifiedRaw.isBlank()) {
+            try {
+                verifiedAt = Instant.parse(verifiedRaw);
+            } catch (Exception ignored) {
+            }
+        }
+        if (registrationPort != null) {
+            registrationPort.syncOwnerContact(ownerUsername, text(body, "fullName"),
+                    text(body, "email"), verifiedAt, text(body, "language"));
+        }
+        return ResponseEntity.ok(Map.of("status", "synced"));
     }
 
     @PostMapping("/internal/link/production-bundle")
@@ -288,18 +360,21 @@ public class LinkController {
         String tenantId = text(body, "tenantId");
         String ownerUsername = text(body, "ownerUsername");
         String bundleHash = text(body, "bundleHash");
-        if (tenantId == null || tenantId.isBlank() || ownerUsername == null || ownerUsername.isBlank()
-                || bundleHash == null || bundleHash.isBlank()) {
-            return ResponseEntity.badRequest().body(Map.of("message", "tenantId, ownerUsername and bundleHash are required"));
+        if (tenantId == null || tenantId.isBlank() || ownerUsername == null || ownerUsername.isBlank()) {
+            return ResponseEntity.badRequest().body(Map.of("message", "tenantId and ownerUsername are required"));
         }
         if (tenantLocationService.getLocation(tenantId).isEmpty()
                 || !tenantLocationService.isOwnerOf(ownerUsername, tenantId)) {
             return ResponseEntity.notFound().build();
         }
         if (sandboxPruningService != null) {
-            sandboxPruningService.recordPromotedBundleHash(tenantId, bundleHash);
+            if (bundleHash == null || bundleHash.isBlank()) {
+                sandboxPruningService.clearPromotedBundleHash(tenantId);
+            } else {
+                sandboxPruningService.recordPromotedBundleHash(tenantId, bundleHash);
+            }
         }
-        return ResponseEntity.ok(Map.of("status", "recorded"));
+        return ResponseEntity.ok(Map.of("status", (bundleHash == null || bundleHash.isBlank()) ? "cleared" : "recorded"));
     }
 
     /**
@@ -341,8 +416,13 @@ public class LinkController {
                 && deletionPort != null
                 && deletionPort.hasOrdersInProgressToday(tenant, todayStart, todayStart.plusDays(1));
         TenantLocation loc = location.get();
+        boolean legalHold = adminExceptionService != null
+                && adminExceptionService.isUnderLegalHold(tenant, loc.ownerUsername());
+        boolean pruningExempt = adminExceptionService != null
+                && adminExceptionService.isPruningExempt(tenant, loc.ownerUsername());
         return ResponseEntity.ok(new SandboxLinkPort.ProductionLocationStatus(
-                true, closed, hasActivity, hasOrdersInProgress, loc.isPendingDelete(), loc.eraseAfter()));
+                true, closed, hasActivity, hasOrdersInProgress, loc.isPendingDelete(), loc.eraseAfter(),
+                legalHold, pruningExempt));
     }
 
     /**
@@ -488,6 +568,9 @@ public class LinkController {
         }
         Optional<TenantLocation> existing = tenantLocationService.getLocation(tenantId);
         if (existing.isEmpty()) {
+            if (sandboxPruningService != null) {
+                sandboxPruningService.deleteState(tenantId);
+            }
             log.info("Sandbox location {} already absent during linked delete for owner {}", tenantId, ownerUsername);
             return ResponseEntity.ok(Map.of("status", "already_deleted"));
         }
@@ -497,6 +580,9 @@ public class LinkController {
         }
         String customDomain = existing.get().customDomain();
         deletionPort.deleteTenantCompletely(tenantId);
+        if (sandboxPruningService != null) {
+            sandboxPruningService.deleteState(tenantId);
+        }
         if (routingResolver != null) {
             routingResolver.evictTenant(tenantId);
             if (customDomain != null && !customDomain.isBlank()) {
@@ -548,14 +634,17 @@ public class LinkController {
             if (type.isAuditOnly() || targetType == AdminExceptionTargetType.NIF) {
                 return ResponseEntity.badRequest().body(Map.of("message", "Exception type cannot be mirrored to sandbox"));
             }
+            String normalizedTargetId = targetType == AdminExceptionTargetType.LOCATION && targetId != null
+                    ? targetId.strip().toLowerCase(Locale.ROOT)
+                    : targetId;
             if (targetType == AdminExceptionTargetType.LOCATION
-                    && tenantLocationService.getLocation(targetId).isEmpty()) {
-                log.info("Skipping mirrored LOCATION exception {} for absent sandbox location {}", id, targetId);
-                return ResponseEntity.ok(Map.of("status", "location_absent"));
+                    && tenantLocationService.getLocation(normalizedTargetId).isEmpty()) {
+                log.info("Deferring mirrored LOCATION exception {} for not-yet-provisioned sandbox location {}", id, normalizedTargetId);
+                return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("status", "location_absent"));
             }
             adminExceptionStore.upsertMirrored(new AdminException(
-                    id, type, targetType, targetId, intValue, reason, createdBy, createdAt, expiresAt, removedBy, removedAt));
-            log.info("Mirrored admin exception {} ({} {}:{}) from production", id, type, targetType, targetId);
+                    id, type, targetType, normalizedTargetId, intValue, reason, createdBy, createdAt, expiresAt, removedBy, removedAt));
+            log.info("Mirrored admin exception {} ({} {}:{}) from production", id, type, targetType, normalizedTargetId);
             return ResponseEntity.ok(Map.of("status", "mirrored"));
         } catch (IllegalArgumentException | NullPointerException e) {
             return ResponseEntity.badRequest().body(Map.of("message", "Invalid exception payload"));

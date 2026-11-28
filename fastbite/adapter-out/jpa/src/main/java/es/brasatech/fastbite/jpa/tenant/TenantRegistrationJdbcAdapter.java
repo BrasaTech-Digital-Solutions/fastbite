@@ -90,6 +90,40 @@ public class TenantRegistrationJdbcAdapter implements TenantRegistrationPort {
         });
     }
 
+    @Override
+    public void syncOwnerContact(String username, String fullName, String email, Instant emailVerifiedAt, String language) {
+        if (username == null || username.isBlank()) {
+            return;
+        }
+        boolean hasName = fullName != null && !fullName.isBlank();
+        boolean hasEmail = email != null && !email.isBlank();
+        boolean hasLang = language != null && !language.isBlank();
+        if (!hasName && !hasEmail && emailVerifiedAt == null && !hasLang) {
+            return;
+        }
+        transaction(dataSource, connection -> {
+            if (hasName) {
+                update(connection, "UPDATE public.users SET full_name = ? WHERE username = ?", fullName.strip(), username);
+            }
+            if (hasEmail) {
+                if (emailVerifiedAt != null) {
+                    update(connection, "UPDATE public.users SET email = ?, email_verified_at = ? WHERE username = ?",
+                            email.strip(), emailVerifiedAt.toEpochMilli(), username);
+                } else {
+                    update(connection, "UPDATE public.users SET email = ? WHERE username = ?", email.strip(), username);
+                }
+            } else if (emailVerifiedAt != null) {
+                update(connection, "UPDATE public.users SET email_verified_at = ? WHERE username = ?",
+                        emailVerifiedAt.toEpochMilli(), username);
+            }
+            if (hasLang) {
+                update(connection, "UPDATE public.users SET account_language = ? WHERE username = ?",
+                        language.strip(), username);
+            }
+            return null;
+        });
+    }
+
     private static boolean sameLocation(Connection connection, String tenant, String owner) throws SQLException {
         try (var closed = statement(connection, "SELECT closed_at FROM public.tenant_billing WHERE tenant_id = ? AND closed_at IS NOT NULL", tenant);
              var closedRows = closed.executeQuery()) {

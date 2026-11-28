@@ -35,6 +35,7 @@ public class HttpSandboxLink implements SandboxLinkPort {
     public static final String SIGNATURE = "X-FastBite-Signature";
     public static final String VERSION = "X-FastBite-Version";
     static final String LOCATIONS = "/internal/link/locations";
+    static final String OWNER_PROFILE = "/internal/link/owner-profile";
     static final String PRODUCTION_BUNDLE = "/internal/link/production-bundle";
     static final String PRODUCTION_SETUP_BUNDLE = "/internal/link/production-setup-bundle";
     static final String PROMOTION_RECORDED = "/internal/link/promotion-recorded";
@@ -85,6 +86,15 @@ public class HttpSandboxLink implements SandboxLinkPort {
                 .put("ownerUsername", location.ownerUsername())
                 .put("ownerName", location.ownerName())
                 .put("plan", location.plan());
+        if (location.ownerEmail() != null && !location.ownerEmail().isBlank()) {
+            body.put("ownerEmail", location.ownerEmail());
+        }
+        if (location.ownerEmailVerifiedAt() != null) {
+            body.put("ownerEmailVerifiedAt", location.ownerEmailVerifiedAt().toString());
+        }
+        if (location.ownerLanguage() != null && !location.ownerLanguage().isBlank()) {
+            body.put("ownerLanguage", location.ownerLanguage());
+        }
         byte[] content = json.writeValueAsBytes(body);
         HttpResponse<String> response;
         try {
@@ -120,14 +130,40 @@ public class HttpSandboxLink implements SandboxLinkPort {
 
     @Override
     public void recordPromotionBundleHash(String tenantId, String ownerUsername, String bundleHash) {
-        if (!link.linked() || bundleHash == null || bundleHash.isBlank()) {
+        if (!link.linked()) {
             return;
         }
         var body = json.createObjectNode()
                 .put("tenantId", tenantId)
                 .put("ownerUsername", ownerUsername)
-                .put("bundleHash", bundleHash);
+                .put("bundleHash", bundleHash == null ? "" : bundleHash);
         postSignedJson(PROMOTION_RECORDED, json.writeValueAsBytes(body), "recording promoted bundle hash");
+    }
+
+    @Override
+    public void syncOwnerProfile(
+            String ownerUsername,
+            String fullName,
+            String email,
+            Instant emailVerifiedAt,
+            String language) {
+        if (!link.linked() || ownerUsername == null || ownerUsername.isBlank()) {
+            return;
+        }
+        var body = json.createObjectNode().put("ownerUsername", ownerUsername);
+        if (fullName != null && !fullName.isBlank()) {
+            body.put("fullName", fullName);
+        }
+        if (email != null && !email.isBlank()) {
+            body.put("email", email);
+        }
+        if (emailVerifiedAt != null) {
+            body.put("emailVerifiedAt", emailVerifiedAt.toString());
+        }
+        if (language != null && !language.isBlank()) {
+            body.put("language", language);
+        }
+        postSignedJson(OWNER_PROFILE, json.writeValueAsBytes(body), "syncing owner profile");
     }
 
     private InputStream streamSignedBundle(String path, String tenantId, String ownerUsername, long maxBytes) {
@@ -246,18 +282,33 @@ public class HttpSandboxLink implements SandboxLinkPort {
                             + reason.substring(0, Math.min(300, reason.length())));
         }
         try {
-            if (!treat404AsAbsent) {
-                String body = response.body();
-                if (body == null || body.isBlank()) {
-                    throw new Unavailable(Reason.UNREACHABLE, "Production returned an empty status body");
-                }
-                var tree = json.readTree(body);
-                if (tree == null || !tree.isObject() || !tree.has("exists") || !tree.get("exists").isBoolean()) {
-                    throw new Unavailable(Reason.UNREACHABLE, "Production status response missing boolean 'exists' field");
-                }
-                return json.treeToValue(tree, ProductionLocationStatus.class);
+            String body = response.body();
+            if (body == null || body.isBlank()) {
+                throw new Unavailable(Reason.UNREACHABLE, "Production returned an empty status body");
             }
-            return json.readValue(response.body(), ProductionLocationStatus.class);
+            var tree = json.readTree(body);
+            if (tree == null || !tree.isObject()) {
+                throw new Unavailable(Reason.UNREACHABLE, "Production status response is not a JSON object");
+            }
+            if (!treat404AsAbsent && (!tree.has("exists") || !tree.get("exists").isBoolean())) {
+                throw new Unavailable(Reason.UNREACHABLE, "Production status response missing boolean 'exists' field");
+            }
+            Instant eraseAfter = null;
+            if (tree.hasNonNull("eraseAfter")) {
+                String raw = tree.get("eraseAfter").asString();
+                if (raw != null && !raw.isBlank()) {
+                    eraseAfter = Instant.parse(raw);
+                }
+            }
+            return new ProductionLocationStatus(
+                    tree.path("exists").asBoolean(false),
+                    tree.path("closed").asBoolean(false),
+                    tree.path("hasFiscalOrPaidActivity").asBoolean(false),
+                    tree.path("hasOrdersInProgress").asBoolean(false),
+                    tree.path("pendingDelete").asBoolean(false),
+                    eraseAfter,
+                    tree.path("legalHold").asBoolean(false),
+                    tree.path("pruningExempt").asBoolean(false));
         } catch (Unavailable u) {
             throw u;
         } catch (Exception e) {
@@ -277,7 +328,29 @@ public class HttpSandboxLink implements SandboxLinkPort {
 
     @Override
     public void restoreSandboxLocation(String tenantId, String ownerUsername) {
-        postSignedLocationAction(RESTORE_LOCATION, tenantId, ownerUsername, null, "restoring sandbox location");
+        restoreSandboxLocationAndReportPresence(tenantId, ownerUsername);
+    }
+
+    @Override
+    public boolean restoreSandboxLocationAndReportPresence(String tenantId, String ownerUsername) {
+        if (!link.linked()) {
+            throw new Unavailable(Reason.UNREACHABLE, "No sandbox is linked");
+        }
+        var body = json.createObjectNode()
+                .put("tenantId", tenantId)
+                .put("ownerUsername", ownerUsername);
+        String responseBody = postSignedJsonForBody(RESTORE_LOCATION, json.writeValueAsBytes(body), "restoring sandbox location");
+        if (responseBody == null || responseBody.isBlank()) {
+            return true;
+        }
+        try {
+            var tree = json.readTree(responseBody);
+            if (tree != null && tree.hasNonNull("status") && "absent".equalsIgnoreCase(tree.get("status").asString())) {
+                return false;
+            }
+        } catch (Exception ignored) {
+        }
+        return true;
     }
 
     @Override
@@ -334,6 +407,10 @@ public class HttpSandboxLink implements SandboxLinkPort {
     }
 
     private void postSignedJson(String path, byte[] content, String description) {
+        postSignedJsonForBody(path, content, description);
+    }
+
+    private String postSignedJsonForBody(String path, byte[] content, String description) {
         HttpResponse<String> response;
         try {
             response = http.send(HttpRequest.newBuilder(URI.create(link.internalUrl() + path))
@@ -355,6 +432,7 @@ public class HttpSandboxLink implements SandboxLinkPort {
                     "The sandbox answered " + response.statusCode() + ": "
                             + reason.substring(0, Math.min(300, reason.length())));
         }
+        return response.body();
     }
 
     private Unavailable mapSandboxError(int statusCode) {

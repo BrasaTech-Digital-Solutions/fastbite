@@ -63,6 +63,9 @@ public interface SandboxPruningStore {
     default void recordPromotedBundleHash(String tenantId, String bundleHash) {
     }
 
+    default void clearPromotedBundleHash(String tenantId) {
+    }
+
     /**
      * Atomically records a live-idle drop ONLY IF {@code claim_token} still matches AND
      * {@code last_login_at} has not changed since {@code expectedLastLoginAt}. Returns {@code true}

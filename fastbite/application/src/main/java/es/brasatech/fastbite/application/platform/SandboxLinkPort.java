@@ -18,11 +18,21 @@ public interface SandboxLinkPort {
      *
      * @param ownerName the owner's full name, shown in the sandbox
      */
-    record LinkedLocation(String tenantId, String ownerUsername, String ownerName, String plan) {
+    record LinkedLocation(
+            String tenantId,
+            String ownerUsername,
+            String ownerName,
+            String plan,
+            String ownerEmail,
+            Instant ownerEmailVerifiedAt,
+            String ownerLanguage) {
+        public LinkedLocation(String tenantId, String ownerUsername, String ownerName, String plan) {
+            this(tenantId, ownerUsername, ownerName, plan, null, null, null);
+        }
     }
 
     /**
-     * Read-only status of a location on production, queried by a linked sandbox before deletion.
+     * Read-only status of a location on production, queried by a linked sandbox before deletion or pruning.
      */
     record ProductionLocationStatus(
             boolean exists,
@@ -30,17 +40,29 @@ public interface SandboxLinkPort {
             boolean hasFiscalOrPaidActivity,
             boolean hasOrdersInProgress,
             boolean pendingDelete,
-            Instant eraseAfter) {
+            Instant eraseAfter,
+            boolean legalHold,
+            boolean pruningExempt) {
+        public ProductionLocationStatus(
+                boolean exists,
+                boolean closed,
+                boolean hasFiscalOrPaidActivity,
+                boolean hasOrdersInProgress,
+                boolean pendingDelete,
+                Instant eraseAfter) {
+            this(exists, closed, hasFiscalOrPaidActivity, hasOrdersInProgress, pendingDelete, eraseAfter, false, false);
+        }
+
         public ProductionLocationStatus(
                 boolean exists,
                 boolean closed,
                 boolean hasFiscalOrPaidActivity,
                 boolean hasOrdersInProgress) {
-            this(exists, closed, hasFiscalOrPaidActivity, hasOrdersInProgress, false, null);
+            this(exists, closed, hasFiscalOrPaidActivity, hasOrdersInProgress, false, null, false, false);
         }
 
         public static final ProductionLocationStatus ABSENT =
-                new ProductionLocationStatus(false, false, false, false, false, null);
+                new ProductionLocationStatus(false, false, false, false, false, null, false, false);
     }
 
     enum Reason { UNREACHABLE, OTHER_VERSION, NOTHING_TO_PROMOTE, TOO_LARGE, TIMED_OUT, REFUSED }
@@ -143,6 +165,28 @@ public interface SandboxLinkPort {
      */
     default void restoreSandboxLocation(String tenantId, String ownerUsername) {
         throw new Unavailable(Reason.UNREACHABLE, "Sandbox restore over link is not supported");
+    }
+
+    /**
+     * Restores the hidden sandbox copy and reports whether the location existed on sandbox ({@code true})
+     * or was already absent ({@code false}, so production should re-provision it).
+     */
+    default boolean restoreSandboxLocationAndReportPresence(String tenantId, String ownerUsername) {
+        restoreSandboxLocation(tenantId, ownerUsername);
+        return true;
+    }
+
+    /**
+     * Best-effort push of the owner's verified email, full name, and language from production to a linked sandbox
+     * so sandbox pruning notices and contact fallbacks stay aligned.
+     */
+    default void syncOwnerProfile(
+            String ownerUsername,
+            String fullName,
+            String email,
+            Instant emailVerifiedAt,
+            String language) {
+        // Optional no-op by default for tests and unlinked environments.
     }
 
     /**

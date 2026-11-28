@@ -1,29 +1,48 @@
 package es.brasatech.fastbite.controller;
 
 import es.brasatech.fastbite.application.office.PasswordRecoveryService;
+import es.brasatech.fastbite.application.platform.PlatformLink;
 import es.brasatech.fastbite.application.tenant.PasswordPolicy;
 import es.brasatech.fastbite.domain.tenant.TenantContext;
 import es.brasatech.fastbite.security.AccountSessionInvalidator;
 import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Controller;
 import org.springframework.ui.Model;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.server.ResponseStatusException;
 
 @Controller
 public class PasswordRecoveryController {
     private final PasswordRecoveryService recovery;
     private final PasswordEncoder encoder;
     private final AccountSessionInvalidator sessions;
-    public PasswordRecoveryController(PasswordRecoveryService recovery, PasswordEncoder encoder, AccountSessionInvalidator sessions) {
-        this.recovery = recovery; this.encoder = encoder; this.sessions = sessions;
+    private final PlatformLink link;
+
+    @Autowired
+    public PasswordRecoveryController(PasswordRecoveryService recovery, PasswordEncoder encoder,
+            AccountSessionInvalidator sessions, @Autowired(required = false) PlatformLink link) {
+        this.recovery = recovery; this.encoder = encoder; this.sessions = sessions; this.link = link;
     }
+
+    public PasswordRecoveryController(PasswordRecoveryService recovery, PasswordEncoder encoder, AccountSessionInvalidator sessions) {
+        this(recovery, encoder, sessions, null);
+    }
+
     @GetMapping("/forgot-password") public String forgot(Model model) {
+        if (link != null && link.linkedSandbox() && TenantContext.getCurrentTenant() == null) {
+            return "redirect:" + link.url() + "/forgot-password";
+        }
         model.addAttribute("tenantId", TenantContext.getCurrentTenant()); return "fastfood/forgotPassword";
     }
     @PostMapping("/forgot-password") public String request(@RequestParam(defaultValue = "") String identifier, Model model) {
+        if (link != null && link.linkedSandbox() && TenantContext.getCurrentTenant() == null) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        }
         recovery.request(identifier, TenantContext.getCurrentTenant());
         model.addAttribute("sent", true); model.addAttribute("tenantId", TenantContext.getCurrentTenant());
         return "fastfood/forgotPassword";

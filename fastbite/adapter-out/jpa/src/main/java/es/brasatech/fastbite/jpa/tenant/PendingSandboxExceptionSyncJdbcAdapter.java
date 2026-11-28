@@ -61,10 +61,11 @@ public class PendingSandboxExceptionSyncJdbcAdapter implements PendingSandboxExc
                     SELECT exception_id, action, attempts, next_attempt_at, last_error
                     FROM public.pending_sandbox_exception_syncs
                     WHERE next_attempt_at <= ?
+                      AND (claimed_at IS NULL OR claimed_at < ?)
                     ORDER BY next_attempt_at ASC
                     LIMIT ?
                     """,
-                    Timestamp.from(now), safeLimit);
+                    Timestamp.from(now), Timestamp.from(now.minusSeconds(15 * 60L)), safeLimit);
                  var r = q.executeQuery()) {
                 while (r.next()) {
                     Object rawId = r.getObject("exception_id");

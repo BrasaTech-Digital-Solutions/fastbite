@@ -21,12 +21,34 @@ public interface SandboxProvisioningPort {
      * @param ownerName the owner's full name as production has it now
      * @param lastError why the last attempt failed, if it did
      */
-    record Entry(String tenantId, String ownerUsername, String ownerName, String plan, State state, int attempts,
-            String lastError, Instant nextAttempt) {
+    record Entry(
+            String tenantId,
+            String ownerUsername,
+            String ownerName,
+            String plan,
+            State state,
+            int attempts,
+            String lastError,
+            Instant nextAttempt,
+            String ownerEmail,
+            Instant ownerEmailVerifiedAt,
+            String ownerLanguage) {
+        public Entry(String tenantId, String ownerUsername, String ownerName, String plan, State state, int attempts,
+                String lastError, Instant nextAttempt) {
+            this(tenantId, ownerUsername, ownerName, plan, state, attempts, lastError, nextAttempt, null, null, null);
+        }
     }
 
     /** Adds a location to set up; a location already listed keeps its entry. */
     void enqueue(String tenantId, String ownerUsername, String plan, Instant now);
+
+    /**
+     * Resets an existing DONE entry back to PENDING (or enqueues a new one) so a sandbox copy
+     * that was erased out-of-band is re-provisioned automatically.
+     */
+    default void resetToPending(String tenantId, String ownerUsername, Instant now) {
+        enqueue(tenantId, ownerUsername, null, now);
+    }
 
     /**
      * Atomically claims a pending entry for the caller, so only one worker sends it.

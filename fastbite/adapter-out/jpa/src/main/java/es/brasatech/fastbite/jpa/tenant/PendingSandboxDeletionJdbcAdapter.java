@@ -9,6 +9,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 
 import static es.brasatech.fastbite.jpa.tenant.RegistrationJdbc.statement;
 import static es.brasatech.fastbite.jpa.tenant.RegistrationJdbc.transaction;
@@ -75,6 +76,34 @@ public class PendingSandboxDeletionJdbcAdapter implements PendingSandboxDeletion
                 }
             }
             return rows;
+        });
+    }
+
+    @Override
+    public Optional<PendingDeletion> find(String tenantId) {
+        if (tenantId == null || tenantId.isBlank()) {
+            return Optional.empty();
+        }
+        return transaction(source, c -> {
+            try (var q = statement(c,
+                    """
+                    SELECT tenant_id, owner_username, action, attempts, next_attempt_at, last_error
+                    FROM public.pending_sandbox_deletions
+                    WHERE tenant_id = ?
+                    """,
+                    tenantId);
+                 var r = q.executeQuery()) {
+                if (!r.next()) {
+                    return Optional.empty();
+                }
+                return Optional.of(new PendingDeletion(
+                        r.getString("tenant_id"),
+                        r.getString("owner_username"),
+                        parseAction(r.getString("action")),
+                        r.getInt("attempts"),
+                        r.getTimestamp("next_attempt_at").toInstant(),
+                        r.getString("last_error")));
+            }
         });
     }
 

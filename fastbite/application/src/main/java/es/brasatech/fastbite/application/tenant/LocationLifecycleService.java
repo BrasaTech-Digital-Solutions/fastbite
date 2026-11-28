@@ -425,6 +425,24 @@ public class LocationLifecycleService {
                 log.info("Skipping scheduled erase of location '{}' due to active legal hold", tenantId);
                 continue;
             }
+            if (isLinkedSandbox()) {
+                if (sandboxLink == null) {
+                    log.warn("Skipping scheduled erase of linked sandbox '{}': production link unavailable", tenantId);
+                    continue;
+                }
+                try {
+                    SandboxLinkPort.ProductionLocationStatus prodStatus =
+                            sandboxLink.fetchProductionLocationStatusForPruning(tenantId, loc.ownerUsername());
+                    if (prodStatus != null && prodStatus.legalHold()) {
+                        log.info("Skipping scheduled erase of linked sandbox '{}': active production legal hold", tenantId);
+                        continue;
+                    }
+                } catch (RuntimeException e) {
+                    log.warn("Skipping scheduled erase of linked sandbox '{}': production unreachable ({})",
+                            tenantId, e.getMessage());
+                    continue;
+                }
+            }
             if (!locations.claimForErase(tenantId, now, staleBefore)) {
                 continue;
             }

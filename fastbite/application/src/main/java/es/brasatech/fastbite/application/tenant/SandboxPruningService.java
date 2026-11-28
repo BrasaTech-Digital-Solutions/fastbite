@@ -355,6 +355,8 @@ public class SandboxPruningService {
                 });
             }
             store.deleteState(clean);
+            sleepingCache.remove(clean);
+            recentActivity.remove(clean);
         } catch (RuntimeException e) {
             log.warn("Could not delete sandbox pruning state for '{}': {}", clean, e.getMessage());
         }
@@ -374,14 +376,99 @@ public class SandboxPruningService {
 
     /** Records the deterministic bundle hash of the latest applied promotion for a sandbox location. */
     public void recordPromotedBundleHash(String tenantId, String bundleHash) {
-        if (!environment.sandbox() || tenantId == null || tenantId.isBlank()
-                || bundleHash == null || bundleHash.isBlank()) {
+        if (!environment.sandbox() || tenantId == null || tenantId.isBlank()) {
+            return;
+        }
+        if (bundleHash == null || bundleHash.isBlank()) {
+            clearPromotedBundleHash(tenantId);
             return;
         }
         try {
             store.recordPromotedBundleHash(tenantId.strip(), bundleHash.strip());
         } catch (RuntimeException e) {
             log.warn("Could not record promoted bundle hash for '{}': {}", tenantId, e.getMessage());
+        }
+    }
+
+    /** Clears the recorded promoted bundle hash (e.g. after Promotion Undo) so idle pruning protects the sandbox draft. */
+    public void clearPromotedBundleHash(String tenantId) {
+        if (!environment.sandbox() || tenantId == null || tenantId.isBlank()) {
+            return;
+        }
+        try {
+            store.clearPromotedBundleHash(tenantId.strip());
+        } catch (RuntimeException e) {
+            log.warn("Could not clear promoted bundle hash for '{}': {}", tenantId, e.getMessage());
+        }
+    }
+
+    /**
+     * If this linked sandbox has no unpromoted local changes (matches {@code last_promoted_bundle_hash}),
+     * pulls production's current setup bundle so post-promotion edits on production (menu, prices, rename)
+     * automatically appear when the owner opens the sandbox. Best-effort: never fails sandbox entry.
+     */
+    public boolean syncFromProductionIfClean(String tenantId, String ownerUsername) {
+        if (!environment.sandbox() || !isLinkedSandbox() || sandboxLink == null || backupRestorePort == null
+                || tenantId == null || tenantId.isBlank()) {
+            return false;
+        }
+        String clean = tenantId.strip();
+        SandboxPruningState state = store.findState(clean).orElse(null);
+        if (state == null || state.isSleeping() || hasUnpromotedChanges(clean, state)) {
+            return false;
+        }
+        try {
+            return syncFromProduction(clean, ownerUsername);
+        } catch (RuntimeException e) {
+            log.warn("Could not auto-sync clean sandbox '{}' from production: {}", clean, e.getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * Pulls production's current setup bundle and imports it into this linked sandbox, updating
+     * {@code last_promoted_bundle_hash}. Used both for clean auto-sync on sandbox entry and for
+     * explicit owner-triggered "Sync from production".
+     */
+    public boolean syncFromProduction(String tenantId, String ownerUsername) {
+        if (!environment.sandbox() || !isLinkedSandbox() || sandboxLink == null || backupRestorePort == null
+                || tenantId == null || tenantId.isBlank()) {
+            return false;
+        }
+        String clean = tenantId.strip();
+        String effectiveOwner = ownerUsername;
+        if (effectiveOwner == null || effectiveOwner.isBlank()) {
+            effectiveOwner = locations.getLocation(clean).map(TenantLocation::ownerUsername).orElse(null);
+        }
+        if (effectiveOwner == null || effectiveOwner.isBlank()) {
+            return false;
+        }
+        Path tempBundle = null;
+        try {
+            tempBundle = Files.createTempFile("fastbite-sync-" + clean + "-", ".zip");
+            try (InputStream in = sandboxLink.streamProductionSetupBundle(
+                    clean, effectiveOwner, SandboxLinkPort.DEFAULT_MAX_BUNDLE_BYTES);
+                 OutputStream out = Files.newOutputStream(tempBundle)) {
+                in.transferTo(out);
+            }
+            try (InputStream in = Files.newInputStream(tempBundle)) {
+                backupRestorePort.importProductionBundle(clean, in);
+            }
+            String bundleHash = backupRestorePort.computeProductionBundleHash(clean);
+            if (bundleHash != null && !bundleHash.isBlank()) {
+                store.recordPromotedBundleHash(clean, bundleHash);
+            }
+            log.info("Synced sandbox '{}' setup from production", clean);
+            return true;
+        } catch (IOException e) {
+            throw new IllegalStateException("Failed to sync sandbox '" + clean + "' from production: " + e.getMessage(), e);
+        } finally {
+            if (tempBundle != null) {
+                try {
+                    Files.deleteIfExists(tempBundle);
+                } catch (IOException ignored) {
+                }
+            }
         }
     }
 
@@ -898,7 +985,18 @@ public class SandboxPruningService {
                         }
                         continue;
                     }
+                    if (prodStatus.legalHold() || prodStatus.pruningExempt()) {
+                        skippedExempt++;
+                        store.saveEvaluation(outcomeUpdate(tenantId,
+                                SandboxPruningStage.EXEMPT, SandboxPruningAction.NONE, null, null, null, now), claimToken);
+                        continue;
+                    }
                     if (prodStatus.exists()) {
+                        if (prodStatus.closed()) {
+                            store.saveEvaluation(outcomeUpdate(tenantId,
+                                    SandboxPruningStage.HIDDEN, SandboxPruningAction.NONE, null, null, null, now), claimToken);
+                            continue;
+                        }
                         LiveOutcome liveOutcome = handleLiveProductionSandbox(
                                 tenantId, loc, existing, createdAt, settings, effectiveDryRun, now, deadline, claimToken);
                         emailsQueued += liveOutcome.emailsQueued();

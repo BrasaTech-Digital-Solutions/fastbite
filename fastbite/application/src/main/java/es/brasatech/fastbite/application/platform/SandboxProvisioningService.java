@@ -43,26 +43,39 @@ public class SandboxProvisioningService implements NewLocationListener {
     private final PlatformLink link;
     private final Clock clock;
     private final Sleeper sleeper;
+    private final PendingSandboxDeletionPort pendingDeletions;
 
     @Autowired
     public SandboxProvisioningService(SandboxProvisioningPort queue, SandboxLinkPort sandbox,
+            PlatformEnvironment environment, PlatformLink link,
+            @Autowired(required = false) PendingSandboxDeletionPort pendingDeletions) {
+        this(queue, sandbox, environment, link, Clock.systemUTC(), Sleeper.SYSTEM, pendingDeletions);
+    }
+
+    public SandboxProvisioningService(SandboxProvisioningPort queue, SandboxLinkPort sandbox,
             PlatformEnvironment environment, PlatformLink link) {
-        this(queue, sandbox, environment, link, Clock.systemUTC(), Sleeper.SYSTEM);
+        this(queue, sandbox, environment, link, Clock.systemUTC(), Sleeper.SYSTEM, null);
     }
 
     SandboxProvisioningService(SandboxProvisioningPort queue, SandboxLinkPort sandbox, PlatformEnvironment environment,
             PlatformLink link, Clock clock) {
-        this(queue, sandbox, environment, link, clock, Sleeper.SYSTEM);
+        this(queue, sandbox, environment, link, clock, Sleeper.SYSTEM, null);
     }
 
     SandboxProvisioningService(SandboxProvisioningPort queue, SandboxLinkPort sandbox, PlatformEnvironment environment,
             PlatformLink link, Clock clock, Sleeper sleeper) {
+        this(queue, sandbox, environment, link, clock, sleeper, null);
+    }
+
+    SandboxProvisioningService(SandboxProvisioningPort queue, SandboxLinkPort sandbox, PlatformEnvironment environment,
+            PlatformLink link, Clock clock, Sleeper sleeper, PendingSandboxDeletionPort pendingDeletions) {
         this.queue = queue;
         this.sandbox = sandbox;
         this.environment = environment;
         this.link = link;
         this.clock = clock;
         this.sleeper = sleeper;
+        this.pendingDeletions = pendingDeletions;
     }
 
     /** Whether this environment sets its locations up in a sandbox. */
@@ -101,7 +114,18 @@ public class SandboxProvisioningService implements NewLocationListener {
         return done;
     }
 
+    private boolean hasPendingErase(String tenantId) {
+        return pendingDeletions != null
+                && pendingDeletions.find(tenantId)
+                        .filter(d -> d.action() == null || d.action() == PendingSandboxDeletionPort.Action.ERASE)
+                        .isPresent();
+    }
+
     private boolean claimAndSend(SandboxProvisioningPort.Entry entry) {
+        if (hasPendingErase(entry.tenantId())) {
+            log.info("Deferring sandbox provisioning for {} until pending ERASE finishes", entry.tenantId());
+            return false;
+        }
         if (!queue.claim(entry.tenantId(), clock.instant())) {
             return false;
         }
@@ -124,6 +148,10 @@ public class SandboxProvisioningService implements NewLocationListener {
             entry = queue.find(tenantId);
         }
         if (entry.isEmpty()) {
+            return false;
+        }
+        if (hasPendingErase(tenantId)) {
+            log.info("Location {} has a pending sandbox ERASE; waiting before provisioning", tenantId);
             return false;
         }
         if (entry.get().state() == SandboxProvisioningPort.State.DONE) {
@@ -154,8 +182,14 @@ public class SandboxProvisioningService implements NewLocationListener {
 
     private boolean send(SandboxProvisioningPort.Entry entry) {
         try {
-            sandbox.provision(new SandboxLinkPort.LinkedLocation(entry.tenantId(), entry.ownerUsername(),
-                    entry.ownerName(), entry.plan()));
+            sandbox.provision(new SandboxLinkPort.LinkedLocation(
+                    entry.tenantId(),
+                    entry.ownerUsername(),
+                    entry.ownerName(),
+                    entry.plan(),
+                    entry.ownerEmail(),
+                    entry.ownerEmailVerifiedAt(),
+                    entry.ownerLanguage()));
             queue.done(entry.tenantId(), clock.instant());
             log.info("Location {} is set up in the sandbox", entry.tenantId());
             return true;

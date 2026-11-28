@@ -213,6 +213,10 @@ public class PlatformExceptionsController {
             Authentication auth,
             RedirectAttributes flash) {
         String admin = requirePlatformAdmin(auth);
+        if (link != null && link.linkedSandbox()) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN,
+                    "Admin exceptions are managed in production and mirrored to the sandbox.");
+        }
         try {
             AdminExceptionType type = AdminExceptionType.valueOf(typeRaw.strip().toUpperCase(Locale.ROOT));
             AdminExceptionTargetType targetType = AdminExceptionTargetType.valueOf(targetTypeRaw.strip().toUpperCase(Locale.ROOT));
@@ -232,6 +236,10 @@ public class PlatformExceptionsController {
             Authentication auth,
             RedirectAttributes flash) {
         String admin = requirePlatformAdmin(auth);
+        if (link != null && link.linkedSandbox()) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN,
+                    "Admin exceptions are managed in production and mirrored to the sandbox.");
+        }
         try {
             AdminException removed = adminExceptions.removeException(id, admin);
             flash.addFlashAttribute("notice", msg("workspace.exceptions.flash.removed", removed.type().name(), removed.targetId()));
