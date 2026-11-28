@@ -414,4 +414,79 @@ class SandboxVerifactuSigningControllerTest {
 
         verify(verifactuAuthorizations).refreshForNifOnPageLoad("B09767898");
     }
+
+    @Test
+    void sandboxTicketsPageRendersAuthBoxAndRoundTripsSignAndRevoke() throws Exception {
+        Instant now = Instant.now();
+        String ticketsPath = "/owner/console?view=tickets&location=" + TENANT;
+        VerifactuAuthorization inProgress = new VerifactuAuthorization(
+                UUID.randomUUID(), "B09767898", "Bistro Ana SL",
+                VerifactuAuthorizationStatus.IN_PROGRESS, "req-sbx-tkt", "verifactu-B09767898-1", 1,
+                "tpl-1", "Ana García", null, null, null, null, null, null, OWNER,
+                now, now, null, null, now, 0, 0, null);
+        VerifactuAuthorization valid = new VerifactuAuthorization(
+                inProgress.id(), "B09767898", "Bistro Ana SL",
+                VerifactuAuthorizationStatus.VALID, "req-sbx-tkt", "verifactu-B09767898-1", 1,
+                "tpl-1", "Ana García", "B09767898", "B09767898/signed.pdf", "sha1",
+                "B09767898/evidence.pdf", "sha2", null, OWNER,
+                now, now, now, null, now, 1, 0, null);
+        when(verifactuAuthorizations.isSigningConfigured()).thenReturn(true);
+        when(verifactuAuthorizations.isCollaborationActive()).thenReturn(false);
+        when(verifactuAuthorizations.findCurrentForNif("B09767898")).thenReturn(Optional.empty());
+
+        String html = mockMvc.perform(get(ticketsPath)
+                        .locale(Locale.forLanguageTag("es"))
+                        .with(user(ownerPrincipal())))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        assertThat(html)
+                .contains("id=\"tickets-verifactu-auth\"")
+                .contains("data-verifactu-auth-box")
+                .contains("Firma de prueba")
+                .contains("name=\"returnTo\" value=\"/owner/console?view=tickets&amp;location=" + TENANT + "\"");
+
+        // Foreign owner -> 404
+        mockMvc.perform(get("/owner/console?view=tickets&location=other")
+                        .with(user(ownerPrincipal())))
+                .andExpect(status().isNotFound());
+
+        // Start signing -> return lands back on Tickets page
+        when(verifactuAuthorizations.startSigning(
+                eq(COMPLETE), eq(OWNER), eq("Ana García"), eq("ana.verified@bistro.es"), eq("es"),
+                eq("https://sandbox.fastbite.brasatech.es/owner/workspace/" + TENANT + "/verifactu/return")))
+                .thenReturn(StartSigningResult.signingUrl("https://digital-sign.example/sign/sbx-tkt", inProgress));
+
+        MockHttpSession session = new MockHttpSession();
+        mockMvc.perform(post("/owner/workspace/" + TENANT + "/verifactu/authorize")
+                        .param("returnTo", ticketsPath)
+                        .session(session)
+                        .locale(Locale.forLanguageTag("es"))
+                        .with(user(ownerPrincipal()))
+                        .with(csrf()))
+                .andExpect(status().is3xxRedirection());
+
+        when(verifactuAuthorizations.findCurrentForNif("B09767898"))
+                .thenReturn(Optional.of(inProgress))
+                .thenReturn(Optional.of(valid));
+
+        mockMvc.perform(get("/owner/workspace/" + TENANT + "/verifactu/return")
+                        .param("requestId", "req-sbx-tkt")
+                        .session(session)
+                        .locale(Locale.forLanguageTag("es"))
+                        .with(user(ownerPrincipal())))
+                .andExpect(status().is3xxRedirection())
+                .andExpect(redirectedUrl(ticketsPath))
+                .andExpect(flash().attribute("notice", "Firmada y verificada"));
+
+        // Revoke from Tickets page (no NIF input needed in sandbox) redirects back to Tickets page
+        when(verifactuAuthorizations.revoke("B09767898", OWNER)).thenReturn(RevokeResult.revoked(valid));
+        mockMvc.perform(post("/owner/workspace/" + TENANT + "/verifactu/revoke")
+                        .param("returnTo", ticketsPath)
+                        .locale(Locale.forLanguageTag("es"))
+                        .with(user(ownerPrincipal()))
+                        .with(csrf()))
+                .andExpect(status().is3xxRedirection())
+                .andExpect(redirectedUrl(ticketsPath))
+                .andExpect(flash().attributeExists("notice"));
+    }
 }

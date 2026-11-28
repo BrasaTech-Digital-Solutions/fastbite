@@ -215,7 +215,7 @@ public class OwnerWorkspaceController {
             } else if (!locationPendingDelete) {
                 model.addAttribute("selectedTheme",themes.resolve(appearance.effectiveTheme(selected.tenantId())));
                 model.addAttribute("themeOverride",appearance.locationTheme(selected.tenantId()));
-                if (view.equals("overview") && verifactuAuthorizations != null
+                if ((view.equals("overview") || section.equals("legal")) && verifactuAuthorizations != null
                         && (environment.sandbox() || !workspace.isOpened(owner.getName(), selected.tenantId()))) {
                     FiscalProfile currentFiscal = workspace.fiscalProfile(owner.getName(), selected.tenantId());
                     if (currentFiscal != null && currentFiscal.taxId() != null && !currentFiscal.taxId().isBlank()) {
@@ -296,6 +296,7 @@ public class OwnerWorkspaceController {
                     addLegal(model,setup.fiscal(),selected.tenantId(),owner.getName());
                     model.addAttribute("fiscalLocked",workspace.fiscalLocked(owner.getName(),selected.tenantId()));
                     model.addAttribute("taxIdLocked",workspace.taxIdLocked(owner.getName(),selected.tenantId()));
+                    model.addAttribute("verifactuStep", buildVerifactuStep(owner.getName(), selected.tenantId(), setup.fiscal()));
                     model.addAttribute("verifactu",workspace.verifactuSummary(owner.getName(),selected.tenantId(),environment.sandbox()));
                     model.addAttribute("issuedTickets", workspace.fiscalTickets(owner.getName(), selected.tenantId()));
                     model.addAttribute("activePrivacyNotice",privacyNotices.findActive(selected.tenantId()).orElse(null));
@@ -861,9 +862,14 @@ public class OwnerWorkspaceController {
 
     /** User-driven status refresh ("Comprobar ahora") for an active VERI*FACTU authorisation. */
     @PostMapping("/owner/workspace/{tenant}/verifactu/refresh")
-    public String refreshVerifactuAuthorization(@PathVariable String tenant, Principal owner,
+    public String refreshVerifactuAuthorization(
+            @PathVariable String tenant,
+            @RequestParam(name = "returnTo", required = false) String returnTo,
+            Principal owner,
+            HttpServletRequest request,
             RedirectAttributes flash) {
         checkOpen(owner, tenant);
+        String returnPath = resolveVerifactuReturnPath(request, tenant, returnTo);
         if (verifactuAuthorizations != null) {
             FiscalProfile fiscal = workspace.fiscalProfile(owner.getName(), tenant);
             if (fiscal != null && fiscal.taxId() != null && !fiscal.taxId().isBlank()) {
@@ -872,7 +878,7 @@ public class OwnerWorkspaceController {
             }
         }
         flash.addFlashAttribute("notice", workspaceMessage("opening.verifactu.refreshed"));
-        return "redirect:/owner/console?location=" + tenant;
+        return "redirect:" + returnPath;
     }
 
     /**
@@ -931,24 +937,27 @@ public class OwnerWorkspaceController {
     public String revokeVerifactuAuthorization(
             @PathVariable String tenant,
             @RequestParam(name = "confirmNif", required = false) String confirmNif,
+            @RequestParam(name = "returnTo", required = false) String returnTo,
             Principal owner,
+            HttpServletRequest request,
             RedirectAttributes flash) {
         checkOpen(owner, tenant);
+        String returnPath = resolveVerifactuReturnPath(request, tenant, returnTo);
         if (verifactuAuthorizations == null) {
             flash.addFlashAttribute("error", workspaceMessage("opening.verifactu.reason.signing_unavailable"));
-            return "redirect:/owner/console?location=" + tenant;
+            return "redirect:" + returnPath;
         }
         FiscalProfile fiscal = workspace.fiscalProfile(owner.getName(), tenant);
         String normalizedNif = normalizeNif(fiscal == null ? null : fiscal.taxId());
         if (normalizedNif == null) {
             flash.addFlashAttribute("error", workspaceMessage("opening.verifactu.status.fiscal_required"));
-            return "redirect:/owner/console?location=" + tenant;
+            return "redirect:" + returnPath;
         }
         if (!environment.sandbox()) {
             String normalizedConfirm = normalizeNif(confirmNif);
             if (normalizedConfirm == null || !normalizedNif.equals(normalizedConfirm)) {
                 flash.addFlashAttribute("error", workspaceMessage("opening.verifactu.revoke.error.nif_mismatch"));
-                return "redirect:/owner/console?location=" + tenant;
+                return "redirect:" + returnPath;
             }
         }
         RevokeResult result = verifactuAuthorizations.revoke(normalizedNif, owner.getName());
@@ -957,7 +966,7 @@ public class OwnerWorkspaceController {
         } else {
             flash.addFlashAttribute("error", workspaceMessage("opening.verifactu.revoke.error.not_valid"));
         }
-        return "redirect:/owner/console?location=" + tenant;
+        return "redirect:" + returnPath;
     }
 
     /**

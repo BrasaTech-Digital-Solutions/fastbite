@@ -1,7 +1,8 @@
 <!DOCTYPE html>
 <html xmlns:th="http://www.thymeleaf.org"><body>
-<section th:fragment="legal" class="legal-layout" th:if="${section=='legal'}"
-         th:with="missing=${#lists.size(fiscal.missingFields())},required=7,kind=${fiscal.taxIdKind()}">
+<div th:fragment="legal" class="legal-stack" th:if="${section=='legal'}"
+     th:with="missing=${#lists.size(fiscal.missingFields())},required=7,kind=${fiscal.taxIdKind()}">
+<section class="legal-layout">
 <form class="panel legal-form" id="legal-form" method="post" novalidate
       th:action="@{/owner/workspace/{tenant}/legal(tenant=${selected.tenantId})}"
       th:data-year="${ticketYear}" th:data-required="${required}"
@@ -156,6 +157,9 @@
   </div>
   <p class="fine" th:text="#{owner.legal.preview.caption}">How the top of your tickets will look.</p>
 </aside>
+</section>
+
+<section th:replace="~{fastfood/owner/fragments :: verifactu-auth-panel('tickets-verifactu-auth', 'verifactu-panel', false)}"></section>
 
 <section class="panel verifactu-panel" th:if="${verifactu != null}" aria-labelledby="verifactu-title">
   <div class="panel-heading">
@@ -226,5 +230,5 @@
     publicUrl=@{/{tenant}/privacy(tenant=${selected.tenantId})},
     activeNotice=${activePrivacyNotice},
     noticeHistory=${privacyNoticeHistory})}"></div>
-</section>
+</div>
 </body></html>

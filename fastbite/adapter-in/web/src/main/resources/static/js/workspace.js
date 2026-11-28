@@ -448,7 +448,7 @@ window.addEventListener('hashchange',openSection);openSection();
 
 // VERI*FACTU signing return detection and bounded polling
 (() => {
- const box=document.getElementById('opening-step-verifactu');
+ const box=document.querySelector('[data-verifactu-auth-box]')||document.getElementById('opening-step-verifactu');
  if(!box)return;
  const statusUrl=box.dataset.verifactuStatusUrl;
  if(!statusUrl)return;

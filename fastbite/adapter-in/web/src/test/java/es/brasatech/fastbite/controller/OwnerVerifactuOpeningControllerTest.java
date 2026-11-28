@@ -723,4 +723,155 @@ class OwnerVerifactuOpeningControllerTest {
                     .andExpect(redirectedUrl("/owner/console?location=" + TENANT));
         }
     }
+
+    @Test
+    void ticketsPageRendersVerifactuAuthorizationBoxInAllLocalesAndRejectsForeignOwner() throws Exception {
+        Instant now = Instant.now();
+        VerifactuAuthorization revoked = new VerifactuAuthorization(
+                UUID.randomUUID(), "B09767898", "Bistro Ana SL",
+                VerifactuAuthorizationStatus.REVOKED, "req-rev-1", "verifactu-B09767898-1", 1,
+                "tpl-1", "Ana García", "B09767898", "B09767898/signed.pdf", "sha1",
+                "B09767898/evidence.pdf", "sha2", null, OWNER,
+                now, now, now, now, now, 1, 0, null);
+        when(verifactuAuthorizations.isSigningConfigured()).thenReturn(true);
+        when(verifactuAuthorizations.isCollaborationActive()).thenReturn(true);
+        when(verifactuAuthorizations.findCurrentForNif("B09767898")).thenReturn(Optional.of(revoked));
+
+        String ticketsPath = "/owner/console?view=tickets&location=" + TENANT;
+        String esHtml = mockMvc.perform(get(ticketsPath)
+                        .locale(Locale.forLanguageTag("es"))
+                        .with(user(ownerPrincipal())))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        assertThat(esHtml)
+                .contains("id=\"tickets-verifactu-auth\"")
+                .contains("data-verifactu-auth-box")
+                .contains("data-verifactu-status-url=\"/owner/workspace/" + TENANT + "/verifactu/status\"")
+                .contains("En espera")
+                .contains("Esta autorización fue revocada.")
+                .contains("Firmar de nuevo")
+                .contains("name=\"returnTo\" value=\"/owner/console?view=tickets&amp;location=" + TENANT + "\"")
+                .doesNotContain("target=\"_blank\" action=\"/owner/workspace/" + TENANT + "/verifactu/authorize\"")
+                .doesNotContain("Firma de prueba");
+
+        String enHtml = mockMvc.perform(get(ticketsPath)
+                        .locale(Locale.ENGLISH)
+                        .with(user(ownerPrincipal())))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        assertThat(enHtml).contains("Sign again").contains("This authorisation was revoked.");
+
+        String ptHtml = mockMvc.perform(get(ticketsPath)
+                        .locale(Locale.forLanguageTag("pt"))
+                        .with(user(ownerPrincipal())))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        assertThat(ptHtml).contains("id=\"tickets-verifactu-auth\"").contains("data-verifactu-sign-form");
+
+        // Another owner's location -> 404
+        mockMvc.perform(get("/owner/console?view=tickets&location=other")
+                        .with(user(ownerPrincipal())))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void ticketsPageAuthorizeReturnRevokeAndRefreshRoundTripAndBlockOpenRedirects() throws Exception {
+        Instant now = Instant.now();
+        String ticketsPath = "/owner/console?view=tickets&location=" + TENANT;
+        VerifactuAuthorization inProgress = new VerifactuAuthorization(
+                UUID.randomUUID(), "B09767898", "Bistro Ana SL",
+                VerifactuAuthorizationStatus.IN_PROGRESS, "req-tkt-1", "verifactu-B09767898-1", 1,
+                "tpl-1", "Ana García", null, null, null, null, null, null, OWNER,
+                now, now, null, null, now, 0, 0, null);
+        VerifactuAuthorization valid = new VerifactuAuthorization(
+                inProgress.id(), "B09767898", "Bistro Ana SL",
+                VerifactuAuthorizationStatus.VALID, "req-tkt-1", "verifactu-B09767898-1", 1,
+                "tpl-1", "Ana García", "B09767898", "B09767898/signed.pdf", "sha1",
+                "B09767898/evidence.pdf", "sha2", null, OWNER,
+                now, now, now, null, now, 1, 0, null);
+        when(verifactuAuthorizations.isSigningConfigured()).thenReturn(true);
+        when(verifactuAuthorizations.isCollaborationActive()).thenReturn(true);
+        when(verifactuAuthorizations.startSigning(
+                eq(COMPLETE), eq(OWNER), eq("Ana García"), eq("ana.verified@bistro.es"), eq("es"),
+                eq("https://fastbite.brasatech.es/owner/workspace/" + TENANT + "/verifactu/return")))
+                .thenReturn(StartSigningResult.signingUrl("https://digital-sign.example/sign/tkt-1", inProgress));
+
+        // 1. Start signing from Tickets page -> return lands back on Tickets page
+        MockHttpSession session = new MockHttpSession();
+        mockMvc.perform(post("/owner/workspace/" + TENANT + "/verifactu/authorize")
+                        .param("returnTo", ticketsPath)
+                        .session(session)
+                        .locale(Locale.forLanguageTag("es"))
+                        .with(user(ownerPrincipal()))
+                        .with(csrf()))
+                .andExpect(status().is3xxRedirection())
+                .andExpect(redirectedUrl("https://digital-sign.example/sign/tkt-1"));
+
+        when(verifactuAuthorizations.findCurrentForNif("B09767898"))
+                .thenReturn(Optional.of(inProgress))
+                .thenReturn(Optional.of(valid));
+
+        mockMvc.perform(get("/owner/workspace/" + TENANT + "/verifactu/return")
+                        .param("requestId", "req-tkt-1")
+                        .session(session)
+                        .locale(Locale.forLanguageTag("es"))
+                        .with(user(ownerPrincipal())))
+                .andExpect(status().is3xxRedirection())
+                .andExpect(redirectedUrl(ticketsPath))
+                .andExpect(flash().attribute("notice", "Firmada y verificada"));
+
+        // 2. VALID state on Tickets page renders revoke button and revoke dialog with returnTo
+        when(verifactuAuthorizations.findCurrentForNif("B09767898")).thenReturn(Optional.of(valid));
+        String validHtml = mockMvc.perform(get(ticketsPath)
+                        .locale(Locale.forLanguageTag("es"))
+                        .with(user(ownerPrincipal())))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        assertThat(validHtml)
+                .contains("id=\"tickets-verifactu-auth\"")
+                .contains("Firmada y verificada")
+                .contains("data-verifactu-revoke")
+                .contains("id=\"verifactu-revoke-dialog\"")
+                .contains("id=\"verifactu-revoke-nif-input\"")
+                .contains("name=\"returnTo\" value=\"/owner/console?view=tickets&amp;location=" + TENANT + "\"");
+
+        // 3. Revoke from Tickets page redirects back to Tickets page
+        when(verifactuAuthorizations.revoke("B09767898", OWNER)).thenReturn(RevokeResult.revoked(valid));
+        mockMvc.perform(post("/owner/workspace/" + TENANT + "/verifactu/revoke")
+                        .param("confirmNif", "B09767898")
+                        .param("returnTo", ticketsPath)
+                        .locale(Locale.forLanguageTag("es"))
+                        .with(user(ownerPrincipal()))
+                        .with(csrf()))
+                .andExpect(status().is3xxRedirection())
+                .andExpect(redirectedUrl(ticketsPath))
+                .andExpect(flash().attributeExists("notice"));
+
+        // 4. Refresh from Tickets page redirects back to Tickets page
+        mockMvc.perform(post("/owner/workspace/" + TENANT + "/verifactu/refresh")
+                        .param("returnTo", ticketsPath)
+                        .locale(Locale.forLanguageTag("es"))
+                        .with(user(ownerPrincipal()))
+                        .with(csrf()))
+                .andExpect(status().is3xxRedirection())
+                .andExpect(redirectedUrl(ticketsPath))
+                .andExpect(flash().attributeExists("notice"));
+
+        // 5. Open-redirect attempts on revoke and refresh fall back to /owner/console?location=bistro
+        for (String badTarget : List.of("https://evil.test", "//evil.test/owner/console", "/counter")) {
+            mockMvc.perform(post("/owner/workspace/" + TENANT + "/verifactu/revoke")
+                            .param("confirmNif", "B09767898")
+                            .param("returnTo", badTarget)
+                            .with(user(ownerPrincipal()))
+                            .with(csrf()))
+                    .andExpect(status().is3xxRedirection())
+                    .andExpect(redirectedUrl("/owner/console?location=" + TENANT));
+            mockMvc.perform(post("/owner/workspace/" + TENANT + "/verifactu/refresh")
+                            .param("returnTo", badTarget)
+                            .with(user(ownerPrincipal()))
+                            .with(csrf()))
+                    .andExpect(status().is3xxRedirection())
+                    .andExpect(redirectedUrl("/owner/console?location=" + TENANT));
+        }
+    }
 }

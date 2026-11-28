@@ -201,6 +201,7 @@
 @media(max-width:768px){.archetype-picker,.motion-track-grid{grid-template-columns:1fr}}
 
 /* Business details: form beside a live ticket preview. */
+.legal-stack{display:flex;flex-direction:column;gap:24px}
 .legal-layout{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:24px;align-items:start}
 .legal-form{margin:0}
 .legal-group{border:0;border-top:1px solid #e7e8df;margin:26px 0 0;padding:22px 0 0;min-width:0}
