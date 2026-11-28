@@ -232,6 +232,15 @@ public class PromotionService {
 
             promotionPort.markApplied(entry.id(), snapshotPath.toAbsolutePath().toString(), snapshotName, now);
 
+            try (InputStream hashIn = Files.newInputStream(pendingBundlePath)) {
+                String bundleHash = backupRestorePort.computeProductionBundleHash(hashIn);
+                if (bundleHash != null && !bundleHash.isBlank()) {
+                    sandboxLinkPort.recordPromotionBundleHash(tenantId, ownerUsername, bundleHash);
+                }
+            } catch (Exception e) {
+                log.info("Could not record promoted bundle hash on sandbox for {}: {}", tenantId, e.getMessage());
+            }
+
             try {
                 Files.deleteIfExists(pendingBundlePath);
             } catch (IOException e) {

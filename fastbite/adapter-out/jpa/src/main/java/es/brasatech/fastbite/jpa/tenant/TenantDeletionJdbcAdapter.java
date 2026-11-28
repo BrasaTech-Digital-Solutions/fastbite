@@ -5,6 +5,7 @@ import es.brasatech.fastbite.application.tenant.TenantRegistrationRules;
 import es.brasatech.fastbite.jpa.legal.GuestPrivacyNoticeServiceJpaImpl;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -46,12 +47,20 @@ public class TenantDeletionJdbcAdapter implements TenantDeletionPort {
 
     private final DataSource source;
     private final String uploadDirectory;
+    private final TenantMigrationService migrationService;
 
+    @Autowired
     public TenantDeletionJdbcAdapter(
             DataSource source,
-            @Value("${image.upload.directory:uploads/images}") String uploadDirectory) {
+            @Value("${image.upload.directory:uploads/images}") String uploadDirectory,
+            @Autowired(required = false) TenantMigrationService migrationService) {
         this.source = Objects.requireNonNull(source, "source");
         this.uploadDirectory = Objects.requireNonNull(uploadDirectory, "uploadDirectory");
+        this.migrationService = migrationService;
+    }
+
+    public TenantDeletionJdbcAdapter(DataSource source, String uploadDirectory) {
+        this(source, uploadDirectory, null);
     }
 
     @Override
@@ -126,6 +135,37 @@ public class TenantDeletionJdbcAdapter implements TenantDeletionPort {
                 GuestPrivacyNoticeServiceJpaImpl.resolveTenantDocumentsPath(uploadDirectory, cleanTenant),
                 "documents",
                 cleanTenant);
+    }
+
+    @Override
+    public void dropTenantDataKeepMapping(String tenantId) {
+        String cleanTenant = TenantRegistrationRules.tenantId(tenantId);
+        if (isProtectedCleanTenant(cleanTenant)) {
+            throw new IllegalArgumentException("Protected tenant cannot be dropped: " + cleanTenant);
+        }
+        String schema = "tenant_" + cleanTenant;
+        transaction(source, c -> {
+            update(c, "DROP SCHEMA IF EXISTS " + schema + " CASCADE");
+            return null;
+        });
+
+        deleteDirectoryQuietly(resolveTenantMediaPath(cleanTenant), "media", cleanTenant);
+        deleteDirectoryQuietly(
+                GuestPrivacyNoticeServiceJpaImpl.resolveTenantDocumentsPath(uploadDirectory, cleanTenant),
+                "documents",
+                cleanTenant);
+    }
+
+    @Override
+    public void provisionTenantSchema(String tenantId) {
+        String cleanTenant = TenantRegistrationRules.tenantId(tenantId);
+        if (isProtectedCleanTenant(cleanTenant)) {
+            throw new IllegalArgumentException("Protected tenant cannot be re-provisioned here: " + cleanTenant);
+        }
+        if (migrationService == null) {
+            throw new IllegalStateException("TenantMigrationService is not available to provision " + cleanTenant);
+        }
+        migrationService.provision(cleanTenant);
     }
 
     private static boolean isProtectedCleanTenant(String cleanTenant) {

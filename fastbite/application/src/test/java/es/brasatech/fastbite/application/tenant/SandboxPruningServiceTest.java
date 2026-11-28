@@ -277,6 +277,7 @@ class SandboxPruningServiceTest {
         when(locations.getAllLocations()).thenReturn(List.of(
                 loc("a_liveprod", "ana"), loc("b_down1", "luis"), loc("c_down2", "marta"), loc("d_never_called", "pepe")));
         store.register("a_liveprod", T0);
+        store.recordLogin("a_liveprod", T0.plus(75, ChronoUnit.DAYS));
         store.register("b_down1", T0);
         store.register("c_down2", T0);
         store.register("d_never_called", T0);

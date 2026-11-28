@@ -57,6 +57,47 @@ public interface SandboxPruningStore {
 
     void deleteState(String tenantId);
 
+    default void recordPromotedBundleHash(String tenantId, String bundleHash) {
+    }
+
+    default void markLiveDropped(
+            String tenantId,
+            Instant droppedAt,
+            Instant liveNotifiedAt,
+            Instant evaluatedAt,
+            String claimToken) {
+    }
+
+    default void markLiveArchived(
+            String tenantId,
+            Instant archivedAt,
+            Instant archiveExpiresAt,
+            String archivePath,
+            long archiveSizeBytes,
+            String archiveSha256,
+            Instant droppedAt,
+            Instant liveNotifiedAt,
+            Instant evaluatedAt,
+            String claimToken) {
+    }
+
+    default void markArchiveExpired(
+            String tenantId,
+            Instant droppedAt,
+            Instant evaluatedAt,
+            String claimToken) {
+    }
+
+    default void markAwakeFromRebuild(String tenantId, String promotedBundleHash, Instant now) {
+    }
+
+    default void markAwakeFromArchive(String tenantId, Instant now) {
+    }
+
+    default boolean consumeRestoredBanner(String tenantId) {
+        return false;
+    }
+
     /**
      * Atomically claims up to {@code limit} eligible sandbox locations whose claim has expired
      * and whose {@code last_evaluated_at} is null or older than {@code evaluateBefore},

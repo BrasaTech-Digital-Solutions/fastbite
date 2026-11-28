@@ -57,7 +57,10 @@
 <td th:text="${loc.ownerUsername()}">owner</td>
 <td th:text="${loc.createdAtFormatted() ?: '—'}">—</td>
 <td th:text="${loc.lastLoginAtFormatted() ?: #messages.msg('workspace.pruning.never_logged_in')}">Never</td>
-<td><span class="status-pill" th:classappend="${loc.stage() == 'IDLE_HIDE_DUE' || loc.stage() == 'PROMOTE_HIDE_DUE' || loc.stage() == 'IDLE_WARNING' || loc.stage() == 'PROMOTE_DEADLINE'} ? ' pending' : (${loc.stage() == 'EXEMPT' || loc.stage() == 'PROMOTED'} ? ' done' : '')" th:text="${#messages.msg('workspace.pruning.stage.' + loc.stage())}">Active</span></td>
+<td>
+<span class="status-pill" th:classappend="${loc.stage() == 'IDLE_HIDE_DUE' || loc.stage() == 'PROMOTE_HIDE_DUE' || loc.stage() == 'IDLE_WARNING' || loc.stage() == 'PROMOTE_DEADLINE' || loc.stage() == 'LIVE_IDLE_DROP' || loc.stage() == 'LIVE_IDLE_ARCHIVE'} ? ' pending' : (${loc.stage() == 'EXEMPT' || loc.stage() == 'PROMOTED' || loc.stage() == 'ARCHIVED'} ? ' done' : '')" th:text="${#messages.msg('workspace.pruning.stage.' + loc.stage())}">Active</span>
+<span th:if="${loc.stage() == 'ARCHIVED' && loc.archiveExpiresAtFormatted() != null}" class="fine" th:text="${#messages.msg('workspace.pruning.archive.expires_on', loc.archiveExpiresAtFormatted())}">Expires on —</span>
+</td>
 <td>
 <span th:if="${loc.nextAction() == 'NONE'}" class="fine">—</span>
 <span th:unless="${loc.nextAction() == 'NONE'}" th:text="${#messages.msg('workspace.pruning.action.' + loc.nextAction()) + (loc.nextActionAtFormatted() != null ? ' · ' + loc.nextActionAtFormatted() : '')}">—</span>
@@ -135,6 +138,16 @@
 <div>
 <label for="pruning-undo-grace" th:text="#{workspace.pruning.field.undo_grace_days}">Grace days after owner undo before hiding again</label>
 <input id="pruning-undo-grace" name="undoGraceDays" type="number" min="1" max="3650" required th:value="${settings.undoGraceDays()}">
+</div>
+<div>
+<label for="pruning-live-idle" th:text="#{workspace.pruning.field.live_idle_days}">Live restaurant sandbox idle (days)</label>
+<input id="pruning-live-idle" name="liveIdleDays" type="number" min="1" max="3650" required th:value="${settings.liveIdleDays()}">
+</div>
+</div>
+<div class="form-grid ws-mt-half">
+<div>
+<label for="pruning-archive-retention" th:text="#{workspace.pruning.field.archive_retention_months}">Archive retention (months)</label>
+<input id="pruning-archive-retention" name="archiveRetentionMonths" type="number" min="1" max="120" required th:value="${settings.archiveRetentionMonths()}">
 </div>
 </div>
 <button class="button ws-mt" type="submit" th:text="#{workspace.pruning.settings.submit}">Save settings</button>

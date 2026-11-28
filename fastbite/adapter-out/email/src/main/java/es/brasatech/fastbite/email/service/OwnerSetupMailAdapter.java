@@ -258,6 +258,7 @@ public class OwnerSetupMailAdapter implements OwnerSetupMailPort {
         String grace = payloadParam(payload, "grace", "");
         String undo = payloadParam(payload, "undo", "");
         String date = payloadParam(payload, "date", "");
+        String months = payloadParam(payload, "months", "");
         String subject;
         String body;
         switch (purpose == null ? "" : purpose) {
@@ -318,6 +319,33 @@ public class OwnerSetupMailAdapter implements OwnerSetupMailPort {
                         "Your practice location \"" + tenantId + "\" has been hidden for sandbox cleanup. You can still restore it from your owner console" + undoUntilEn + " before permanent deletion, or download your configuration after restoring.",
                         "Tu local de pruebas \"" + tenantId + "\" se ha ocultado por limpieza del entorno de pruebas. Todavía puedes restaurarlo desde tu panel de propietario" + undoUntilEs + " antes del borrado definitivo, o descargar tu configuración.",
                         "O seu espaço de testes \"" + tenantId + "\" foi ocultado para limpeza do ambiente de testes. Ainda pode restaurá-lo no painel de proprietário" + undoUntilPt + " antes da eliminação definitiva, ou descarregar a sua configuração.");
+            }
+            case "SANDBOX_PRUNE_LIVE_DROPPED" -> {
+                action = actionLabel(lang, "Open sandbox", "Abrir sandbox", "Abrir sandbox");
+                subject = actionLabel(lang,
+                        "FastBite Sandbox — Practice copy put to sleep: " + tenantId,
+                        "FastBite Sandbox — Copia de pruebas en reposo: " + tenantId,
+                        "FastBite Sandbox — Cópia de testes em repouso: " + tenantId);
+                String inactiveEn = !days.isEmpty() ? "for " + days + " days" : "for a while";
+                String inactiveEs = !days.isEmpty() ? "durante " + days + " días" : "durante un tiempo";
+                String inactivePt = !days.isEmpty() ? "há " + days + " dias" : "há algum tempo";
+                body = actionLabel(lang,
+                        "Your sandbox copy of \"" + tenantId + "\" had no activity " + inactiveEn + " and no unpromoted changes, so we freed its space. Your live production restaurant is untouched. The next time you open the sandbox, we will rebuild it automatically from your current production setup.",
+                        "Tu copia de pruebas de \"" + tenantId + "\" no ha tenido actividad " + inactiveEs + " ni cambios pendientes de pasar a producción, por lo que hemos liberado su espacio. Tu restaurante en producción no se ha tocado. La próxima vez que abras el sandbox, lo reconstruiremos automáticamente a partir de tu configuración actual de producción.",
+                        "A sua cópia de testes de \"" + tenantId + "\" não teve atividade " + inactivePt + " nem alterações pendentes para produção, pelo que libertámos o espaço. O seu restaurante em produção não foi alterado. Da próxima vez que abrir o sandbox, iremos reconstruí-lo automaticamente a partir da sua configuração atual de produção.");
+            }
+            case "SANDBOX_PRUNE_LIVE_ARCHIVED" -> {
+                subject = actionLabel(lang,
+                        "FastBite Sandbox — Practice copy archived: " + tenantId,
+                        "FastBite Sandbox — Copia de pruebas archivada: " + tenantId,
+                        "FastBite Sandbox — Cópia de testes arquivada: " + tenantId);
+                String keepEn = !date.isEmpty() ? " until " + date : (!months.isEmpty() ? " for " + months + " months" : "");
+                String keepEs = !date.isEmpty() ? " hasta el " + date : (!months.isEmpty() ? " durante " + months + " meses" : "");
+                String keepPt = !date.isEmpty() ? " até " + date : (!months.isEmpty() ? " durante " + months + " meses" : "");
+                body = actionLabel(lang,
+                        "Your sandbox copy of \"" + tenantId + "\" was idle with unpromoted changes, so we archived it safely" + keepEn + ". Your live production restaurant is untouched. Opening the sandbox at any time brings it back just as you left it, or you can download your archived configuration below.",
+                        "Tu copia de pruebas de \"" + tenantId + "\" llevaba tiempo inactiva con cambios pendientes de pasar a producción, así que la hemos archivado de forma segura" + keepEs + ". Tu restaurante en producción no se ha tocado. Al abrir el sandbox en cualquier momento volverá tal como lo dejaste, o puedes descargar tu configuración archivada más abajo.",
+                        "A sua cópia de testes de \"" + tenantId + "\" esteve inativa com alterações pendentes para produção, pelo que a arquivámos em segurança" + keepPt + ". O seu restaurante em produção não foi alterado. Ao abrir o sandbox em qualquer momento, volta tal como o deixou, ou pode descarregar a configuração arquivada abaixo.");
             }
             default -> {
                 subject = actionLabel(lang,

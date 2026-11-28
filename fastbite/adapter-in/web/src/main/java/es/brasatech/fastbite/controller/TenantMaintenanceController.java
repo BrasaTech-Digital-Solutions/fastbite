@@ -1,10 +1,12 @@
 package es.brasatech.fastbite.controller;
 
 import es.brasatech.fastbite.application.platform.PlatformLink;
+import es.brasatech.fastbite.application.tenant.SandboxPruningService;
 import es.brasatech.fastbite.application.tenant.TenantBackupRestorePort;
 import jakarta.servlet.http.HttpServletResponse;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.MessageSource;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -19,13 +21,32 @@ import java.util.Objects;
 
 @Controller
 @RequestMapping("/{tenantId}/api/backoffice/maintenance")
-@RequiredArgsConstructor
 @Slf4j
 public class TenantMaintenanceController {
 
     private final TenantBackupRestorePort tenantBackupRestorePort;
     private final PlatformLink link;
-    private final org.springframework.context.MessageSource messageSource;
+    private final MessageSource messageSource;
+    private final SandboxPruningService sandboxPruning;
+
+    @Autowired
+    public TenantMaintenanceController(
+            TenantBackupRestorePort tenantBackupRestorePort,
+            PlatformLink link,
+            MessageSource messageSource,
+            @Autowired(required = false) SandboxPruningService sandboxPruning) {
+        this.tenantBackupRestorePort = tenantBackupRestorePort;
+        this.link = link;
+        this.messageSource = messageSource;
+        this.sandboxPruning = sandboxPruning;
+    }
+
+    public TenantMaintenanceController(
+            TenantBackupRestorePort tenantBackupRestorePort,
+            PlatformLink link,
+            MessageSource messageSource) {
+        this(tenantBackupRestorePort, link, messageSource, null);
+    }
 
     @GetMapping("/backup")
     public void downloadBackup(@PathVariable String tenantId, HttpServletResponse response) {
@@ -36,7 +57,9 @@ public class TenantMaintenanceController {
             // like a successful download containing a truncated ZIP.
             archive = java.nio.file.Files.createTempFile("fastbite-backup-", ".zip");
             try (var output = java.nio.file.Files.newOutputStream(archive)) {
-                tenantBackupRestorePort.exportBackup(tenantId, output);
+                if (sandboxPruning == null || !sandboxPruning.streamArchiveIfPresent(tenantId, output)) {
+                    tenantBackupRestorePort.exportBackup(tenantId, output);
+                }
             }
             response.setContentType("application/zip");
             response.setHeader(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=" + tenantId + "_backup.zip");

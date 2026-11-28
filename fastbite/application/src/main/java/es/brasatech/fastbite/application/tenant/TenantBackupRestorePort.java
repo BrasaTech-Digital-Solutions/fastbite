@@ -19,6 +19,21 @@ public interface TenantBackupRestorePort {
     PromotionPreview previewPromotion(String tenantId, java.nio.file.Path bundlePath);
     List<DemoTemplateDescriptor> getAvailableTemplates(Locale locale);
 
+    /**
+     * Computes a deterministic SHA-256 hex digest of the tenant's current production bundle content
+     * (canonical setup JSON + sorted media and document files) to detect unpromoted sandbox changes.
+     */
+    default String computeProductionBundleHash(String tenantId) {
+        return null;
+    }
+
+    /**
+     * Computes the same deterministic SHA-256 hex digest directly from an exported production bundle ZIP stream.
+     */
+    default String computeProductionBundleHash(InputStream bundleZipStream) {
+        return null;
+    }
+
     record PromotionPreview(
             String token,
             EntityDiff products,

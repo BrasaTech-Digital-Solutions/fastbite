@@ -52,7 +52,8 @@ public class PlatformSandboxPruningController {
             Integer customPruningDays,
             String exceptionsUrl,
             String dryRunWouldAction,
-            String dryRunWouldAtFormatted) {
+            String dryRunWouldAtFormatted,
+            String archiveExpiresAtFormatted) {
     }
 
     public record AuditRow(
@@ -131,6 +132,8 @@ public class PlatformSandboxPruningController {
             @RequestParam(name = "promoteDeadlineDays") int promoteDeadlineDays,
             @RequestParam(name = "promoteHideGraceDays") int promoteHideGraceDays,
             @RequestParam(name = "undoGraceDays", defaultValue = "7") int undoGraceDays,
+            @RequestParam(name = "liveIdleDays", defaultValue = "30") int liveIdleDays,
+            @RequestParam(name = "archiveRetentionMonths", defaultValue = "12") int archiveRetentionMonths,
             Authentication auth,
             RedirectAttributes flash) {
         String admin = requireSandboxPlatformAdmin(auth);
@@ -145,6 +148,8 @@ public class PlatformSandboxPruningController {
                     promoteDeadlineDays,
                     promoteHideGraceDays,
                     undoGraceDays,
+                    liveIdleDays,
+                    archiveRetentionMonths,
                     admin);
             flash.addFlashAttribute("notice", msg("workspace.pruning.flash.saved"));
         } catch (LocalizedRejection e) {
@@ -170,7 +175,8 @@ public class PlatformSandboxPruningController {
                 v.customPruningDays(),
                 "/owner/platform/exceptions?q=" + encoded,
                 v.dryRunWouldAction() == null ? null : v.dryRunWouldAction().name(),
-                formatInstant(v.dryRunWouldAt(), fmt));
+                formatInstant(v.dryRunWouldAt(), fmt),
+                formatInstant(v.archiveExpiresAt(), fmt));
     }
 
     private AuditRow toAuditRow(SandboxPruningSettingsAudit a, DateTimeFormatter fmt) {

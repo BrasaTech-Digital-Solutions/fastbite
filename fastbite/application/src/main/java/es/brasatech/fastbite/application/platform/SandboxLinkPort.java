@@ -160,4 +160,21 @@ public interface SandboxLinkPort {
     default void mirrorExceptionRemove(UUID exceptionId, String removedBy, Instant removedAt) {
         throw new Unavailable(Reason.UNREACHABLE, "Sandbox exception removal mirror over link is not supported");
     }
+
+    /**
+     * Streams production's current setup bundle to a linked sandbox so a dropped idle sandbox
+     * can be rebuilt on next open.
+     */
+    default InputStream streamProductionSetupBundle(String tenantId, String ownerUsername, long maxBytes) {
+        throw new Unavailable(Reason.UNREACHABLE, "Production setup bundle streaming over link is not supported");
+    }
+
+    /**
+     * Best-effort notification from production to a linked sandbox after a promotion is applied,
+     * recording the promoted bundle's deterministic SHA-256 hash so sandbox pruning can distinguish
+     * unchanged sandboxes (drop) from sandboxes with unpromoted edits (archive).
+     */
+    default void recordPromotionBundleHash(String tenantId, String ownerUsername, String bundleHash) {
+        // Optional no-op by default for tests and unlinked environments.
+    }
 }

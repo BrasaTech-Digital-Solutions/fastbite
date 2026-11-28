@@ -40,7 +40,7 @@ public class AccountMailOutboxJdbcAdapter implements AccountMailOutboxPort {
     public Optional<Claim> claimSandboxPruning(Instant now) {
         return transaction(connection -> {
             String sql = "SELECT id, subject_id, attempts, purpose, payload FROM public.account_email_outbox "
-                    + "WHERE purpose IN ('SANDBOX_PRUNE_IDLE_WARN', 'SANDBOX_PRUNE_PROMOTE_WARN1', 'SANDBOX_PRUNE_PROMOTE_WARN2', 'SANDBOX_PRUNE_PROMOTE_DEADLINE', 'SANDBOX_PRUNE_HIDDEN') AND "
+                    + "WHERE purpose IN ('SANDBOX_PRUNE_IDLE_WARN', 'SANDBOX_PRUNE_PROMOTE_WARN1', 'SANDBOX_PRUNE_PROMOTE_WARN2', 'SANDBOX_PRUNE_PROMOTE_DEADLINE', 'SANDBOX_PRUNE_HIDDEN', 'SANDBOX_PRUNE_LIVE_DROPPED', 'SANDBOX_PRUNE_LIVE_ARCHIVED') AND "
                     + "((state = 'PENDING' AND available_at <= ?) OR (state = 'CLAIMED' AND claimed_at <= ?)) "
                     + "ORDER BY created_at FETCH FIRST 1 ROWS ONLY FOR UPDATE SKIP LOCKED";
             try (var query = statement(connection, sql, now.toEpochMilli(), now.toEpochMilli() - LEASE_MS);
@@ -228,7 +228,9 @@ public class AccountMailOutboxJdbcAdapter implements AccountMailOutboxPort {
                 || "SANDBOX_PRUNE_PROMOTE_WARN1".equals(purpose)
                 || "SANDBOX_PRUNE_PROMOTE_WARN2".equals(purpose)
                 || "SANDBOX_PRUNE_PROMOTE_DEADLINE".equals(purpose)
-                || "SANDBOX_PRUNE_HIDDEN".equals(purpose);
+                || "SANDBOX_PRUNE_HIDDEN".equals(purpose)
+                || "SANDBOX_PRUNE_LIVE_DROPPED".equals(purpose)
+                || "SANDBOX_PRUNE_LIVE_ARCHIVED".equals(purpose);
     }
 
     @Override

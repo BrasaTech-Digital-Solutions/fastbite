@@ -41,4 +41,20 @@ public interface TenantDeletionPort {
      * NIF trial records, or owner user accounts.
      */
     void deleteTenantCompletely(String tenantId);
+
+    /**
+     * Drops the tenant database schema and removes tenant media/documents on disk, while keeping
+     * the {@code public.tenant_locations} row, owner, and link mapping intact so the sandbox can
+     * be rebuilt from production or restored from an archive on next open.
+     */
+    default void dropTenantDataKeepMapping(String tenantId) {
+        throw new UnsupportedOperationException("Dropping tenant data while keeping mapping is not supported");
+    }
+
+    /**
+     * Recreates and migrates the tenant database schema for an existing location mapping.
+     */
+    default void provisionTenantSchema(String tenantId) {
+        throw new UnsupportedOperationException("Provisioning tenant schema is not supported");
+    }
 }

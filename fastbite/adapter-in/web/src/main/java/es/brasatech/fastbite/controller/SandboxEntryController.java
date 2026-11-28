@@ -123,7 +123,10 @@ public class SandboxEntryController {
         }
         signInAs(owner.get(), request, response);
         if (sandboxPruning != null && outcome.tenantId() != null && !outcome.tenantId().isBlank()) {
-            sandboxPruning.recordTenantLogin(outcome.tenantId());
+            var wake = sandboxPruning.ensureAwake(outcome.tenantId(), owner.get().username());
+            if (wake == SandboxPruningService.WakeResult.ALREADY_AWAKE) {
+                sandboxPruning.recordTenantLogin(outcome.tenantId());
+            }
         }
         log.info("{} entered the sandbox through production", owner.get().username());
         return "redirect:/owner/console?location=" + outcome.tenantId();

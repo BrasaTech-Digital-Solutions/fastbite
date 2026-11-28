@@ -36,6 +36,8 @@ public class HttpSandboxLink implements SandboxLinkPort {
     public static final String VERSION = "X-FastBite-Version";
     static final String LOCATIONS = "/internal/link/locations";
     static final String PRODUCTION_BUNDLE = "/internal/link/production-bundle";
+    static final String PRODUCTION_SETUP_BUNDLE = "/internal/link/production-setup-bundle";
+    static final String PROMOTION_RECORDED = "/internal/link/promotion-recorded";
     static final String LOCATION_STATUS = "/internal/link/location-status";
     static final String DELETE_LOCATION = "/internal/link/delete-location";
     static final String HIDE_LOCATION = "/internal/link/hide-location";
@@ -108,6 +110,27 @@ public class HttpSandboxLink implements SandboxLinkPort {
 
     @Override
     public InputStream streamBundle(String tenantId, String ownerUsername, long maxBytes) {
+        return streamSignedBundle(PRODUCTION_BUNDLE, tenantId, ownerUsername, maxBytes);
+    }
+
+    @Override
+    public InputStream streamProductionSetupBundle(String tenantId, String ownerUsername, long maxBytes) {
+        return streamSignedBundle(PRODUCTION_SETUP_BUNDLE, tenantId, ownerUsername, maxBytes);
+    }
+
+    @Override
+    public void recordPromotionBundleHash(String tenantId, String ownerUsername, String bundleHash) {
+        if (!link.linked() || bundleHash == null || bundleHash.isBlank()) {
+            return;
+        }
+        var body = json.createObjectNode()
+                .put("tenantId", tenantId)
+                .put("ownerUsername", ownerUsername)
+                .put("bundleHash", bundleHash);
+        postSignedJson(PROMOTION_RECORDED, json.writeValueAsBytes(body), "recording promoted bundle hash");
+    }
+
+    private InputStream streamSignedBundle(String path, String tenantId, String ownerUsername, long maxBytes) {
         if (!link.linked()) {
             throw new Unavailable(Reason.UNREACHABLE, "No sandbox is linked");
         }
@@ -125,7 +148,7 @@ public class HttpSandboxLink implements SandboxLinkPort {
 
         HttpResponse<InputStream> response;
         try {
-            response = http.send(HttpRequest.newBuilder(URI.create(link.internalUrl() + PRODUCTION_BUNDLE))
+            response = http.send(HttpRequest.newBuilder(URI.create(link.internalUrl() + path))
                     .timeout(requestTimeout)
                     .header("Content-Type", "application/json")
                     .header(SIGNATURE, LinkSignature.header(link.secret(), Instant.now(), content))

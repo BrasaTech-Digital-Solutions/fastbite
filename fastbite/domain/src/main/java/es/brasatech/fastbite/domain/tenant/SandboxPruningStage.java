@@ -10,6 +10,9 @@ public enum SandboxPruningStage {
     PROMOTE_HIDE_DUE,
     HIDDEN,
     PROMOTED,
+    LIVE_IDLE_DROP,
+    LIVE_IDLE_ARCHIVE,
+    ARCHIVED,
     EXEMPT,
     SKIPPED_UNREACHABLE
 }

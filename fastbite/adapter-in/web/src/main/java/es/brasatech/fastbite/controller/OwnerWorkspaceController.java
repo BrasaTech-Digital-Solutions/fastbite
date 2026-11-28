@@ -73,6 +73,7 @@ public class OwnerWorkspaceController {
     private final VerifactuAuthorizationService verifactuAuthorizations;
     private final LocationLifecycleService locationLifecycle;
     private final TenantRoutingResolver routingResolver;
+    private final SandboxPruningService sandboxPruning;
     public OwnerWorkspaceController(TenantLocationService locations,OwnerWorkspaceService workspace,OwnerStaffService staff,SubscriptionService subscriptions,TenantBackupRestorePort backups,AppearancePort appearance,es.brasatech.fastbite.config.ThemeCatalog themes,
             MessageSource messages, es.brasatech.fastbite.application.platform.PlatformEnvironment environment,
             es.brasatech.fastbite.application.platform.PlatformLink link, FreePlanLock freePlanLock,
@@ -86,7 +87,8 @@ public class OwnerWorkspaceController {
             @Value("${fastbite.public-url:}") String publicUrl,
             ObjectProvider<VerifactuAuthorizationService> verifactuAuthorizations,
             ObjectProvider<LocationLifecycleService> locationLifecycle,
-            ObjectProvider<TenantRoutingResolver> routingResolver) {
+            ObjectProvider<TenantRoutingResolver> routingResolver,
+            ObjectProvider<SandboxPruningService> sandboxPruning) {
         this.locations=locations;this.workspace=workspace;this.staff=staff;this.subscriptions=subscriptions;this.backups=backups;
         this.appearance=appearance;this.themes=themes;this.messages=messages;this.environment=environment;this.link=link;
         this.freePlanLock=java.util.Objects.requireNonNull(freePlanLock, "freePlanLock");
@@ -101,6 +103,7 @@ public class OwnerWorkspaceController {
         this.verifactuAuthorizations = verifactuAuthorizations != null ? verifactuAuthorizations.getIfAvailable() : null;
         this.locationLifecycle = locationLifecycle != null ? locationLifecycle.getIfAvailable() : null;
         this.routingResolver = routingResolver != null ? routingResolver.getIfAvailable() : null;
+        this.sandboxPruning = sandboxPruning != null ? sandboxPruning.getIfAvailable() : null;
     }
     @GetMapping("/owner/console")
     public String show(Principal owner,Model model,@RequestParam(defaultValue="overview") String view,
@@ -139,11 +142,27 @@ public class OwnerWorkspaceController {
             if (list.size() == 1 && !list.getFirst().isClosed() && !list.getFirst().isPendingDelete() && !subscriptions.isClosed(list.getFirst().tenantId()) && !locations.isClosed(list.getFirst().tenantId())) selected = list.getFirst();
             else { selected = null; area = "restaurants"; }
         }
+        if (environment.sandbox() && sandboxPruning != null && selected != null
+                && !selected.isClosed() && !selected.isPendingDelete()) {
+            var wake = sandboxPruning.ensureAwake(selected.tenantId(), owner.getName());
+            if (wake == SandboxPruningService.WakeResult.FAILED) {
+                model.addAttribute("error", messages.getMessage(
+                        "sandbox.pruning.restore.error",
+                        null,
+                        "We could not restore your practice environment right now. Your archived data is still safe; please try again in a few minutes.",
+                        locale));
+                selected = null;
+                area = "restaurants";
+            } else if (sandboxPruning.consumeRestoredBanner(selected.tenantId())) {
+                model.addAttribute("sandboxRestoredBanner", true);
+            }
+        }
         if (area.equals("restaurants") || area.equals("billing")) {
             Map<String, OwnerWorkspaceService.Summary> locationSummaries = new LinkedHashMap<>();
             Map<String, String> locationBilling = new LinkedHashMap<>();
             for (var loc : list) {
-                if (area.equals("restaurants") && !loc.isClosed() && !loc.isPendingDelete() && !subscriptions.isClosed(loc.tenantId()) && !locations.isClosed(loc.tenantId())) {
+                boolean sleeping = environment.sandbox() && sandboxPruning != null && sandboxPruning.isSleeping(loc.tenantId());
+                if (area.equals("restaurants") && !sleeping && !loc.isClosed() && !loc.isPendingDelete() && !subscriptions.isClosed(loc.tenantId()) && !locations.isClosed(loc.tenantId())) {
                     var locationSummary = workspace.summary(owner.getName(), loc.tenantId());
                     if (locationSummary != null) locationSummaries.put(loc.tenantId(), locationSummary);
                 }

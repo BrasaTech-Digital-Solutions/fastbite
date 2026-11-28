@@ -29,15 +29,23 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 
 import java.io.*;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Paths;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
+import java.util.TreeMap;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.ArrayList;
@@ -100,6 +108,102 @@ public class TenantBackupRestoreAdapter implements TenantBackupRestorePort {
     @Override
     public void exportProductionBundle(String tenantId, OutputStream outputStream) {
         exportArchive(tenantId, outputStream, true);
+    }
+
+    @Override
+    public String computeProductionBundleHash(String tenantId) {
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        exportProductionBundle(tenantId, baos);
+        return computeProductionBundleHash(new ByteArrayInputStream(baos.toByteArray()));
+    }
+
+    @Override
+    public String computeProductionBundleHash(InputStream bundleZipStream) {
+        if (bundleZipStream == null) {
+            return null;
+        }
+        try {
+            ObjectMapper canonicalMapper = JsonMapper.builder()
+                    .addModule(new JavaTimeModule())
+                    .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS)
+                    .enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS)
+                    .build();
+            byte[] dataJsonBytes = null;
+            TreeMap<String, byte[]> files = new TreeMap<>();
+            try (ZipInputStream zis = new ZipInputStream(bundleZipStream)) {
+                ZipEntry entry;
+                while ((entry = zis.getNextEntry()) != null) {
+                    if (entry.isDirectory()) {
+                        continue;
+                    }
+                    String name = entry.getName();
+                    byte[] content = zis.readAllBytes();
+                    if ("data.json".equals(name)) {
+                        dataJsonBytes = content;
+                    } else if (name != null && !name.isBlank()) {
+                        files.put(name, content);
+                    }
+                    zis.closeEntry();
+                }
+            }
+            if (dataJsonBytes == null) {
+                return null;
+            }
+            JsonNode root = canonicalMapper.readTree(dataJsonBytes);
+            JsonNode canonicalRoot = canonicalizeJson(root, canonicalMapper);
+            byte[] canonicalJson = canonicalMapper.writeValueAsBytes(canonicalRoot);
+
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            digest.update("data.json\0".getBytes(StandardCharsets.UTF_8));
+            digest.update(canonicalJson);
+            digest.update((byte) '\n');
+            for (Map.Entry<String, byte[]> e : files.entrySet()) {
+                digest.update(e.getKey().getBytes(StandardCharsets.UTF_8));
+                digest.update((byte) 0);
+                digest.update(e.getValue());
+                digest.update((byte) '\n');
+            }
+            return HexFormat.of().formatHex(digest.digest());
+        } catch (IOException | NoSuchAlgorithmException e) {
+            log.warn("Could not compute deterministic production bundle hash: {}", e.getMessage());
+            return null;
+        }
+    }
+
+    private static JsonNode canonicalizeJson(JsonNode node, ObjectMapper mapper) throws IOException {
+        if (node == null || node.isValueNode()) {
+            return node;
+        }
+        if (node.isObject()) {
+            ObjectNode sorted = mapper.createObjectNode();
+            TreeMap<String, JsonNode> fields = new TreeMap<>();
+            var it = node.fields();
+            while (it.hasNext()) {
+                var f = it.next();
+                fields.put(f.getKey(), canonicalizeJson(f.getValue(), mapper));
+            }
+            for (var entry : fields.entrySet()) {
+                sorted.set(entry.getKey(), entry.getValue());
+            }
+            return sorted;
+        }
+        if (node.isArray()) {
+            List<JsonNode> items = new ArrayList<>();
+            for (JsonNode child : node) {
+                items.add(canonicalizeJson(child, mapper));
+            }
+            List<Map.Entry<String, JsonNode>> keyed = new ArrayList<>(items.size());
+            for (JsonNode item : items) {
+                keyed.add(Map.entry(mapper.writeValueAsString(item), item));
+            }
+            keyed.sort(Map.Entry.comparingByKey());
+            ArrayNode sortedArr = mapper.createArrayNode();
+            for (var entry : keyed) {
+                sortedArr.add(entry.getValue());
+            }
+            return sortedArr;
+        }
+        return node;
     }
 
     private record ExportPayload(byte[] jsonBytes, Path activeNoticeFile) {}

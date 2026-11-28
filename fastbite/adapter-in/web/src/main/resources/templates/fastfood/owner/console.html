@@ -22,6 +22,7 @@
 <div class="workspace-content"><header th:replace="~{fastfood/owner/workspace-shell :: topbar}"></header>
 <main id="workspace-main" class="workspace-main">
 <div th:if="${error}" class="alert error" role="alert"><span th:text="${error}"></span> <a th:if="${errorActionUrl != null}" class="text-link" th:href="${errorActionUrl}" th:text="${errorActionLabel}"></a></div><div th:if="${notice}" class="alert success" role="status" th:text="${notice}"></div>
+<div th:if="${sandboxRestoredBanner}" class="alert success" role="status" th:text="#{sandbox.pruning.restored.banner}">Sandbox en reposo: lo hemos restaurado tal como lo dejaste</div>
 <div th:if="${freePlanPaymentsMissing}" class="alert error" role="status"><span th:text="#{opening.free.paused}">New orders are paused.</span> <a th:href="@{/owner/console(view='location-settings',section='payments',location=${selected.tenantId})}" th:text="#{opening.payments.action}">Connect payments →</a></div>
 <p id="workspace-feedback" class="alert" role="status" hidden></p>
 <section th:if="${view=='overview' && workspaceArea!='menu' && selected!=null && (locationClosed==null || !locationClosed) && (locationPendingDelete==null || !locationPendingDelete)}">

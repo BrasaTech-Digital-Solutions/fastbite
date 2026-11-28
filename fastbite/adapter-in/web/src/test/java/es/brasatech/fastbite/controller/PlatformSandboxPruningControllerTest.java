@@ -105,7 +105,14 @@ class PlatformSandboxPruningControllerTest {
                             SandboxPruningStage.ACTIVE,
                             SandboxPruningAction.SEND_IDLE_WARNING, now.plusSeconds(86400L * 26),
                             false, true, null,
-                            null, null, now)));
+                            null, null, now),
+                    new SandboxPruningService.LocationView(
+                            "paella", "marta", now.minusSeconds(86400L * 60), now.minusSeconds(86400L * 40),
+                            SandboxPruningStage.ARCHIVED,
+                            SandboxPruningAction.EXPIRE_ARCHIVE, now.plusSeconds(86400L * 365),
+                            false, false, null,
+                            SandboxPruningAction.EXPIRE_ARCHIVE, now.plusSeconds(86400L * 365), now,
+                            now.plusSeconds(86400L * 365), true)));
             when(pruningService.listAudit("brasatech", 30)).thenReturn(List.of(
                     new SandboxPruningSettingsAudit(UUID.randomUUID(), "brasatech", now, "idleWarnDays: 26 -> 24")));
         }
@@ -146,8 +153,8 @@ class PlatformSandboxPruningControllerTest {
 
         @Test
         void missingDryRunParamPassesNullSoDryRunNeverChangesByAccident() throws Exception {
-            when(pruningService.updateSettings(isNull(), eq(false), eq(20), eq(30), eq(45), eq(55), eq(60), eq(7), eq(7), eq("brasatech")))
-                    .thenReturn(new SandboxPruningSettings(true, 20, 30, 45, 55, 60, 7, 7, "brasatech", Instant.now()));
+            when(pruningService.updateSettings(isNull(), eq(false), eq(20), eq(30), eq(45), eq(55), eq(60), eq(7), eq(7), eq(30), eq(12), eq("brasatech")))
+                    .thenReturn(new SandboxPruningSettings(true, 20, 30, 45, 55, 60, 7, 7, 30, 12, "brasatech", Instant.now()));
 
             mockMvc.perform(post("/owner/platform/sandbox-pruning/settings")
                             .session(ownerSession("brasatech"))
@@ -158,17 +165,19 @@ class PlatformSandboxPruningControllerTest {
                             .param("promoteWarn2Days", "55")
                             .param("promoteDeadlineDays", "60")
                             .param("promoteHideGraceDays", "7")
-                            .param("undoGraceDays", "7"))
+                            .param("undoGraceDays", "7")
+                            .param("liveIdleDays", "30")
+                            .param("archiveRetentionMonths", "12"))
                     .andExpect(status().is3xxRedirection())
                     .andExpect(redirectedUrl("/owner/platform/sandbox-pruning"))
                     .andExpect(flash().attributeExists("notice"));
 
-            verify(pruningService).updateSettings(null, false, 20, 30, 45, 55, 60, 7, 7, "brasatech");
+            verify(pruningService).updateSettings(null, false, 20, 30, 45, 55, 60, 7, 7, 30, 12, "brasatech");
         }
 
         @Test
         void liveModeLockedAndConfirmLiveAndValidationUseLocalizedErrorMessages() throws Exception {
-            when(pruningService.updateSettings(eq(false), eq(false), anyInt(), anyInt(), anyInt(), anyInt(), anyInt(), anyInt(), anyInt(), eq("brasatech")))
+            when(pruningService.updateSettings(eq(false), eq(false), anyInt(), anyInt(), anyInt(), anyInt(), anyInt(), anyInt(), anyInt(), anyInt(), anyInt(), eq("brasatech")))
                     .thenThrow(new LocalizedRejection("workspace.pruning.error.live_locked", "locked"));
 
             mockMvc.perform(post("/owner/platform/sandbox-pruning/settings")
@@ -182,13 +191,15 @@ class PlatformSandboxPruningControllerTest {
                             .param("promoteWarn2Days", "55")
                             .param("promoteDeadlineDays", "60")
                             .param("promoteHideGraceDays", "7")
-                            .param("undoGraceDays", "7"))
+                            .param("undoGraceDays", "7")
+                            .param("liveIdleDays", "30")
+                            .param("archiveRetentionMonths", "12"))
                     .andExpect(status().is3xxRedirection())
                     .andExpect(redirectedUrl("/owner/platform/sandbox-pruning"))
                     .andExpect(flash().attribute("error", "El modo activo está bloqueado (requiere nueva versión de los términos)."));
 
-            when(pruningService.updateSettings(eq(false), eq(true), eq(26), eq(33), eq(45), eq(55), eq(60), eq(7), eq(7), eq("brasatech")))
-                    .thenReturn(new SandboxPruningSettings(false, 26, 33, 45, 55, 60, 7, 7, "brasatech", Instant.now()));
+            when(pruningService.updateSettings(eq(false), eq(true), eq(26), eq(33), eq(45), eq(55), eq(60), eq(7), eq(7), eq(30), eq(12), eq("brasatech")))
+                    .thenReturn(new SandboxPruningSettings(false, 26, 33, 45, 55, 60, 7, 7, 30, 12, "brasatech", Instant.now()));
 
             mockMvc.perform(post("/owner/platform/sandbox-pruning/settings")
                             .session(ownerSession("brasatech"))
@@ -201,12 +212,14 @@ class PlatformSandboxPruningControllerTest {
                             .param("promoteWarn2Days", "55")
                             .param("promoteDeadlineDays", "60")
                             .param("promoteHideGraceDays", "7")
-                            .param("undoGraceDays", "7"))
+                            .param("undoGraceDays", "7")
+                            .param("liveIdleDays", "30")
+                            .param("archiveRetentionMonths", "12"))
                     .andExpect(status().is3xxRedirection())
                     .andExpect(redirectedUrl("/owner/platform/sandbox-pruning"))
                     .andExpect(flash().attributeExists("notice"));
 
-            when(pruningService.updateSettings(any(), anyBoolean(), eq(35), eq(33), anyInt(), anyInt(), anyInt(), anyInt(), anyInt(), eq("brasatech")))
+            when(pruningService.updateSettings(any(), anyBoolean(), eq(35), eq(33), anyInt(), anyInt(), anyInt(), anyInt(), anyInt(), anyInt(), anyInt(), eq("brasatech")))
                     .thenThrow(new LocalizedRejection("workspace.pruning.error.idle_order", "raw text"));
 
             mockMvc.perform(post("/owner/platform/sandbox-pruning/settings")

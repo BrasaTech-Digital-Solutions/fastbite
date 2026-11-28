@@ -7,6 +7,7 @@ import es.brasatech.fastbite.application.platform.PlatformEnvironment;
 import es.brasatech.fastbite.application.platform.PlatformLink;
 import es.brasatech.fastbite.application.platform.SandboxLinkPort;
 import es.brasatech.fastbite.application.tenant.AdminExceptionStore;
+import es.brasatech.fastbite.application.tenant.SandboxPruningService;
 import es.brasatech.fastbite.application.tenant.TenantBackupRestorePort;
 import es.brasatech.fastbite.application.tenant.TenantDeletionPort;
 import es.brasatech.fastbite.application.tenant.TenantLocationService;
@@ -69,6 +70,7 @@ public class LinkController {
     private final TenantDeletionPort deletionPort;
     private final TenantRoutingResolver routingResolver;
     private final AdminExceptionStore adminExceptionStore;
+    private final SandboxPruningService sandboxPruningService;
     private final Clock clock;
     private final ZoneId ordersTimeZone;
 
@@ -80,6 +82,7 @@ public class LinkController {
             @Autowired(required = false) TenantDeletionPort deletionPort,
             @Autowired(required = false) TenantRoutingResolver routingResolver,
             @Autowired(required = false) AdminExceptionStore adminExceptionStore,
+            @Autowired(required = false) SandboxPruningService sandboxPruningService,
             @Autowired(required = false) Clock clock,
             @Value("${fastbite.orders.time-zone:Europe/Madrid}") String ordersTimeZone) {
         this.environment = environment;
@@ -94,8 +97,22 @@ public class LinkController {
         this.deletionPort = deletionPort;
         this.routingResolver = routingResolver;
         this.adminExceptionStore = adminExceptionStore;
+        this.sandboxPruningService = sandboxPruningService;
         this.clock = clock == null ? Clock.systemUTC() : clock;
         this.ordersTimeZone = ZoneId.of(ordersTimeZone == null || ordersTimeZone.isBlank() ? "Europe/Madrid" : ordersTimeZone);
+    }
+
+    public LinkController(PlatformEnvironment environment, PlatformLink link, LinkedLocationService locations,
+            PasswordEncoder passwords, ObjectMapper json, String version,
+            TenantLocationService tenantLocationService, ProductService productService,
+            TenantBackupRestorePort backupRestorePort,
+            TenantDeletionPort deletionPort,
+            TenantRoutingResolver routingResolver,
+            AdminExceptionStore adminExceptionStore,
+            Clock clock,
+            String ordersTimeZone) {
+        this(environment, link, locations, passwords, json, version, tenantLocationService, productService,
+                backupRestorePort, deletionPort, routingResolver, adminExceptionStore, null, clock, ordersTimeZone);
     }
 
     public LinkController(PlatformEnvironment environment, PlatformLink link, LinkedLocationService locations,
@@ -107,7 +124,7 @@ public class LinkController {
             Clock clock,
             String ordersTimeZone) {
         this(environment, link, locations, passwords, json, version, tenantLocationService, productService,
-                backupRestorePort, deletionPort, routingResolver, null, clock, ordersTimeZone);
+                backupRestorePort, deletionPort, routingResolver, null, null, clock, ordersTimeZone);
     }
 
     public LinkController(PlatformEnvironment environment, PlatformLink link, LinkedLocationService locations,
@@ -115,7 +132,7 @@ public class LinkController {
             TenantLocationService tenantLocationService, ProductService productService,
             TenantBackupRestorePort backupRestorePort) {
         this(environment, link, locations, passwords, json, version, tenantLocationService, productService,
-                backupRestorePort, null, null, null, Clock.systemUTC(), "Europe/Madrid");
+                backupRestorePort, null, null, null, null, Clock.systemUTC(), "Europe/Madrid");
     }
 
     @PostMapping("/internal/link/locations")
@@ -205,6 +222,84 @@ public class LinkController {
         // Returning null tells Spring MVC that the response body was written directly
         // to HttpServletResponse.getOutputStream() (streaming chunked zip).
         return null;
+    }
+
+    /**
+     * Production-only endpoint queried by a linked sandbox to rebuild a dropped idle sandbox
+     * from production's current setup using the existing production-bundle format.
+     */
+    @PostMapping("/internal/link/production-setup-bundle")
+    public ResponseEntity<?> productionSetupBundle(@RequestBody(required = false) byte[] content,
+            @RequestHeader(value = "X-FastBite-Signature", required = false) String signature,
+            @RequestHeader(value = "X-FastBite-Version", required = false) String senderVersion,
+            HttpServletResponse response) throws IOException {
+        if (!environment.production() || !link.linked()) {
+            return ResponseEntity.notFound().build();
+        }
+        if (content == null || content.length == 0 || !LinkSignature.verify(link.secret(), signature, content, clock.instant())) {
+            log.warn("Refused a production-setup-bundle link call without a valid signature");
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("message", "Not signed by sandbox"));
+        }
+        if (!version.equals(senderVersion)) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("message",
+                    "Production runs FastBite " + version + ", sandbox " + senderVersion));
+        }
+        JsonNode body = json.readTree(content);
+        String tenantId = text(body, "tenantId");
+        String ownerUsername = text(body, "ownerUsername");
+        if (tenantId == null || tenantId.isBlank() || ownerUsername == null || ownerUsername.isBlank()) {
+            return ResponseEntity.badRequest().body(Map.of("message", "tenantId and ownerUsername are required"));
+        }
+        if (tenantLocationService.getLocation(tenantId).isEmpty()) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                    .body(Map.of("message", "Location " + tenantId + " not found in production"));
+        }
+        if (!tenantLocationService.isOwnerOf(ownerUsername, tenantId)) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                    .body(Map.of("message", "User " + ownerUsername + " does not own location " + tenantId));
+        }
+        response.setStatus(HttpStatus.OK.value());
+        response.setContentType("application/zip");
+        response.setHeader(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"setup-" + tenantId + ".zip\"");
+        backupRestorePort.exportProductionBundle(tenantId, response.getOutputStream());
+        return null;
+    }
+
+    /**
+     * Sandbox-only endpoint called by production after a promotion is applied, recording the
+     * deterministic hash of the promoted bundle so idle pruning can detect unpromoted edits.
+     */
+    @PostMapping("/internal/link/promotion-recorded")
+    public ResponseEntity<Map<String, String>> promotionRecorded(@RequestBody(required = false) byte[] content,
+            @RequestHeader(value = "X-FastBite-Signature", required = false) String signature,
+            @RequestHeader(value = "X-FastBite-Version", required = false) String senderVersion) {
+        if (!environment.sandbox() || !link.linked()) {
+            return ResponseEntity.notFound().build();
+        }
+        if (content == null || content.length == 0 || !LinkSignature.verify(link.secret(), signature, content, clock.instant())) {
+            log.warn("Refused a promotion-recorded link call without a valid signature");
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("message", "Not signed by production"));
+        }
+        if (!version.equals(senderVersion)) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("message",
+                    "The sandbox runs FastBite " + version + ", production " + senderVersion));
+        }
+        JsonNode body = json.readTree(content);
+        String tenantId = text(body, "tenantId");
+        String ownerUsername = text(body, "ownerUsername");
+        String bundleHash = text(body, "bundleHash");
+        if (tenantId == null || tenantId.isBlank() || ownerUsername == null || ownerUsername.isBlank()
+                || bundleHash == null || bundleHash.isBlank()) {
+            return ResponseEntity.badRequest().body(Map.of("message", "tenantId, ownerUsername and bundleHash are required"));
+        }
+        if (tenantLocationService.getLocation(tenantId).isEmpty()
+                || !tenantLocationService.isOwnerOf(ownerUsername, tenantId)) {
+            return ResponseEntity.notFound().build();
+        }
+        if (sandboxPruningService != null) {
+            sandboxPruningService.recordPromotedBundleHash(tenantId, bundleHash);
+        }
+        return ResponseEntity.ok(Map.of("status", "recorded"));
     }
 
     /**

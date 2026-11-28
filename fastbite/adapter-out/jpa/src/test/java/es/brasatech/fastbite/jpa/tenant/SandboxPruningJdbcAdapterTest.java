@@ -162,4 +162,54 @@ class SandboxPruningJdbcAdapterTest {
         assertThat(recipient).isPresent();
         assertThat(recipient.get().email()).isEqualTo("ana@example.test");
     }
+
+    @Test
+    void v48LiveSettingsArchiveStateAndOneTimeRestoredBannerPersistCleanly() throws Exception {
+        JdbcDataSource ds = freshDb("v48_live_pruning");
+        migratePlatform(ds);
+        SandboxPruningJdbcAdapter adapter = new SandboxPruningJdbcAdapter(ds);
+        Instant t0 = Instant.parse("2026-06-01T12:00:00Z");
+
+        SandboxPruningSettings defaults = adapter.loadSettings();
+        assertThat(defaults.liveIdleDays()).isEqualTo(30);
+        assertThat(defaults.archiveRetentionMonths()).isEqualTo(12);
+
+        adapter.saveSettings(
+                new SandboxPruningSettings(false, 26, 33, 45, 55, 60, 7, 7, 45, 18, "brasatech", t0),
+                "brasatech", t0, "liveIdleDays: 30 -> 45; archiveRetentionMonths: 12 -> 18");
+        SandboxPruningSettings updated = adapter.loadSettings();
+        assertThat(updated.liveIdleDays()).isEqualTo(45);
+        assertThat(updated.archiveRetentionMonths()).isEqualTo(18);
+
+        try (Connection c = ds.getConnection();
+             PreparedStatement ps = c.prepareStatement(
+                     "INSERT INTO public.tenant_locations (id, owner_username, tenant_id, plan) VALUES ('l1', 'ana', 'bistro', 'RESTAURANT')")) {
+            ps.executeUpdate();
+        }
+
+        adapter.recordPromotedBundleHash("bistro", "0123456789abcdef");
+        assertThat(adapter.findState("bistro").orElseThrow().lastPromotedBundleHash()).isEqualTo("0123456789abcdef");
+
+        List<String> claimed = adapter.claimBatch("tok-a", t0, t0.plus(15, ChronoUnit.MINUTES), t0.minus(6, ChronoUnit.HOURS), 20);
+        assertThat(claimed).containsExactly("bistro");
+        Instant exp = t0.plus(365, ChronoUnit.DAYS);
+        adapter.markLiveArchived("bistro", t0, exp, "bistro/arch1.zip", 4096L, "sha256hex", t0, t0, t0, "tok-a");
+
+        SandboxPruningState archived = adapter.findState("bistro").orElseThrow();
+        assertThat(archived.isArchived()).isTrue();
+        assertThat(archived.archivePath()).isEqualTo("bistro/arch1.zip");
+        assertThat(archived.archiveSizeBytes()).isEqualTo(4096L);
+        assertThat(archived.archiveSha256()).isEqualTo("sha256hex");
+        assertThat(archived.archiveExpiresAt()).isEqualTo(exp);
+        assertThat(archived.lastStage()).isEqualTo(SandboxPruningStage.ARCHIVED);
+
+        adapter.markAwakeFromArchive("bistro", t0.plus(1, ChronoUnit.DAYS));
+        SandboxPruningState awake = adapter.findState("bistro").orElseThrow();
+        assertThat(awake.isArchived()).isFalse();
+        assertThat(awake.isSleeping()).isFalse();
+        assertThat(awake.restoredBannerPending()).isTrue();
+
+        assertThat(adapter.consumeRestoredBanner("bistro")).isTrue();
+        assertThat(adapter.consumeRestoredBanner("bistro")).isFalse();
+    }
 }

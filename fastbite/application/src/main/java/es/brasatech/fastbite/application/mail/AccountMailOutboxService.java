@@ -112,6 +112,14 @@ public class AccountMailOutboxService {
                         mail.sendSandboxPruningNotice(target.email(), item.subjectId(), item.purpose(),
                                 origin + "/owner/console?view=data&section=backup&location=" + item.subjectId(),
                                 item.payload(), target.language());
+                case "SANDBOX_PRUNE_LIVE_DROPPED" ->
+                        mail.sendSandboxPruningNotice(target.email(), item.subjectId(), item.purpose(),
+                                origin + "/owner/console?location=" + item.subjectId(),
+                                item.payload(), target.language());
+                case "SANDBOX_PRUNE_LIVE_ARCHIVED" ->
+                        mail.sendSandboxPruningNotice(target.email(), item.subjectId(), item.purpose(),
+                                origin + "/" + item.subjectId() + "/api/backoffice/maintenance/backup",
+                                item.payload(), target.language());
                 default -> throw new IllegalStateException("Unknown account email purpose");
             }
             outbox.sent(item, clock.instant());
