@@ -105,7 +105,7 @@ public class SecurityConfig {
                 .addFilterBefore(new TenantAccessFilter(tenantLocationService, routingResolver.getIfAvailable(), sandboxPruning.getIfAvailable(), platformAdmins.getIfAvailable()), AnonymousAuthenticationFilter.class)
                 .formLogin(form -> form
                         .loginPage("/login")
-                        .successHandler(new TenantAuthenticationSuccessHandler(sandboxPruning.getIfAvailable()))
+                        .successHandler(new TenantAuthenticationSuccessHandler(sandboxPruning.getIfAvailable(), platformAdmins.getIfAvailable()))
                         .failureHandler(new TenantAuthenticationFailureHandler(pendingSignup.getIfAvailable(), encoder))
                         .permitAll())
                 .exceptionHandling(exceptions -> exceptions
@@ -161,18 +161,21 @@ public class SecurityConfig {
         }
     }
 
-    private static class TenantAuthenticationSuccessHandler extends SavedRequestAwareAuthenticationSuccessHandler {
+    static class TenantAuthenticationSuccessHandler extends SavedRequestAwareAuthenticationSuccessHandler {
         private final SandboxPruningService sandboxPruning;
+        private final PlatformAdmins platformAdmins;
 
-        TenantAuthenticationSuccessHandler(SandboxPruningService sandboxPruning) {
+        TenantAuthenticationSuccessHandler(SandboxPruningService sandboxPruning, PlatformAdmins platformAdmins) {
             this.sandboxPruning = sandboxPruning;
+            this.platformAdmins = platformAdmins;
         }
 
         @Override
         public void onAuthenticationSuccess(HttpServletRequest request, HttpServletResponse response, Authentication authentication) throws IOException, ServletException {
             String prefix = tenantUrlPrefix(request);
             boolean owner = authentication.getAuthorities().stream().anyMatch(a -> "ROLE_OWNER".equals(a.getAuthority()));
-            if (sandboxPruning != null) {
+            boolean isPlatformAdmin = platformAdmins != null && platformAdmins.isAdmin(authentication.getName());
+            if (sandboxPruning != null && !isPlatformAdmin) {
                 if (authentication.getPrincipal() instanceof TenantUser tu && tu.getHomeTenantId() != null && !tu.getHomeTenantId().isBlank()) {
                     sandboxPruning.recordTenantLogin(tu.getHomeTenantId());
                 } else if (owner) {
