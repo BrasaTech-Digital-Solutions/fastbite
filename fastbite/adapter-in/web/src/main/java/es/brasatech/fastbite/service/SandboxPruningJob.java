@@ -1,10 +1,12 @@
 package es.brasatech.fastbite.service;
 
 import es.brasatech.fastbite.application.tenant.SandboxPruningService;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
+import java.time.Clock;
 import java.time.Instant;
 
 /**
@@ -16,12 +18,19 @@ public class SandboxPruningJob {
 
     private final SandboxPruningService pruning;
     private final boolean inProcess;
+    private final Clock clock;
 
+    @Autowired
     public SandboxPruningJob(
             SandboxPruningService pruning,
             @Value("${fastbite.jobs.in-process:true}") boolean inProcess) {
+        this(pruning, inProcess, Clock.systemUTC());
+    }
+
+    public SandboxPruningJob(SandboxPruningService pruning, boolean inProcess, Clock clock) {
         this.pruning = pruning;
         this.inProcess = inProcess;
+        this.clock = clock;
     }
 
     @Scheduled(
@@ -34,7 +43,7 @@ public class SandboxPruningJob {
     }
 
     public SandboxPruningService.RunSummary run() {
-        return pruning.runBatch();
+        return run(clock.instant().plus(VerifactuSubmissionJob.TIME_BUDGET));
     }
 
     public SandboxPruningService.RunSummary run(Instant deadline) {

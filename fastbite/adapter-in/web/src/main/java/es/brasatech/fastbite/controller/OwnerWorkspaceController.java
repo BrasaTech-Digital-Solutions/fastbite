@@ -161,8 +161,14 @@ public class OwnerWorkspaceController {
                         locale));
                 selected = null;
                 area = "restaurants";
-            } else if (sandboxPruning.consumeRestoredBanner(selected.tenantId())) {
-                model.addAttribute("sandboxRestoredBanner", true);
+            } else {
+                if (wake == SandboxPruningService.WakeResult.REBUILT_FROM_PRODUCTION
+                        || wake == SandboxPruningService.WakeResult.RESTORED_FROM_ARCHIVE) {
+                    sandboxPruning.recordTenantLogin(selected.tenantId());
+                }
+                if (sandboxPruning.consumeRestoredBanner(selected.tenantId())) {
+                    model.addAttribute("sandboxRestoredBanner", true);
+                }
             }
         }
         if (area.equals("restaurants") || area.equals("billing")) {

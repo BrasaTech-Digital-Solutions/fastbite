@@ -21,6 +21,7 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -109,16 +110,7 @@ public class TenantAccessFilter extends OncePerRequestFilter {
             }
             if (wake == SandboxPruningService.WakeResult.IN_PROGRESS
                     || wake == SandboxPruningService.WakeResult.FAILED) {
-                response.setStatus(HttpServletResponse.SC_SERVICE_UNAVAILABLE);
-                response.setHeader("Retry-After", "5");
-                String msg = wakingMessage(request);
-                if (TenantContextFilter.isApiOrJsonRequest(request)) {
-                    response.setContentType("application/json;charset=UTF-8");
-                    response.getWriter().write("{\"status\":\"waking\",\"message\":\"" + msg + "\"}");
-                } else {
-                    response.setContentType("text/plain;charset=UTF-8");
-                    response.getWriter().write(msg);
-                }
+                writeWakingResponse(request, response);
                 return;
             }
         }
@@ -167,7 +159,71 @@ public class TenantAccessFilter extends OncePerRequestFilter {
                 }
             }
         }
-        chain.doFilter(request, response);
+        try {
+            chain.doFilter(request, response);
+        } catch (ServletException | RuntimeException ex) {
+            if (!exemptPath && currentTenant != null && sandboxPruning != null
+                    && !response.isCommitted() && isMissingSchemaException(ex)) {
+                boolean sleepingNow = checkSleepingFresh(currentTenant);
+                if (sleepingNow) {
+                    writeWakingResponse(request, response);
+                    return;
+                }
+            }
+            throw ex;
+        }
+    }
+
+    private boolean checkSleepingFresh(String tenantId) {
+        String prevTenant = TenantContext.getCurrentTenant();
+        TenantContext.clear();
+        try {
+            return sandboxPruning.isSleepingFresh(tenantId);
+        } catch (RuntimeException ignored) {
+            return false;
+        } finally {
+            if (prevTenant != null) {
+                TenantContext.setCurrentTenant(prevTenant);
+            }
+        }
+    }
+
+    static boolean isMissingSchemaException(Throwable throwable) {
+        Throwable cursor = throwable;
+        int depth = 0;
+        while (cursor != null && depth++ < 25) {
+            if (cursor instanceof SQLException sqlEx) {
+                String state = sqlEx.getSQLState();
+                if ("3F000".equals(state) || "42P01".equals(state)
+                        || "90079".equals(state) || "42102".equals(state)) {
+                    return true;
+                }
+            }
+            String message = cursor.getMessage();
+            if (message != null) {
+                String lower = message.toLowerCase(Locale.ROOT);
+                if ((lower.contains("schema") && (lower.contains("does not exist") || lower.contains("not found")))
+                        || (lower.contains("relation") && lower.contains("does not exist"))) {
+                    return true;
+                }
+            }
+            cursor = cursor.getCause();
+        }
+        return false;
+    }
+
+    private static void writeWakingResponse(HttpServletRequest request, HttpServletResponse response) throws IOException {
+        response.setStatus(HttpServletResponse.SC_SERVICE_UNAVAILABLE);
+        response.setHeader("Retry-After", "5");
+        String msg = wakingMessage(request);
+        if (TenantContextFilter.isApiOrJsonRequest(request)) {
+            response.setContentType("application/json;charset=UTF-8");
+            response.getWriter().write("{\"status\":\"waking\",\"message\":\"" + msg + "\"}");
+        } else {
+            response.setContentType("text/html;charset=UTF-8");
+            response.getWriter().write("<!DOCTYPE html><html><head><meta charset=\"UTF-8\"><title>"
+                    + msg + "</title></head><body><h1>" + msg + "</h1></body></html>");
+        }
     }
 
     Authentication scope(Authentication authentication, String tenantId) {

@@ -18,10 +18,12 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
+import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
@@ -393,6 +395,18 @@ public class SandboxPruningService {
         if (cached != null && now.isBefore(cached.expiresAt())) {
             return cached.sleeping();
         }
+        return isSleepingFresh(clean);
+    }
+
+    /**
+     * Bypasses and refreshes the short-lived {@link #isSleeping(String)} cache by querying the DB directly.
+     */
+    public boolean isSleepingFresh(String tenantId) {
+        if (!environment.sandbox() || tenantId == null || tenantId.isBlank()) {
+            return false;
+        }
+        String clean = tenantId.strip();
+        sleepingCache.remove(clean);
         boolean sleeping = store.findState(clean).map(SandboxPruningState::isSleeping).orElse(false);
         cacheSleeping(clean, sleeping);
         return sleeping;
@@ -533,7 +547,6 @@ public class SandboxPruningService {
                 return WakeResult.IN_PROGRESS;
             }
             cacheSleeping(tenantId, false);
-            rememberActivity(tenantId, now);
             log.info("Restored sleeping sandbox '{}' from archive '{}' (archive retained until {})",
                     tenantId, archivePath, deleteAfter);
             return WakeResult.RESTORED_FROM_ARCHIVE;
@@ -587,7 +600,6 @@ public class SandboxPruningService {
                 return WakeResult.IN_PROGRESS;
             }
             cacheSleeping(tenantId, false);
-            rememberActivity(tenantId, now);
             log.info("Rebuilt dropped sandbox '{}' from production setup", tenantId);
             return WakeResult.REBUILT_FROM_PRODUCTION;
         } catch (Exception e) {
@@ -1049,6 +1061,11 @@ public class SandboxPruningService {
                 cleaned++;
                 log.info("Deleted restored sandbox archive '{}' for '{}' after 7-day grace window",
                         item.archivePath(), item.tenantId());
+            } catch (NoSuchFileException | FileNotFoundException alreadyMissing) {
+                store.clearRestoredArchive(item.tenantId(), item.archivePath());
+                cleaned++;
+                log.info("Restored sandbox archive '{}' for '{}' was already missing; cleared metadata",
+                        item.archivePath(), item.tenantId());
             } catch (IOException | RuntimeException e) {
                 log.warn("Could not delete restored sandbox archive '{}' for '{}': {}",
                         item.archivePath(), item.tenantId(), e.getMessage());
@@ -1097,9 +1114,10 @@ public class SandboxPruningService {
                     store.releaseClaim(tenantId, claimToken);
                     return LiveOutcome.NONE;
                 }
-                // Commit archive expiry FIRST while holding claim_token (and rejecting if an active wake holds the row).
+                // Commit archive expiry FIRST while holding claim_token (and rejecting if lease expired or an active wake holds the row).
+                Instant commitNow = clock.instant();
                 boolean expiredCommitted = store.markArchiveExpired(
-                        tenantId, existing.droppedAt() != null ? existing.droppedAt() : now, now, claimToken);
+                        tenantId, existing.droppedAt() != null ? existing.droppedAt() : commitNow, commitNow, claimToken);
                 if (!expiredCommitted) {
                     log.info("Skipped sandbox archive expiry for '{}': claim lost or active wake in progress", tenantId);
                     store.releaseClaim(tenantId, claimToken);
@@ -1108,6 +1126,9 @@ public class SandboxPruningService {
                 try {
                     archiveStorage.deleteArchive(existing.archivePath());
                     log.info("Expired and deleted sandbox archive '{}' for location '{}'", existing.archivePath(), tenantId);
+                    return new LiveOutcome(0, 0, 0, 0, 0, 1);
+                } catch (NoSuchFileException | FileNotFoundException alreadyMissing) {
+                    log.info("Expired sandbox archive '{}' for '{}' was already missing", existing.archivePath(), tenantId);
                     return new LiveOutcome(0, 0, 0, 0, 0, 1);
                 } catch (IOException e) {
                     log.error("Failed to delete expired sandbox archive '{}' for '{}': {}",
@@ -1174,10 +1195,11 @@ public class SandboxPruningService {
                 return LiveOutcome.NONE;
             }
             Instant previousNotifiedAt = fresh != null ? fresh.liveNotifiedAt() : null;
-            Instant targetNotifiedAt = previousNotifiedAt != null ? previousNotifiedAt : now;
-            // Commit DB state FIRST while keeping claim_token set so no wake can slip in before drop finishes.
+            Instant commitNow = clock.instant();
+            Instant targetNotifiedAt = previousNotifiedAt != null ? previousNotifiedAt : commitNow;
+            // Commit DB state FIRST while keeping claim_token set (and requiring an active lease) so no wake can slip in before drop finishes.
             boolean committed = store.markLiveDropped(
-                    tenantId, observedLastLoginAt, now, targetNotifiedAt, now, claimToken);
+                    tenantId, observedLastLoginAt, commitNow, targetNotifiedAt, commitNow, claimToken);
             if (!committed) {
                 log.info("Aborted live sandbox drop for '{}': claim lost or concurrent login detected", tenantId);
                 store.releaseClaim(tenantId, claimToken);
@@ -1235,23 +1257,24 @@ public class SandboxPruningService {
             return LiveOutcome.NONE;
         }
 
-        Instant archiveExpiresAt = ZonedDateTime.ofInstant(now, ZoneOffset.UTC)
+        Instant commitNow = clock.instant();
+        Instant archiveExpiresAt = ZonedDateTime.ofInstant(commitNow, ZoneOffset.UTC)
                 .plusMonths(settings.archiveRetentionMonths())
                 .toInstant();
         Instant previousNotifiedAt = fresh != null ? fresh.liveNotifiedAt() : null;
-        Instant targetNotifiedAt = previousNotifiedAt != null ? previousNotifiedAt : now;
-        // Commit archive metadata + dropped_at FIRST while keeping claim_token set so no wake can slip in before drop!
+        Instant targetNotifiedAt = previousNotifiedAt != null ? previousNotifiedAt : commitNow;
+        // Commit archive metadata + dropped_at FIRST while keeping claim_token set (and requiring an active lease) so no wake can slip in before drop!
         boolean committed = store.markLiveArchived(
                 tenantId,
                 observedLastLoginAt,
-                now,
+                commitNow,
                 archiveExpiresAt,
                 stored.relativePath(),
                 stored.sizeBytes(),
                 stored.sha256(),
-                now,
+                commitNow,
                 targetNotifiedAt,
-                now,
+                commitNow,
                 claimToken);
         if (!committed) {
             log.info("Aborted live sandbox archive for '{}': claim lost or concurrent login detected; deleting new archive '{}'",

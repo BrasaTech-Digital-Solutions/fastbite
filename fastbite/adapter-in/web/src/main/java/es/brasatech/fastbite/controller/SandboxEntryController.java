@@ -124,7 +124,8 @@ public class SandboxEntryController {
         signInAs(owner.get(), request, response);
         if (sandboxPruning != null && outcome.tenantId() != null && !outcome.tenantId().isBlank()) {
             var wake = sandboxPruning.ensureAwake(outcome.tenantId(), owner.get().username());
-            if (wake == SandboxPruningService.WakeResult.ALREADY_AWAKE) {
+            if (wake != SandboxPruningService.WakeResult.IN_PROGRESS
+                    && wake != SandboxPruningService.WakeResult.FAILED) {
                 sandboxPruning.recordTenantLogin(outcome.tenantId());
             }
         }

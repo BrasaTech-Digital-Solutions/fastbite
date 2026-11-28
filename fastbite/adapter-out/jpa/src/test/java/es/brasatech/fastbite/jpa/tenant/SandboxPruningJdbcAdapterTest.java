@@ -193,9 +193,11 @@ class SandboxPruningJdbcAdapterTest {
         List<String> claimed = adapter.claimBatch("tok-a", t0, t0.plus(15, ChronoUnit.MINUTES), t0.minus(6, ChronoUnit.HOURS), 20);
         assertThat(claimed).containsExactly("bistro");
         Instant exp = t0.plus(365, ChronoUnit.DAYS);
-        // Wrong claim token or mismatched last_login_at MUST return false!
+        // Wrong claim token, mismatched last_login_at, OR expired claim lease MUST return false!
         assertThat(adapter.markLiveArchived("bistro", null, t0, exp, "bistro/bad.zip", 10L, "sha", t0, t0, t0, "wrong-tok")).isFalse();
         assertThat(adapter.markLiveArchived("bistro", t0.minusSeconds(1), t0, exp, "bistro/bad.zip", 10L, "sha", t0, t0, t0, "tok-a")).isFalse();
+        assertThat(adapter.markLiveArchived("bistro", null, t0, exp, "bistro/bad.zip", 10L, "sha", t0, t0, t0.plus(15, ChronoUnit.MINUTES), "tok-a")).isFalse();
+        assertThat(adapter.markLiveDropped("bistro", null, t0, t0, t0.plus(16, ChronoUnit.MINUTES), "tok-a")).isFalse();
         assertThat(adapter.markLiveArchived("bistro", null, t0, exp, "bistro/arch1.zip", 4096L, "sha256hex", t0, t0, t0, "tok-a")).isTrue();
 
         SandboxPruningState archived = adapter.findState("bistro").orElseThrow();
@@ -218,13 +220,14 @@ class SandboxPruningJdbcAdapterTest {
         assertThat(adapter.renewWake("bistro", "wake-1", tWake.plus(20, ChronoUnit.MINUTES))).isTrue();
         assertThat(adapter.claimBatch("tok-job", tWake.plusSeconds(2), tWake.plus(15, ChronoUnit.MINUTES), tWake.minus(6, ChronoUnit.HOURS), 20)).isEmpty();
 
-        // Wrong wake_token cannot mark awake; winning wake_token marks awake and schedules 7-day zip cleanup!
+        // Wrong wake_token cannot mark awake; winning wake_token marks awake WITHOUT resetting last_login_at (J58) and schedules 7-day zip cleanup!
         Instant deleteAfter = tWake.plus(7, ChronoUnit.DAYS);
         assertThat(adapter.markAwakeFromArchive("bistro", "wake-2", "bistro/arch1.zip", deleteAfter, tWake)).isFalse();
         assertThat(adapter.markAwakeFromArchive("bistro", "wake-1", "bistro/arch1.zip", deleteAfter, tWake)).isTrue();
         SandboxPruningState awake = adapter.findState("bistro").orElseThrow();
         assertThat(awake.isArchived()).isFalse();
         assertThat(awake.isSleeping()).isFalse();
+        assertThat(awake.lastLoginAt()).isNull();
         assertThat(awake.restoredBannerPending()).isTrue();
         assertThat(awake.restoredArchivePath()).isEqualTo("bistro/arch1.zip");
         assertThat(adapter.findExpiredRestoredArchives(deleteAfter.minusSeconds(1), 10)).isEmpty();
