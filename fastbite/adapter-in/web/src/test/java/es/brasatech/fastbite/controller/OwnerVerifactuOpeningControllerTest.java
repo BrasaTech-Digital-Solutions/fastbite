@@ -745,6 +745,7 @@ class OwnerVerifactuOpeningControllerTest {
                 .andReturn().getResponse().getContentAsString();
         assertThat(esHtml)
                 .contains("id=\"tickets-verifactu-auth\"")
+                .contains("Obligatorio")
                 .contains("data-verifactu-auth-box")
                 .contains("data-verifactu-status-url=\"/owner/workspace/" + TENANT + "/verifactu/status\"")
                 .contains("En espera")
@@ -830,6 +831,7 @@ class OwnerVerifactuOpeningControllerTest {
         assertThat(validHtml)
                 .contains("id=\"tickets-verifactu-auth\"")
                 .contains("Firmada y verificada")
+                .doesNotContain("Obligatorio")
                 .contains("data-verifactu-revoke")
                 .contains("id=\"verifactu-revoke-dialog\"")
                 .contains("id=\"verifactu-revoke-nif-input\"")

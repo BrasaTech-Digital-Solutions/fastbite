@@ -193,6 +193,7 @@ class StandaloneWorkspaceLeakTest {
             List<String> views = List.of(
                     "/owner/console?view=menu&location=" + TENANT,
                     "/owner/console?view=team&location=" + TENANT,
+                    "/owner/console?view=tickets&location=" + TENANT,
                     "/owner/console?view=location-settings&section=general&location=" + TENANT,
                     "/owner/console?view=location-settings&section=backup&location=" + TENANT,
                     "/owner/console?view=location-settings&section=advanced&location=" + TENANT,
