@@ -26,4 +26,18 @@ public interface AccountMailOutboxPort {
     default boolean enqueueVerifactuNotification(String tenantId, String purpose, Instant now) {
         return false;
     }
+    /**
+     * Claims the next pending sandbox-pruning notice from the outbox.
+     */
+    default Optional<Claim> claimSandboxPruning(Instant now) {
+        return Optional.empty();
+    }
+    /**
+     * Enqueues a sandbox-pruning service notice ({@code SANDBOX_PRUNE_*}) for a sandbox location.
+     *
+     * @return {@code true} when a new outbox row was queued
+     */
+    default boolean enqueueSandboxPruningNotice(String tenantId, String purpose, Instant now) {
+        return false;
+    }
 }

@@ -47,6 +47,16 @@ public class AccountMailOutboxService {
         }
         return sent;
     }
+    public int runSandboxPruning(int limit) {
+        if (!sandboxPruningDeliveryAllowed()) return 0;
+        int sent = 0;
+        for (int i = 0; i < limit; i++) {
+            var claim = outbox.claimSandboxPruning(clock.instant());
+            if (claim.isEmpty()) break;
+            if (deliver(claim.get())) sent++;
+        }
+        return sent;
+    }
     public void runForSetup(String checkoutId) {
         if (!deliveryAllowed()) return;
         outbox.claimForSubject(checkoutId, clock.instant()).ifPresent(this::deliver);
@@ -61,6 +71,9 @@ public class AccountMailOutboxService {
     }
     private boolean deliveryAllowed() {
         return !environment.sandbox() && !TransactionSynchronizationManager.isActualTransactionActive();
+    }
+    private boolean sandboxPruningDeliveryAllowed() {
+        return environment.sandbox() && !TransactionSynchronizationManager.isActualTransactionActive();
     }
     private boolean deliver(AccountMailOutboxPort.Claim item) {
         try {
@@ -93,6 +106,11 @@ public class AccountMailOutboxService {
                         origin + "/owner/console?view=today&location=" + item.subjectId(), target.language());
                 case "VERIFACTU_REOPENED" -> mail.sendVerifactuReopened(target.email(), item.subjectId(),
                         origin + "/owner/console?view=today&location=" + item.subjectId(), target.language());
+                case "SANDBOX_PRUNE_IDLE_WARN", "SANDBOX_PRUNE_PROMOTE_WARN1",
+                     "SANDBOX_PRUNE_PROMOTE_WARN2", "SANDBOX_PRUNE_PROMOTE_DEADLINE" ->
+                        mail.sendSandboxPruningNotice(target.email(), item.subjectId(), item.purpose(),
+                                origin + "/owner/console?view=data&section=backup&location=" + item.subjectId(),
+                                target.language());
                 default -> throw new IllegalStateException("Unknown account email purpose");
             }
             outbox.sent(item, clock.instant());

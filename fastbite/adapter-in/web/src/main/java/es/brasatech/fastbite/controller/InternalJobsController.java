@@ -12,6 +12,7 @@ import es.brasatech.fastbite.service.LocationEraseJob;
 import es.brasatech.fastbite.service.SandboxDeletionSyncJob;
 import es.brasatech.fastbite.service.SandboxExceptionSyncJob;
 import es.brasatech.fastbite.service.SandboxProvisioningJob;
+import es.brasatech.fastbite.service.SandboxPruningJob;
 import es.brasatech.fastbite.service.VerifactuSubmissionJob;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -106,6 +107,7 @@ public class InternalJobsController {
     private final SandboxDeletionSyncJob sandboxDeletionSync;
     private final SandboxExceptionSyncJob sandboxExceptionSync;
     private final LocationEraseJob locationEraseJob;
+    private final SandboxPruningJob sandboxPruningJob;
     private final String secret;
     private final Clock clock;
 
@@ -122,6 +124,7 @@ public class InternalJobsController {
             @Autowired(required = false) SandboxDeletionSyncJob sandboxDeletionSync,
             @Autowired(required = false) SandboxExceptionSyncJob sandboxExceptionSync,
             @Autowired(required = false) LocationEraseJob locationEraseJob,
+            @Autowired(required = false) SandboxPruningJob sandboxPruningJob,
             @Value("${fastbite.jobs.secret:}") String secret,
             Clock clock) {
         this.sandboxProvisioning = sandboxProvisioning;
@@ -136,12 +139,32 @@ public class InternalJobsController {
         this.sandboxDeletionSync = sandboxDeletionSync;
         this.sandboxExceptionSync = sandboxExceptionSync;
         this.locationEraseJob = locationEraseJob;
+        this.sandboxPruningJob = sandboxPruningJob;
         this.secret = secret == null || secret.isBlank() ? null : secret;
         this.clock = clock;
         if (this.secret != null && this.secret.length() < MIN_SECRET_LENGTH) {
             throw new IllegalStateException("FASTBITE_JOBS_SECRET must have at least " + MIN_SECRET_LENGTH
                     + " characters when set");
         }
+    }
+
+    public InternalJobsController(SandboxProvisioningJob sandboxProvisioning,
+            VerifactuSubmissionJob verifactuSubmission,
+            FiscalIssuerBackfillJob fiscalIssuerBackfill,
+            ContractLifecycleJob contractLifecycle,
+            PromotionService promotionService,
+            AccountMailOutboxService accountMail,
+            PendingSignupService pendingSignup,
+            VerifactuAuthorizationService verifactuAuthorizations,
+            VerifactuNotificationService verifactuNotifications,
+            SandboxDeletionSyncJob sandboxDeletionSync,
+            SandboxExceptionSyncJob sandboxExceptionSync,
+            LocationEraseJob locationEraseJob,
+            String secret,
+            Clock clock) {
+        this(sandboxProvisioning, verifactuSubmission, fiscalIssuerBackfill, contractLifecycle,
+                promotionService, accountMail, pendingSignup, verifactuAuthorizations, verifactuNotifications,
+                sandboxDeletionSync, sandboxExceptionSync, locationEraseJob, null, secret, clock);
     }
 
     public InternalJobsController(SandboxProvisioningJob sandboxProvisioning,
@@ -233,6 +256,9 @@ public class InternalJobsController {
         if (sandboxExceptionSync != null) {
             sandboxExceptionSync.run();
         }
+        if (sandboxPruningJob != null) {
+            sandboxPruningJob.run();
+        }
         VerifactuSubmissionJob.Summary verifactu = verifactuSubmission.run(deadline);
         int backfilled = fiscalIssuerBackfill.run(deadline);
         int contractActions = contractLifecycle != null ? contractLifecycle.run(deadline) : 0;
@@ -246,6 +272,7 @@ public class InternalJobsController {
         }
         if (accountMail != null) {
             accountMail.run(10);
+            accountMail.runSandboxPruning(10);
         }
         return ResponseEntity.ok(new JobRunSummary(
                 provisioned,

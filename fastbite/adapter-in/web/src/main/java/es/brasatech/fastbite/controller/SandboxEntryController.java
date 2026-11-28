@@ -4,6 +4,7 @@ import es.brasatech.fastbite.application.office.UserService;
 import es.brasatech.fastbite.application.platform.PlatformLink;
 import es.brasatech.fastbite.application.platform.SandboxEntryService;
 import es.brasatech.fastbite.application.platform.SandboxSignInService;
+import es.brasatech.fastbite.application.tenant.SandboxPruningService;
 import es.brasatech.fastbite.application.tenant.TenantLocationService;
 import es.brasatech.fastbite.domain.tenant.TenantContext;
 import es.brasatech.fastbite.domain.tenant.TenantLocation;
@@ -13,6 +14,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.servlet.http.HttpSession;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
@@ -42,15 +44,24 @@ public class SandboxEntryController {
     private final TenantLocationService locations;
     private final UserService users;
     private final PlatformLink link;
+    private final SandboxPruningService sandboxPruning;
     private final SecurityContextRepository contexts = new HttpSessionSecurityContextRepository();
 
+    @Autowired
     public SandboxEntryController(SandboxEntryService entry, SandboxSignInService signIn, TenantLocationService locations,
-            UserService users, PlatformLink link) {
+            UserService users, PlatformLink link,
+            @Autowired(required = false) SandboxPruningService sandboxPruning) {
         this.entry = entry;
         this.signIn = signIn;
         this.locations = locations;
         this.users = users;
         this.link = link;
+        this.sandboxPruning = sandboxPruning;
+    }
+
+    public SandboxEntryController(SandboxEntryService entry, SandboxSignInService signIn, TenantLocationService locations,
+            UserService users, PlatformLink link) {
+        this(entry, signIn, locations, users, link, null);
     }
 
     /**
@@ -111,6 +122,9 @@ public class SandboxEntryController {
             return "fastfood/sandboxEntry";
         }
         signInAs(owner.get(), request, response);
+        if (sandboxPruning != null && outcome.tenantId() != null && !outcome.tenantId().isBlank()) {
+            sandboxPruning.recordTenantLogin(outcome.tenantId());
+        }
         log.info("{} entered the sandbox through production", owner.get().username());
         return "redirect:/owner/console?location=" + outcome.tenantId();
     }

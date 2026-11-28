@@ -3,6 +3,7 @@ package es.brasatech.fastbite.security;
 import es.brasatech.fastbite.application.office.OwnerEmailService;
 import es.brasatech.fastbite.application.platform.PlatformEnvironment;
 import es.brasatech.fastbite.application.tenant.PendingSignupService;
+import es.brasatech.fastbite.application.tenant.SandboxPruningService;
 import es.brasatech.fastbite.application.tenant.TenantLocationService;
 import es.brasatech.fastbite.config.TenantRoutingResolver;
 import jakarta.servlet.ServletException;
@@ -47,6 +48,7 @@ public class SecurityConfig {
             SessionCookie sessionCookie, Environment configuration, ObjectProvider<OwnerEmailService> ownerEmail,
             ObjectProvider<UserDetailsServiceImpl> users, PasswordEncoder encoder,
             ObjectProvider<PendingSignupService> pendingSignup,
+            ObjectProvider<SandboxPruningService> sandboxPruning,
             MessageSource messages) throws Exception {
         var userDetails = users.getIfAvailable();
         if (userDetails != null) {
@@ -101,7 +103,7 @@ public class SecurityConfig {
                 .addFilterBefore(new TenantAccessFilter(tenantLocationService, routingResolver.getIfAvailable()), AnonymousAuthenticationFilter.class)
                 .formLogin(form -> form
                         .loginPage("/login")
-                        .successHandler(new TenantAuthenticationSuccessHandler())
+                        .successHandler(new TenantAuthenticationSuccessHandler(sandboxPruning.getIfAvailable()))
                         .failureHandler(new TenantAuthenticationFailureHandler(pendingSignup.getIfAvailable(), encoder))
                         .permitAll())
                 .exceptionHandling(exceptions -> exceptions
@@ -158,10 +160,25 @@ public class SecurityConfig {
     }
 
     private static class TenantAuthenticationSuccessHandler extends SavedRequestAwareAuthenticationSuccessHandler {
+        private final SandboxPruningService sandboxPruning;
+
+        TenantAuthenticationSuccessHandler(SandboxPruningService sandboxPruning) {
+            this.sandboxPruning = sandboxPruning;
+        }
+
         @Override
         public void onAuthenticationSuccess(HttpServletRequest request, HttpServletResponse response, Authentication authentication) throws IOException, ServletException {
             String prefix = tenantUrlPrefix(request);
             boolean owner = authentication.getAuthorities().stream().anyMatch(a -> "ROLE_OWNER".equals(a.getAuthority()));
+            if (sandboxPruning != null) {
+                if (authentication.getPrincipal() instanceof TenantUser tu && tu.getHomeTenantId() != null && !tu.getHomeTenantId().isBlank()) {
+                    sandboxPruning.recordTenantLogin(tu.getHomeTenantId());
+                } else if (owner) {
+                    sandboxPruning.recordOwnerLogin(authentication.getName());
+                } else if (prefix != null && prefix.length() > 1) {
+                    sandboxPruning.recordTenantLogin(prefix.substring(1));
+                }
+            }
 
             if ("".equals(prefix)) {
                 setDefaultTargetUrl("/menu");

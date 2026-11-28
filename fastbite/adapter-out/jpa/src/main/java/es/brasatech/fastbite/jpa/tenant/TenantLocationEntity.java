@@ -59,4 +59,14 @@ public class TenantLocationEntity {
 
     @Column(name = "stripe_was_canceling")
     private Boolean stripeWasCanceling;
+
+    @Column(name = "created_at", nullable = false)
+    private Instant createdAt;
+
+    @PrePersist
+    void ensureCreatedAt() {
+        if (createdAt == null) {
+            createdAt = Instant.now();
+        }
+    }
 }

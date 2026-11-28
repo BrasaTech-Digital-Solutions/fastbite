@@ -24,4 +24,6 @@ public interface OwnerSetupMailPort {
     }
     default void sendVerifactuReopened(String email, String tenantId, String link, String language) {
     }
+    default void sendSandboxPruningNotice(String email, String tenantId, String purpose, String downloadLink, String language) {
+    }
 }

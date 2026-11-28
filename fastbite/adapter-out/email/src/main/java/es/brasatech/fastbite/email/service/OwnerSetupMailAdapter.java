@@ -248,6 +248,55 @@ public class OwnerSetupMailAdapter implements OwnerSetupMailPort {
         }
         send("verifactu-opened", email, subject, body + "\n\n" + link, body, link, action, language);
     }
+    @Override public void sendSandboxPruningNotice(String email, String tenantId, String purpose, String downloadLink, String language) {
+        String lang = language == null ? "en" : language;
+        String action = actionLabel(lang, "Download configuration", "Descargar configuración", "Descarregar configuração");
+        String subject;
+        String body;
+        switch (purpose == null ? "" : purpose) {
+            case "SANDBOX_PRUNE_IDLE_WARN" -> {
+                subject = actionLabel(lang,
+                        "FastBite Sandbox — Inactivity notice for " + tenantId,
+                        "FastBite Sandbox — Aviso de inactividad para " + tenantId,
+                        "FastBite Sandbox — Aviso de inatividade para " + tenantId);
+                body = actionLabel(lang,
+                        "Your practice location \"" + tenantId + "\" has had no owner or staff sign-in recently. Sign in to keep it active, or download your configuration before it is hidden for cleanup.",
+                        "Tu local de pruebas \"" + tenantId + "\" no ha tenido accesos de propietario ni de personal recientemente. Inicia sesión para mantenerlo activo o descarga tu configuración antes de que se oculte por inactividad.",
+                        "O seu espaço de testes \"" + tenantId + "\" não teve acessos de proprietário nem de equipa recentemente. Inicie sessão para o manter ativo ou descarregue a sua configuração antes de ser ocultado por inatividade.");
+            }
+            case "SANDBOX_PRUNE_PROMOTE_WARN1" -> {
+                subject = actionLabel(lang,
+                        "FastBite Sandbox — Reminder to go to production for " + tenantId,
+                        "FastBite Sandbox — Recordatorio para pasar a producción: " + tenantId,
+                        "FastBite Sandbox — Lembrete para passar para produção: " + tenantId);
+                body = actionLabel(lang,
+                        "Your practice location \"" + tenantId + "\" has been in sandbox for 45 days without moving to production. Remember you can move to production at any time or download your configuration.",
+                        "Tu local de pruebas \"" + tenantId + "\" lleva 45 días en el entorno de pruebas sin pasar a producción. Recuerda que puedes pasar a producción en cualquier momento o descargar tu configuración.",
+                        "O seu espaço de testes \"" + tenantId + "\" está há 45 dias no ambiente de testes sem passar para produção. Lembre-se de que pode passar para produção a qualquer momento ou descarregar a sua configuração.");
+            }
+            case "SANDBOX_PRUNE_PROMOTE_WARN2" -> {
+                subject = actionLabel(lang,
+                        "FastBite Sandbox — Final reminder for " + tenantId,
+                        "FastBite Sandbox — Último recordatorio para " + tenantId,
+                        "FastBite Sandbox — Último lembrete para " + tenantId);
+                body = actionLabel(lang,
+                        "Your practice location \"" + tenantId + "\" is approaching the sandbox time limit without moving to production. Choose \"Go to production\" soon or download your configuration.",
+                        "Tu local de pruebas \"" + tenantId + "\" se acerca al límite de tiempo del entorno de pruebas sin pasar a producción. Elige «Pasar a producción» pronto o descarga tu configuración.",
+                        "O seu espaço de testes \"" + tenantId + "\" aproxima-se do limite de tempo do ambiente de testes sem passar para produção. Escolha «Passar para produção» em breve ou descarregue a sua configuração.");
+            }
+            default -> {
+                subject = actionLabel(lang,
+                        "FastBite Sandbox — Action required: Go to production for " + tenantId,
+                        "FastBite Sandbox — Acción necesaria: Pasar a producción para " + tenantId,
+                        "FastBite Sandbox — Ação necessária: Passar para produção para " + tenantId);
+                body = actionLabel(lang,
+                        "Your practice location \"" + tenantId + "\" has reached the sandbox period limit. Choose \"Go to production\" (your trial starts then) or download your configuration; otherwise it will be hidden in 7 days (with a 7-day undo window before permanent deletion).",
+                        "Tu local de pruebas \"" + tenantId + "\" ha alcanzado el límite del periodo de pruebas. Elige «Pasar a producción» (entonces comienza tu prueba) o descarga tu configuración; de lo contrario se ocultará en 7 días (con 7 días para deshacer antes del borrado definitivo).",
+                        "O seu espaço de testes \"" + tenantId + "\" atingiu o limite do período de testes. Escolha «Passar para produção» (o seu período de experiência começa então) ou descarregue a sua configuração; caso contrário será ocultado dentro de 7 dias (com 7 dias para anular antes da eliminação definitiva).");
+            }
+        }
+        send("sandbox-pruning", email, subject, body + "\n\n" + action + ":\n" + downloadLink, body, downloadLink, action, lang);
+    }
     private void send(String kind, String email, String subject, String plain, String body, String link, String action, String language) {
         String heading = switch (kind) {
             case "owner-verification" -> actionLabel(language, "Verify your email", "Verifica tu correo", "Confirme o seu email");

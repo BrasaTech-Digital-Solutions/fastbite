@@ -36,6 +36,30 @@ public class AccountMailOutboxJdbcAdapter implements AccountMailOutboxPort {
     @Override public Optional<Claim> claim(Instant now) { return claim(null, now); }
     @Override public Optional<Claim> claimForSubject(String subjectId, Instant now) { return claim(subjectId, now); }
 
+    @Override
+    public Optional<Claim> claimSandboxPruning(Instant now) {
+        return transaction(connection -> {
+            String sql = "SELECT id, subject_id, attempts, purpose FROM public.account_email_outbox "
+                    + "WHERE purpose IN ('SANDBOX_PRUNE_IDLE_WARN', 'SANDBOX_PRUNE_PROMOTE_WARN1', 'SANDBOX_PRUNE_PROMOTE_WARN2', 'SANDBOX_PRUNE_PROMOTE_DEADLINE') AND "
+                    + "((state = 'PENDING' AND available_at <= ?) OR (state = 'CLAIMED' AND claimed_at <= ?)) "
+                    + "ORDER BY created_at FETCH FIRST 1 ROWS ONLY FOR UPDATE SKIP LOCKED";
+            try (var query = statement(connection, sql, now.toEpochMilli(), now.toEpochMilli() - LEASE_MS);
+                 var rows = query.executeQuery()) {
+                if (!rows.next()) return Optional.empty();
+                String id = rows.getString(1), subject = rows.getString(2), claimId = UUID.randomUUID().toString();
+                int attempts = rows.getInt(3) + 1;
+                String purpose = rows.getString(4);
+                if (attempts > MAX_ATTEMPTS) {
+                    update(connection, "UPDATE public.account_email_outbox SET state = 'FAILED', finished_at = ?, claim_id = NULL, claimed_at = NULL WHERE id = ?", now.toEpochMilli(), id);
+                    log.warn("Account email delivery failed: outbox={} purpose={} attempt={} reason=lease-expired state=FAILED", id, purpose, attempts - 1);
+                    return Optional.empty();
+                }
+                update(connection, "UPDATE public.account_email_outbox SET state = 'CLAIMED', claim_id = ?, claimed_at = ?, attempts = ? WHERE id = ?", claimId, now.toEpochMilli(), attempts, id);
+                return Optional.of(new Claim(id, claimId, subject, attempts, purpose));
+            }
+        });
+    }
+
     private Optional<Claim> claim(String subjectId, Instant now) {
         return transaction(connection -> {
             String sql = "SELECT id, subject_id, attempts, purpose FROM public.account_email_outbox WHERE purpose IN ('OWNER_SETUP', 'SIGNUP_VERIFY', 'SIGNUP_NOTICE', 'OWNER_VERIFY', 'OWNER_EMAIL_NOTICE', 'PASSWORD_RESET', 'STAFF_VERIFY', 'VERIFACTU_ON_HOLD', 'VERIFACTU_OPENED', 'VERIFACTU_OPENED_TRIAL', 'VERIFACTU_OPENED_FREE', 'VERIFACTU_REOPENED') AND "
@@ -128,6 +152,14 @@ public class AccountMailOutboxJdbcAdapter implements AccountMailOutboxPort {
                     email = row.getString(1); username = row.getString(2); language = row.getString(3);
                 }
                 limitKey = "verifactu:" + claim.subjectId();
+            } else if (isSandboxPruningPurpose(claim.purpose())) {
+                try (var query = statement(connection,
+                        "SELECT u.email, u.username, COALESCE(u.account_language, 'en') FROM public.tenant_locations l JOIN public.users u ON u.username = l.owner_username WHERE l.tenant_id = ? AND l.pending_delete_at IS NULL AND u.active = TRUE AND u.email IS NOT NULL AND u.email_verified_at IS NOT NULL",
+                        claim.subjectId()); var row = query.executeQuery()) {
+                    if (!row.next()) return cancel(connection, claim, now);
+                    email = row.getString(1); username = row.getString(2); language = row.getString(3);
+                }
+                limitKey = "sandbox_prune:" + claim.subjectId();
             } else return cancel(connection, claim, now);
             long time = now.toEpochMilli(), window = time - Duration.ofDays(1).toMillis();
             try (var query = statement(connection, "SELECT COUNT(*), MAX(sent_at), MIN(sent_at) FROM public.account_email_limits WHERE subject_key = ? AND purpose = ? AND sent_at > ?", limitKey, claim.purpose(), window); var row = query.executeQuery()) {
@@ -186,6 +218,47 @@ public class AccountMailOutboxJdbcAdapter implements AccountMailOutboxPort {
                 || "VERIFACTU_OPENED_TRIAL".equals(purpose)
                 || "VERIFACTU_OPENED_FREE".equals(purpose)
                 || "VERIFACTU_REOPENED".equals(purpose);
+    }
+
+    private static boolean isSandboxPruningPurpose(String purpose) {
+        return "SANDBOX_PRUNE_IDLE_WARN".equals(purpose)
+                || "SANDBOX_PRUNE_PROMOTE_WARN1".equals(purpose)
+                || "SANDBOX_PRUNE_PROMOTE_WARN2".equals(purpose)
+                || "SANDBOX_PRUNE_PROMOTE_DEADLINE".equals(purpose);
+    }
+
+    @Override
+    public boolean enqueueSandboxPruningNotice(String tenantId, String purpose, Instant now) {
+        if (tenantId == null || tenantId.isBlank() || !isSandboxPruningPurpose(purpose)) {
+            return false;
+        }
+        String normalizedTenant = tenantId.strip();
+        Instant effectiveNow = now == null ? Instant.now() : now;
+        return transaction(connection -> {
+            String email;
+            String language;
+            try (var query = statement(connection,
+                    "SELECT u.email, COALESCE(u.account_language, 'en') FROM public.tenant_locations l JOIN public.users u ON u.username = l.owner_username WHERE l.tenant_id = ? AND l.pending_delete_at IS NULL AND u.active = TRUE AND u.email IS NOT NULL AND u.email_verified_at IS NOT NULL",
+                    normalizedTenant); var row = query.executeQuery()) {
+                if (!row.next()) {
+                    return false;
+                }
+                email = row.getString(1);
+                language = row.getString(2);
+            }
+            try (var query = statement(connection,
+                    "SELECT id FROM public.account_email_outbox WHERE subject_type = 'LOCATION' AND subject_id = ? AND purpose = ? AND state IN ('PENDING', 'CLAIMED')",
+                    normalizedTenant, purpose); var row = query.executeQuery()) {
+                if (row.next()) {
+                    return false;
+                }
+            }
+            long time = effectiveNow.toEpochMilli();
+            update(connection,
+                    "INSERT INTO public.account_email_outbox (id, purpose, subject_type, subject_id, tenant_id, language, recipient_email, state, attempts, available_at, created_at) VALUES (?, ?, 'LOCATION', ?, ?, ?, ?, 'PENDING', 0, ?, ?)",
+                    UUID.randomUUID().toString(), purpose, normalizedTenant, normalizedTenant, language, email, time, time);
+            return true;
+        });
     }
 
     @Override

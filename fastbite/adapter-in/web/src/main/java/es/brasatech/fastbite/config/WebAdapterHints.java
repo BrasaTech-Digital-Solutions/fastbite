@@ -7,17 +7,24 @@ import es.brasatech.fastbite.application.platform.SandboxLinkPort;
 import es.brasatech.fastbite.application.tenant.LocationLifecycleService;
 import es.brasatech.fastbite.application.tenant.LocationNameHoldPort;
 import es.brasatech.fastbite.application.tenant.NifTrialPort;
+import es.brasatech.fastbite.application.tenant.SandboxPruningService;
 import es.brasatech.fastbite.application.verifactu.VerifactuAuthorizationGate;
 import es.brasatech.fastbite.application.verifactu.VerifactuAuthorizationRequiredException;
 import es.brasatech.fastbite.application.verifactu.VerifactuAuthorizationService;
 import es.brasatech.fastbite.controller.EnvironmentAdvice;
 import es.brasatech.fastbite.controller.OwnerWorkspaceController;
 import es.brasatech.fastbite.controller.PlatformExceptionsController;
+import es.brasatech.fastbite.controller.PlatformSandboxPruningController;
 import es.brasatech.fastbite.controller.PlatformVerifactuAdminController;
 import es.brasatech.fastbite.domain.I18nField;
 import es.brasatech.fastbite.domain.tenant.AdminException;
 import es.brasatech.fastbite.domain.tenant.AdminExceptionTargetType;
 import es.brasatech.fastbite.domain.tenant.AdminExceptionType;
+import es.brasatech.fastbite.domain.tenant.SandboxPruningAction;
+import es.brasatech.fastbite.domain.tenant.SandboxPruningSettings;
+import es.brasatech.fastbite.domain.tenant.SandboxPruningSettingsAudit;
+import es.brasatech.fastbite.domain.tenant.SandboxPruningStage;
+import es.brasatech.fastbite.domain.tenant.SandboxPruningState;
 import es.brasatech.fastbite.domain.customization.CustomizationDto;
 import es.brasatech.fastbite.domain.customization.CustomizationOptionDto;
 import es.brasatech.fastbite.domain.group.Group;
@@ -302,5 +309,16 @@ public class WebAdapterHints implements RuntimeHintsRegistrar {
         hints.reflection().registerType(TypeReference.of(PlatformExceptionsController.ExceptionRow.class), MemberCategory.values());
         hints.reflection().registerType(TypeReference.of(PendingSandboxExceptionSyncPort.PendingSync.class), MemberCategory.values());
         hints.reflection().registerType(TypeReference.of(PendingSandboxExceptionSyncPort.Action.class), MemberCategory.values());
+
+        // Sandbox pruning hints
+        hints.reflection().registerType(TypeReference.of(SandboxPruningSettings.class), MemberCategory.values());
+        hints.reflection().registerType(TypeReference.of(SandboxPruningSettingsAudit.class), MemberCategory.values());
+        hints.reflection().registerType(TypeReference.of(SandboxPruningStage.class), MemberCategory.values());
+        hints.reflection().registerType(TypeReference.of(SandboxPruningAction.class), MemberCategory.values());
+        hints.reflection().registerType(TypeReference.of(SandboxPruningState.class), MemberCategory.values());
+        hints.reflection().registerType(TypeReference.of(SandboxPruningService.RunSummary.class), MemberCategory.values());
+        hints.reflection().registerType(TypeReference.of(SandboxPruningService.LocationView.class), MemberCategory.values());
+        hints.reflection().registerType(TypeReference.of(PlatformSandboxPruningController.LocationRow.class), MemberCategory.values());
+        hints.reflection().registerType(TypeReference.of(PlatformSandboxPruningController.AuditRow.class), MemberCategory.values());
     }
 }

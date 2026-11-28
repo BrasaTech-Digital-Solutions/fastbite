@@ -1,0 +1,134 @@
+package es.brasatech.fastbite.jpa.tenant;
+
+import es.brasatech.fastbite.application.mail.AccountMailOutboxPort;
+import es.brasatech.fastbite.application.tenant.SandboxPruningService;
+import es.brasatech.fastbite.domain.tenant.SandboxPruningAction;
+import es.brasatech.fastbite.domain.tenant.SandboxPruningSettings;
+import es.brasatech.fastbite.domain.tenant.SandboxPruningSettingsAudit;
+import es.brasatech.fastbite.domain.tenant.SandboxPruningStage;
+import es.brasatech.fastbite.domain.tenant.SandboxPruningState;
+import org.flywaydb.core.Flyway;
+import org.h2.jdbcx.JdbcDataSource;
+import org.junit.jupiter.api.Test;
+
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+class SandboxPruningJdbcAdapterTest {
+
+    private static JdbcDataSource freshDb(String name) {
+        JdbcDataSource ds = new JdbcDataSource();
+        ds.setURL("jdbc:h2:mem:" + name + "_" + UUID.randomUUID().toString().replace("-", "")
+                + ";DB_CLOSE_DELAY=-1");
+        ds.setUser("sa");
+        ds.setPassword("");
+        return ds;
+    }
+
+    private static void migratePlatform(JdbcDataSource ds) {
+        String[] locations = {"classpath:db/migration/platform"};
+        Flyway.configure()
+                .dataSource(ds)
+                .defaultSchema("PUBLIC")
+                .schemas("PUBLIC")
+                .locations(locations)
+                .resourceProvider(new MigrationResourceProvider(locations))
+                .javaMigrationClassProvider(List::of)
+                .javaMigrations(new V22__Platform_users_and_drop_restaurant_tables())
+                .load()
+                .migrate();
+    }
+
+    @Test
+    void v46DefaultsSettingsAuditClaimsAndLoginTracking() {
+        JdbcDataSource ds = freshDb("v46_pruning");
+        migratePlatform(ds);
+        SandboxPruningJdbcAdapter adapter = new SandboxPruningJdbcAdapter(ds);
+
+        SandboxPruningSettings defaults = adapter.loadSettings();
+        assertThat(defaults.dryRun()).isTrue();
+        assertThat(defaults.idleWarnDays()).isEqualTo(26);
+        assertThat(defaults.idleHideDays()).isEqualTo(33);
+        assertThat(defaults.promoteWarn1Days()).isEqualTo(45);
+        assertThat(defaults.promoteWarn2Days()).isEqualTo(55);
+        assertThat(defaults.promoteDeadlineDays()).isEqualTo(60);
+        assertThat(defaults.promoteHideGraceDays()).isEqualTo(7);
+
+        Instant t0 = Instant.parse("2026-06-01T12:00:00Z");
+        adapter.saveSettings(
+                new SandboxPruningSettings(false, 20, 30, 45, 55, 60, 7, "brasatech", t0),
+                "brasatech", t0, "dryRun: true -> false");
+        assertThat(adapter.loadSettings().dryRun()).isFalse();
+        assertThat(adapter.loadSettings().idleWarnDays()).isEqualTo(20);
+        List<SandboxPruningSettingsAudit> audits = adapter.listAudit(10);
+        assertThat(audits).hasSize(1);
+        assertThat(audits.getFirst().changedBy()).isEqualTo("brasatech");
+        assertThat(audits.getFirst().changesSummary()).isEqualTo("dryRun: true -> false");
+
+        // Multi-instance atomic claim
+        assertThat(adapter.tryClaim("bistro", "tok-1", t0, t0.plus(15, ChronoUnit.MINUTES))).isTrue();
+        assertThat(adapter.tryClaim("bistro", "tok-2", t0.plusSeconds(30), t0.plus(16, ChronoUnit.MINUTES))).isFalse();
+
+        SandboxPruningState eval = new SandboxPruningState(
+                "bistro", null, t0, null, null, null,
+                SandboxPruningStage.IDLE_WARNING, SandboxPruningAction.HIDE_IDLE, t0.plus(7, ChronoUnit.DAYS),
+                null, null, t0);
+        adapter.saveEvaluation(eval, "tok-1");
+        assertThat(adapter.findState("bistro")).isPresent();
+        assertThat(adapter.findState("bistro").get().idleWarnedAt()).isEqualTo(t0);
+
+        // Login resets idle_warned_at and records last_login_at
+        Instant loginAt = t0.plus(1, ChronoUnit.HOURS);
+        adapter.recordLogin("bistro", loginAt);
+        SandboxPruningState afterLogin = adapter.findState("bistro").orElseThrow();
+        assertThat(afterLogin.lastLoginAt()).isEqualTo(loginAt);
+        assertThat(afterLogin.idleWarnedAt()).isNull();
+
+        // After lease expiry, second instance can claim
+        assertThat(adapter.tryClaim("bistro", "tok-2", t0.plus(16, ChronoUnit.MINUTES), t0.plus(31, ChronoUnit.MINUTES))).isTrue();
+    }
+
+    @Test
+    void outboxEnqueuesClaimsAndIssuesSandboxPruningNoticeWithoutMarketingOptIn() throws Exception {
+        JdbcDataSource ds = freshDb("v46_pruning_outbox");
+        migratePlatform(ds);
+        Instant now = Instant.parse("2026-06-01T12:00:00Z");
+
+        try (Connection c = ds.getConnection()) {
+            try (PreparedStatement ps = c.prepareStatement(
+                    "INSERT INTO public.users (id, username, password, full_name, email, email_verified_at, active, account_language) "
+                            + "VALUES ('u1', 'ana', 'hash', 'Ana', 'ana@example.test', ?, TRUE, 'es')")) {
+                ps.setLong(1, now.toEpochMilli());
+                ps.executeUpdate();
+            }
+            try (PreparedStatement ps = c.prepareStatement(
+                    "INSERT INTO public.tenant_locations (id, owner_username, tenant_id, plan) VALUES ('l1', 'ana', 'bistro', 'RESTAURANT')")) {
+                ps.executeUpdate();
+            }
+        }
+
+        AccountMailOutboxJdbcAdapter outbox = new AccountMailOutboxJdbcAdapter(ds);
+        assertThat(outbox.enqueueSandboxPruningNotice("bistro", SandboxPruningService.PURPOSE_IDLE_WARN, now)).isTrue();
+        // Duplicate while pending is ignored
+        assertThat(outbox.enqueueSandboxPruningNotice("bistro", SandboxPruningService.PURPOSE_IDLE_WARN, now)).isFalse();
+
+        // Regular claim() does not claim sandbox pruning notices
+        assertThat(outbox.claim(now)).isEmpty();
+
+        Optional<AccountMailOutboxPort.Claim> claimed = outbox.claimSandboxPruning(now);
+        assertThat(claimed).isPresent();
+        assertThat(claimed.get().purpose()).isEqualTo(SandboxPruningService.PURPOSE_IDLE_WARN);
+
+        Optional<AccountMailOutboxPort.Recipient> recipient = outbox.issue(claimed.get(), "hash", now);
+        assertThat(recipient).isPresent();
+        assertThat(recipient.get().email()).isEqualTo("ana@example.test");
+        assertThat(recipient.get().language()).isEqualTo("es");
+    }
+}
