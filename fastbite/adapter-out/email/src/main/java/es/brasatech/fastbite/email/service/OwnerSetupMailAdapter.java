@@ -249,8 +249,15 @@ public class OwnerSetupMailAdapter implements OwnerSetupMailPort {
         send("verifactu-opened", email, subject, body + "\n\n" + link, body, link, action, language);
     }
     @Override public void sendSandboxPruningNotice(String email, String tenantId, String purpose, String downloadLink, String language) {
+        sendSandboxPruningNotice(email, tenantId, purpose, downloadLink, null, language);
+    }
+    @Override public void sendSandboxPruningNotice(String email, String tenantId, String purpose, String downloadLink, String payload, String language) {
         String lang = language == null ? "en" : language;
         String action = actionLabel(lang, "Download configuration", "Descargar configuración", "Descarregar configuração");
+        String days = payloadParam(payload, "days", "");
+        String grace = payloadParam(payload, "grace", "");
+        String undo = payloadParam(payload, "undo", "");
+        String date = payloadParam(payload, "date", "");
         String subject;
         String body;
         switch (purpose == null ? "" : purpose) {
@@ -259,43 +266,89 @@ public class OwnerSetupMailAdapter implements OwnerSetupMailPort {
                         "FastBite Sandbox — Inactivity notice for " + tenantId,
                         "FastBite Sandbox — Aviso de inactividad para " + tenantId,
                         "FastBite Sandbox — Aviso de inatividade para " + tenantId);
+                String whenEn = !date.isEmpty() ? " on " + date : (!grace.isEmpty() ? " in " + grace + " days" : " soon");
+                String whenEs = !date.isEmpty() ? " el " + date : (!grace.isEmpty() ? " en " + grace + " días" : " pronto");
+                String whenPt = !date.isEmpty() ? " em " + date : (!grace.isEmpty() ? " dentro de " + grace + " dias" : " em breve");
+                String inactiveEn = !days.isEmpty() ? "for " + days + " days" : "recently";
+                String inactiveEs = !days.isEmpty() ? "durante " + days + " días" : "recientemente";
+                String inactivePt = !days.isEmpty() ? "há " + days + " dias" : "recentemente";
                 body = actionLabel(lang,
-                        "Your practice location \"" + tenantId + "\" has had no owner or staff sign-in recently. Sign in to keep it active, or download your configuration before it is hidden for cleanup.",
-                        "Tu local de pruebas \"" + tenantId + "\" no ha tenido accesos de propietario ni de personal recientemente. Inicia sesión para mantenerlo activo o descarga tu configuración antes de que se oculte por inactividad.",
-                        "O seu espaço de testes \"" + tenantId + "\" não teve acessos de proprietário nem de equipa recentemente. Inicie sessão para o manter ativo ou descarregue a sua configuração antes de ser ocultado por inatividade.");
+                        "Your practice location \"" + tenantId + "\" has had no owner or staff sign-in " + inactiveEn + ". Sign in to keep it active, or download your configuration before it is hidden" + whenEn + ".",
+                        "Tu local de pruebas \"" + tenantId + "\" no ha tenido accesos de propietario ni de personal " + inactiveEs + ". Inicia sesión para mantenerlo activo o descarga tu configuración antes de que se oculte" + whenEs + ".",
+                        "O seu espaço de testes \"" + tenantId + "\" não teve acessos de proprietário nem de equipa " + inactivePt + ". Inicie sessão para o manter ativo ou descarregue a sua configuração antes de ser ocultado" + whenPt + ".");
             }
             case "SANDBOX_PRUNE_PROMOTE_WARN1" -> {
                 subject = actionLabel(lang,
                         "FastBite Sandbox — Reminder to go to production for " + tenantId,
                         "FastBite Sandbox — Recordatorio para pasar a producción: " + tenantId,
                         "FastBite Sandbox — Lembrete para passar para produção: " + tenantId);
+                String ageEn = !days.isEmpty() ? days + " days" : "a while";
+                String ageEs = !days.isEmpty() ? days + " días" : "un tiempo";
+                String agePt = !days.isEmpty() ? days + " dias" : "algum tempo";
+                String deadlineEn = !date.isEmpty() ? " (choice date: " + date + ")" : "";
+                String deadlineEs = !date.isEmpty() ? " (fecha límite: " + date + ")" : "";
+                String deadlinePt = !date.isEmpty() ? " (data limite: " + date + ")" : "";
                 body = actionLabel(lang,
-                        "Your practice location \"" + tenantId + "\" has been in sandbox for 45 days without moving to production. Remember you can move to production at any time or download your configuration.",
-                        "Tu local de pruebas \"" + tenantId + "\" lleva 45 días en el entorno de pruebas sin pasar a producción. Recuerda que puedes pasar a producción en cualquier momento o descargar tu configuración.",
-                        "O seu espaço de testes \"" + tenantId + "\" está há 45 dias no ambiente de testes sem passar para produção. Lembre-se de que pode passar para produção a qualquer momento ou descarregar a sua configuração.");
+                        "Your practice location \"" + tenantId + "\" has been in sandbox for " + ageEn + " without moving to production" + deadlineEn + ". Remember you can move to production at any time or download your configuration.",
+                        "Tu local de pruebas \"" + tenantId + "\" lleva " + ageEs + " en el entorno de pruebas sin pasar a producción" + deadlineEs + ". Recuerda que puedes pasar a producción en cualquier momento o descargar tu configuración.",
+                        "O seu espaço de testes \"" + tenantId + "\" está há " + agePt + " no ambiente de testes sem passar para produção" + deadlinePt + ". Lembre-se de que pode passar para produção a qualquer momento ou descarregar a sua configuração.");
             }
             case "SANDBOX_PRUNE_PROMOTE_WARN2" -> {
                 subject = actionLabel(lang,
                         "FastBite Sandbox — Final reminder for " + tenantId,
                         "FastBite Sandbox — Último recordatorio para " + tenantId,
                         "FastBite Sandbox — Último lembrete para " + tenantId);
+                String deadlineEn = !date.isEmpty() ? " on " + date : " soon";
+                String deadlineEs = !date.isEmpty() ? " el " + date : " pronto";
+                String deadlinePt = !date.isEmpty() ? " em " + date : " em breve";
                 body = actionLabel(lang,
-                        "Your practice location \"" + tenantId + "\" is approaching the sandbox time limit without moving to production. Choose \"Go to production\" soon or download your configuration.",
-                        "Tu local de pruebas \"" + tenantId + "\" se acerca al límite de tiempo del entorno de pruebas sin pasar a producción. Elige «Pasar a producción» pronto o descarga tu configuración.",
-                        "O seu espaço de testes \"" + tenantId + "\" aproxima-se do limite de tempo do ambiente de testes sem passar para produção. Escolha «Passar para produção» em breve ou descarregue a sua configuração.");
+                        "Your practice location \"" + tenantId + "\" is approaching the sandbox time limit" + deadlineEn + " without moving to production. Choose \"Go to production\" soon or download your configuration.",
+                        "Tu local de pruebas \"" + tenantId + "\" se acerca al límite de tiempo del entorno de pruebas" + deadlineEs + " sin pasar a producción. Elige «Pasar a producción» pronto o descarga tu configuración.",
+                        "O seu espaço de testes \"" + tenantId + "\" aproxima-se do limite de tempo do ambiente de testes" + deadlinePt + " sem passar para produção. Escolha «Passar para produção» em breve ou descarregue a sua configuração.");
+            }
+            case "SANDBOX_PRUNE_HIDDEN" -> {
+                subject = actionLabel(lang,
+                        "FastBite Sandbox — Location hidden: " + tenantId,
+                        "FastBite Sandbox — Local ocultado: " + tenantId,
+                        "FastBite Sandbox — Local ocultado: " + tenantId);
+                String undoUntilEn = !date.isEmpty() ? " until " + date : (!undo.isEmpty() ? " for " + undo + " days" : "");
+                String undoUntilEs = !date.isEmpty() ? " hasta el " + date : (!undo.isEmpty() ? " durante " + undo + " días" : "");
+                String undoUntilPt = !date.isEmpty() ? " até " + date : (!undo.isEmpty() ? " durante " + undo + " dias" : "");
+                body = actionLabel(lang,
+                        "Your practice location \"" + tenantId + "\" has been hidden for sandbox cleanup. You can still restore it from your owner console" + undoUntilEn + " before permanent deletion, or download your configuration after restoring.",
+                        "Tu local de pruebas \"" + tenantId + "\" se ha ocultado por limpieza del entorno de pruebas. Todavía puedes restaurarlo desde tu panel de propietario" + undoUntilEs + " antes del borrado definitivo, o descargar tu configuración.",
+                        "O seu espaço de testes \"" + tenantId + "\" foi ocultado para limpeza do ambiente de testes. Ainda pode restaurá-lo no painel de proprietário" + undoUntilPt + " antes da eliminação definitiva, ou descarregar a sua configuração.");
             }
             default -> {
                 subject = actionLabel(lang,
                         "FastBite Sandbox — Action required: Go to production for " + tenantId,
                         "FastBite Sandbox — Acción necesaria: Pasar a producción para " + tenantId,
                         "FastBite Sandbox — Ação necessária: Passar para produção para " + tenantId);
+                String hideWhenEn = !date.isEmpty() ? " on " + date : (!grace.isEmpty() ? " in " + grace + " days" : " soon");
+                String hideWhenEs = !date.isEmpty() ? " el " + date : (!grace.isEmpty() ? " en " + grace + " días" : " pronto");
+                String hideWhenPt = !date.isEmpty() ? " em " + date : (!grace.isEmpty() ? " dentro de " + grace + " dias" : " em breve");
+                String undoEn = !undo.isEmpty() ? " (with a " + undo + "-day undo window before permanent deletion)" : "";
+                String undoEs = !undo.isEmpty() ? " (con " + undo + " días para deshacer antes del borrado definitivo)" : "";
+                String undoPt = !undo.isEmpty() ? " (com " + undo + " dias para anular antes da eliminação definitiva)" : "";
                 body = actionLabel(lang,
-                        "Your practice location \"" + tenantId + "\" has reached the sandbox period limit. Choose \"Go to production\" (your trial starts then) or download your configuration; otherwise it will be hidden in 7 days (with a 7-day undo window before permanent deletion).",
-                        "Tu local de pruebas \"" + tenantId + "\" ha alcanzado el límite del periodo de pruebas. Elige «Pasar a producción» (entonces comienza tu prueba) o descarga tu configuración; de lo contrario se ocultará en 7 días (con 7 días para deshacer antes del borrado definitivo).",
-                        "O seu espaço de testes \"" + tenantId + "\" atingiu o limite do período de testes. Escolha «Passar para produção» (o seu período de experiência começa então) ou descarregue a sua configuração; caso contrário será ocultado dentro de 7 dias (com 7 dias para anular antes da eliminação definitiva).");
+                        "Your practice location \"" + tenantId + "\" has reached the sandbox period limit. Choose \"Go to production\" (your trial starts then) or download your configuration; otherwise it will be hidden" + hideWhenEn + undoEn + ".",
+                        "Tu local de pruebas \"" + tenantId + "\" ha alcanzado el límite del periodo de pruebas. Elige «Pasar a producción» (entonces comienza tu prueba) o descarga tu configuración; de lo contrario se ocultará" + hideWhenEs + undoEs + ".",
+                        "O seu espaço de testes \"" + tenantId + "\" atingiu o limite do período de testes. Escolha «Passar para produção» (o seu período de experiência começa então) ou descarregue a sua configuração; caso contrário será ocultado" + hideWhenPt + undoPt + ".");
             }
         }
         send("sandbox-pruning", email, subject, body + "\n\n" + action + ":\n" + downloadLink, body, downloadLink, action, lang);
+    }
+    private static String payloadParam(String payload, String key, String fallback) {
+        if (payload == null || payload.isBlank()) {
+            return fallback;
+        }
+        String prefix = key + "=";
+        for (String part : payload.split(";")) {
+            if (part.startsWith(prefix)) {
+                return part.substring(prefix.length()).strip();
+            }
+        }
+        return fallback;
     }
     private void send(String kind, String email, String subject, String plain, String body, String link, String action, String language) {
         String heading = switch (kind) {

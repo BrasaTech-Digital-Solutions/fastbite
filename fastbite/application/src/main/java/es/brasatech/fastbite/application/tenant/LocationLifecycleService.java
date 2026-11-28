@@ -123,6 +123,7 @@ public class LocationLifecycleService {
     private final LocationLifecycleMailPort mailPort;
     private final LocationNameHoldPort nameHolds;
     private final AdminExceptionService adminExceptions;
+    private SandboxPruningService sandboxPruning;
     private final Clock clock;
     private final ZoneId ordersTimeZone;
     private final int undoDays;
@@ -218,6 +219,11 @@ public class LocationLifecycleService {
 
     public int undoDays() {
         return undoDays;
+    }
+
+    @Autowired(required = false)
+    public void setSandboxPruningService(SandboxPruningService sandboxPruning) {
+        this.sandboxPruning = sandboxPruning;
     }
 
     public int effectiveUndoDays(String tenantId) {
@@ -386,6 +392,9 @@ public class LocationLifecycleService {
             subscriptions.restoreBillingAfterUndo(tenantId, ownerUsername, loc.stripeWasCanceling());
         }
         locations.clearPendingDelete(tenantId);
+        if (environment.sandbox() && sandboxPruning != null) {
+            sandboxPruning.recordUndo(tenantId);
+        }
         if (isLinkedProduction() && sandboxDeletionSync != null) {
             sandboxDeletionSync.restoreNowOrEnqueue(tenantId, ownerUsername);
         }

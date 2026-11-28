@@ -5,6 +5,8 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
+import java.time.Instant;
+
 /**
  * Periodically evaluates never-promoted sandbox locations for inactivity or promotion deadlines.
  * No-op in production.
@@ -33,5 +35,9 @@ public class SandboxPruningJob {
 
     public SandboxPruningService.RunSummary run() {
         return pruning.runBatch();
+    }
+
+    public SandboxPruningService.RunSummary run(Instant deadline) {
+        return pruning.runBatch(SandboxPruningService.DEFAULT_BATCH_SIZE, deadline);
     }
 }

@@ -4,6 +4,7 @@ import es.brasatech.fastbite.application.platform.PlatformAdmins;
 import es.brasatech.fastbite.application.platform.PlatformEnvironment;
 import es.brasatech.fastbite.application.tenant.SandboxPruningService;
 import es.brasatech.fastbite.application.tenant.TenantLocationService;
+import es.brasatech.fastbite.domain.exception.LocalizedRejection;
 import es.brasatech.fastbite.domain.tenant.SandboxPruningAction;
 import es.brasatech.fastbite.domain.tenant.SandboxPruningSettings;
 import es.brasatech.fastbite.domain.tenant.SandboxPruningSettingsAudit;
@@ -110,6 +111,7 @@ public class PlatformSandboxPruningController {
                 .toList();
 
         model.addAttribute("settings", settings);
+        model.addAttribute("liveAllowed", pruningService.isLiveAllowed());
         model.addAttribute("stageFilter", parsedFilter == null ? "" : parsedFilter.name());
         model.addAttribute("stages", SandboxPruningStage.values());
         model.addAttribute("pruningLocations", rows);
@@ -120,29 +122,35 @@ public class PlatformSandboxPruningController {
 
     @PostMapping("/owner/platform/sandbox-pruning/settings")
     public String updateSettings(
-            @RequestParam(name = "dryRun", defaultValue = "false") boolean dryRun,
+            @RequestParam(name = "dryRun", required = false) Boolean dryRun,
+            @RequestParam(name = "confirmLive", defaultValue = "false") boolean confirmLive,
             @RequestParam(name = "idleWarnDays") int idleWarnDays,
             @RequestParam(name = "idleHideDays") int idleHideDays,
             @RequestParam(name = "promoteWarn1Days") int promoteWarn1Days,
             @RequestParam(name = "promoteWarn2Days") int promoteWarn2Days,
             @RequestParam(name = "promoteDeadlineDays") int promoteDeadlineDays,
             @RequestParam(name = "promoteHideGraceDays") int promoteHideGraceDays,
+            @RequestParam(name = "undoGraceDays", defaultValue = "7") int undoGraceDays,
             Authentication auth,
             RedirectAttributes flash) {
         String admin = requireSandboxPlatformAdmin(auth);
         try {
             pruningService.updateSettings(
                     dryRun,
+                    confirmLive,
                     idleWarnDays,
                     idleHideDays,
                     promoteWarn1Days,
                     promoteWarn2Days,
                     promoteDeadlineDays,
                     promoteHideGraceDays,
+                    undoGraceDays,
                     admin);
             flash.addFlashAttribute("notice", msg("workspace.pruning.flash.saved"));
+        } catch (LocalizedRejection e) {
+            flash.addFlashAttribute("error", msg(e.key(), e.args()));
         } catch (IllegalArgumentException | IllegalStateException e) {
-            flash.addFlashAttribute("error", e.getMessage());
+            flash.addFlashAttribute("error", msg("workspace.pruning.error.invalid"));
         }
         return "redirect:/owner/platform/sandbox-pruning";
     }

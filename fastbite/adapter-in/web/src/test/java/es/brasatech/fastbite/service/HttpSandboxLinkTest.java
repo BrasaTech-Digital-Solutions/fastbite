@@ -273,6 +273,38 @@ class HttpSandboxLinkTest {
                 });
     }
 
+    @Test
+    @SuppressWarnings("unchecked")
+    void pruningStatusCheckTreats404AndNon200AsUnreachableAndOnly200ExistsFalseAsAbsent() throws Exception {
+        HttpResponse<String> notFound = mock(HttpResponse.class);
+        when(notFound.statusCode()).thenReturn(404);
+        when(notFound.body()).thenReturn("");
+        when(http.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
+                .thenReturn((HttpResponse) notFound);
+
+        assertThatThrownBy(() -> client.fetchProductionLocationStatusForPruning("anacafe", "ana"))
+                .isInstanceOf(SandboxLinkPort.Unavailable.class)
+                .satisfies(e -> assertThat(((SandboxLinkPort.Unavailable) e).reason()).isEqualTo(Reason.UNREACHABLE));
+
+        HttpResponse<String> absent200 = mock(HttpResponse.class);
+        when(absent200.statusCode()).thenReturn(200);
+        when(absent200.body()).thenReturn("{\"exists\":false,\"closed\":false,\"hasFiscalOrPaidActivity\":false,\"hasOrdersInProgress\":false,\"pendingDelete\":false,\"eraseAfter\":null}");
+        when(http.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
+                .thenReturn((HttpResponse) absent200);
+
+        var absent = client.fetchProductionLocationStatusForPruning("anacafe", "ana");
+        assertThat(absent.exists()).isFalse();
+
+        HttpResponse<String> present200 = mock(HttpResponse.class);
+        when(present200.statusCode()).thenReturn(200);
+        when(present200.body()).thenReturn("{\"exists\":true,\"closed\":false,\"hasFiscalOrPaidActivity\":true,\"hasOrdersInProgress\":false,\"pendingDelete\":false,\"eraseAfter\":null}");
+        when(http.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
+                .thenReturn((HttpResponse) present200);
+
+        var present = client.fetchProductionLocationStatusForPruning("anacafe", "ana");
+        assertThat(present.exists()).isTrue();
+    }
+
     @Nested
     class RealServerWatchdogProof {
 

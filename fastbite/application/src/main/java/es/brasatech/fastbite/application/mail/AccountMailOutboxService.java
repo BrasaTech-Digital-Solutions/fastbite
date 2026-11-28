@@ -107,10 +107,11 @@ public class AccountMailOutboxService {
                 case "VERIFACTU_REOPENED" -> mail.sendVerifactuReopened(target.email(), item.subjectId(),
                         origin + "/owner/console?view=today&location=" + item.subjectId(), target.language());
                 case "SANDBOX_PRUNE_IDLE_WARN", "SANDBOX_PRUNE_PROMOTE_WARN1",
-                     "SANDBOX_PRUNE_PROMOTE_WARN2", "SANDBOX_PRUNE_PROMOTE_DEADLINE" ->
+                     "SANDBOX_PRUNE_PROMOTE_WARN2", "SANDBOX_PRUNE_PROMOTE_DEADLINE",
+                     "SANDBOX_PRUNE_HIDDEN" ->
                         mail.sendSandboxPruningNotice(target.email(), item.subjectId(), item.purpose(),
                                 origin + "/owner/console?view=data&section=backup&location=" + item.subjectId(),
-                                target.language());
+                                item.payload(), target.language());
                 default -> throw new IllegalStateException("Unknown account email purpose");
             }
             outbox.sent(item, clock.instant());

@@ -5,6 +5,7 @@ import es.brasatech.fastbite.application.platform.PlatformAdmins;
 import es.brasatech.fastbite.application.platform.PlatformEnvironment;
 import es.brasatech.fastbite.application.platform.PlatformLink;
 import es.brasatech.fastbite.application.platform.SandboxLinkPort;
+import es.brasatech.fastbite.domain.exception.LocalizedRejection;
 import es.brasatech.fastbite.domain.tenant.SandboxPruningAction;
 import es.brasatech.fastbite.domain.tenant.SandboxPruningSettings;
 import es.brasatech.fastbite.domain.tenant.SandboxPruningSettingsAudit;
@@ -14,26 +15,33 @@ import es.brasatech.fastbite.domain.tenant.TenantLocation;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.OptionalInt;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Evaluates and prunes never-promoted sandbox locations according to DB-backed settings and
  * per-owner/per-location admin exceptions.
  * <p>
  * Sandbox-only: never runs in production, never touches promoted locations (or locations when
- * production is unreachable in linked mode), and defaults to global dry-run mode.
+ * production returns anything other than HTTP 200 with {@code exists=false}), never hides a
+ * location without a prior warning notice and grace period, respects post-undo grace windows,
+ * and defaults to global dry-run mode locked behind {@code fastbite.sandbox.pruning.live-allowed}.
  */
 @Service
 public class SandboxPruningService {
@@ -41,13 +49,20 @@ public class SandboxPruningService {
     private static final Logger log = LoggerFactory.getLogger(SandboxPruningService.class);
 
     public static final Duration CLAIM_LEASE = Duration.ofMinutes(15);
+    public static final Duration EVALUATION_COOLDOWN = Duration.ofHours(6);
+    public static final Duration ACTIVITY_THROTTLE = Duration.ofHours(24);
     public static final int DEFAULT_BATCH_SIZE = 20;
+    public static final int MAX_CONSECUTIVE_UNREACHABLE = 2;
     public static final int MAX_DAYS = 3650;
+    private static final int MAX_THROTTLE_ENTRIES = 10_000;
+    private static final DateTimeFormatter DATE_FMT = DateTimeFormatter.ofPattern("dd/MM/yyyy")
+            .withZone(ZoneId.of("Europe/Madrid"));
 
     public static final String PURPOSE_IDLE_WARN = "SANDBOX_PRUNE_IDLE_WARN";
     public static final String PURPOSE_PROMOTE_WARN1 = "SANDBOX_PRUNE_PROMOTE_WARN1";
     public static final String PURPOSE_PROMOTE_WARN2 = "SANDBOX_PRUNE_PROMOTE_WARN2";
     public static final String PURPOSE_PROMOTE_DEADLINE = "SANDBOX_PRUNE_PROMOTE_DEADLINE";
+    public static final String PURPOSE_HIDDEN = "SANDBOX_PRUNE_HIDDEN";
 
     public record RunSummary(
             int evaluated,
@@ -82,7 +97,8 @@ public class SandboxPruningService {
             int promoteWarn1Days,
             int promoteWarn2Days,
             int promoteDeadlineDays,
-            int promoteHideDays) {
+            int promoteHideGraceDays,
+            int undoGraceDays) {
     }
 
     private record PlannedEvaluation(
@@ -102,6 +118,8 @@ public class SandboxPruningService {
     private final SandboxLinkPort sandboxLink;
     private final PlatformAdmins admins;
     private final Clock clock;
+    private final boolean liveAllowed;
+    private final ConcurrentHashMap<String, Instant> recentActivity = new ConcurrentHashMap<>();
 
     @Autowired
     public SandboxPruningService(
@@ -114,7 +132,8 @@ public class SandboxPruningService {
             @Autowired(required = false) PlatformLink link,
             @Autowired(required = false) SandboxLinkPort sandboxLink,
             PlatformAdmins admins,
-            @Autowired(required = false) Clock clock) {
+            @Autowired(required = false) Clock clock,
+            @Value("${fastbite.sandbox.pruning.live-allowed:false}") boolean liveAllowed) {
         this.store = Objects.requireNonNull(store, "store");
         this.locations = Objects.requireNonNull(locations, "locations");
         this.deletionPort = Objects.requireNonNull(deletionPort, "deletionPort");
@@ -125,20 +144,43 @@ public class SandboxPruningService {
         this.sandboxLink = sandboxLink;
         this.admins = Objects.requireNonNull(admins, "admins");
         this.clock = clock == null ? Clock.systemUTC() : clock;
+        this.liveAllowed = liveAllowed;
+    }
+
+    public SandboxPruningService(
+            SandboxPruningStore store,
+            TenantLocationService locations,
+            TenantDeletionPort deletionPort,
+            AdminExceptionService adminExceptions,
+            AccountMailOutboxPort mailOutbox,
+            PlatformEnvironment environment,
+            PlatformLink link,
+            SandboxLinkPort sandboxLink,
+            PlatformAdmins admins,
+            Clock clock) {
+        this(store, locations, deletionPort, adminExceptions, mailOutbox,
+                environment, link, sandboxLink, admins, clock, false);
     }
 
     public boolean isAvailable() {
         return environment.sandbox();
     }
 
+    public boolean isLiveAllowed() {
+        return liveAllowed;
+    }
+
     public void recordTenantLogin(String tenantId) {
         if (!environment.sandbox() || tenantId == null || tenantId.isBlank()) {
             return;
         }
+        String clean = tenantId.strip();
+        Instant now = clock.instant();
         try {
-            store.recordLogin(tenantId.strip(), clock.instant());
+            store.recordLogin(clean, now);
+            rememberActivity(clean, now);
         } catch (RuntimeException e) {
-            log.warn("Could not record sandbox login for location '{}': {}", tenantId, e.getMessage());
+            log.warn("Could not record sandbox login for location '{}': {}", clean, e.getMessage());
         }
     }
 
@@ -151,10 +193,52 @@ public class SandboxPruningService {
             for (TenantLocation loc : locations.getLocationsByOwner(ownerUsername.strip())) {
                 if (loc != null && loc.tenantId() != null && !deletionPort.isProtectedTenant(loc.tenantId())) {
                     store.recordLogin(loc.tenantId(), now);
+                    rememberActivity(loc.tenantId(), now);
                 }
             }
         } catch (RuntimeException e) {
             log.warn("Could not record sandbox login for owner '{}': {}", ownerUsername, e.getMessage());
+        }
+    }
+
+    /**
+     * Records authenticated request activity at most once per 24 hours per tenant using an
+     * in-memory throttle, so long-lived POS/staff sessions do not look idle without writing on
+     * every request.
+     */
+    public void recordActivityThrottled(String tenantId) {
+        if (!environment.sandbox() || tenantId == null || tenantId.isBlank()) {
+            return;
+        }
+        String clean = tenantId.strip();
+        if (deletionPort.isProtectedTenant(clean)) {
+            return;
+        }
+        Instant now = clock.instant();
+        Instant last = recentActivity.get(clean);
+        if (last != null && now.isBefore(last.plus(ACTIVITY_THROTTLE))) {
+            return;
+        }
+        try {
+            store.recordLogin(clean, now);
+            rememberActivity(clean, now);
+        } catch (RuntimeException e) {
+            log.warn("Could not record throttled sandbox activity for '{}': {}", clean, e.getMessage());
+        }
+    }
+
+    /**
+     * Records that a hidden sandbox location was restored via undo, granting a fresh grace window
+     * ({@code undo_grace_days}) before pruning may hide it again.
+     */
+    public void recordUndo(String tenantId) {
+        if (!environment.sandbox() || tenantId == null || tenantId.isBlank()) {
+            return;
+        }
+        try {
+            store.recordUndo(tenantId.strip(), clock.instant());
+        } catch (RuntimeException e) {
+            log.warn("Could not record sandbox undo for '{}': {}", tenantId, e.getMessage());
         }
     }
 
@@ -169,26 +253,43 @@ public class SandboxPruningService {
     }
 
     public SandboxPruningSettings updateSettings(
-            boolean dryRun,
+            Boolean requestedDryRun,
+            boolean confirmLive,
             int idleWarnDays,
             int idleHideDays,
             int promoteWarn1Days,
             int promoteWarn2Days,
             int promoteDeadlineDays,
             int promoteHideGraceDays,
+            int undoGraceDays,
             String admin) {
         String cleanAdmin = requireSandboxAdmin(admin);
         validateSettings(idleWarnDays, idleHideDays, promoteWarn1Days, promoteWarn2Days,
-                promoteDeadlineDays, promoteHideGraceDays);
+                promoteDeadlineDays, promoteHideGraceDays, undoGraceDays);
         SandboxPruningSettings current = store.loadSettings();
+        // A missing dryRun parameter never changes dry_run.
+        boolean effectiveDryRun = requestedDryRun == null ? current.dryRun() : requestedDryRun;
+        if (!effectiveDryRun) {
+            if (!liveAllowed) {
+                throw new LocalizedRejection(
+                        "workspace.pruning.error.live_locked",
+                        "Live pruning mode is locked by server configuration (requires a new terms version).");
+            }
+            if (current.dryRun() && !confirmLive) {
+                throw new LocalizedRejection(
+                        "workspace.pruning.error.live_confirm_required",
+                        "Explicit confirmation is required to switch sandbox pruning to live mode.");
+            }
+        }
         SandboxPruningSettings next = new SandboxPruningSettings(
-                dryRun,
+                effectiveDryRun,
                 idleWarnDays,
                 idleHideDays,
                 promoteWarn1Days,
                 promoteWarn2Days,
                 promoteDeadlineDays,
                 promoteHideGraceDays,
+                undoGraceDays,
                 cleanAdmin,
                 clock.instant());
         String summary = buildChangeSummary(current, next);
@@ -198,6 +299,19 @@ public class SandboxPruningService {
         SandboxPruningSettings saved = store.saveSettings(next, cleanAdmin, clock.instant(), summary);
         log.info("Platform admin '{}' updated sandbox pruning settings: {}", cleanAdmin, summary);
         return saved;
+    }
+
+    public SandboxPruningSettings updateSettings(
+            boolean dryRun,
+            int idleWarnDays,
+            int idleHideDays,
+            int promoteWarn1Days,
+            int promoteWarn2Days,
+            int promoteDeadlineDays,
+            int promoteHideGraceDays,
+            String admin) {
+        return updateSettings(dryRun, !dryRun, idleWarnDays, idleHideDays, promoteWarn1Days,
+                promoteWarn2Days, promoteDeadlineDays, promoteHideGraceDays, 7, admin);
     }
 
     public List<LocationView> listLocationViews(String admin) {
@@ -280,22 +394,37 @@ public class SandboxPruningService {
     }
 
     public RunSummary runBatch() {
-        return runBatch(DEFAULT_BATCH_SIZE);
+        return runBatch(DEFAULT_BATCH_SIZE, null);
     }
 
     public RunSummary runBatch(int batchSize) {
+        return runBatch(batchSize, null);
+    }
+
+    public RunSummary runBatch(int batchSize, Instant deadline) {
         if (!environment.sandbox()) {
             return RunSummary.EMPTY;
         }
         int limit = Math.max(1, batchSize);
         Instant now = clock.instant();
-        Instant expiresAt = now.plus(CLAIM_LEASE);
+        if (isDeadlineNear(deadline)) {
+            return RunSummary.EMPTY;
+        }
         SandboxPruningSettings settings = store.loadSettings();
+        String claimToken = UUID.randomUUID().toString();
+        List<String> claimedTenants = store.claimBatch(
+                claimToken, now, now.plus(CLAIM_LEASE), now.minus(EVALUATION_COOLDOWN), limit);
+        if (claimedTenants.isEmpty()) {
+            return new RunSummary(0, 0, 0, 0, 0, 0, settings.dryRun());
+        }
+
+        Map<String, TenantLocation> locationByTenant = new HashMap<>();
+        for (TenantLocation loc : locations.getAllLocations()) {
+            if (loc != null && loc.tenantId() != null) {
+                locationByTenant.put(loc.tenantId(), loc);
+            }
+        }
         Map<String, Instant> createdMap = store.findAllLocationCreatedAt();
-        List<TenantLocation> all = locations.getAllLocations().stream()
-                .filter(loc -> loc != null && loc.tenantId() != null && !deletionPort.isProtectedTenant(loc.tenantId()))
-                .sorted(Comparator.comparing(TenantLocation::tenantId))
-                .toList();
 
         int evaluated = 0;
         int emailsQueued = 0;
@@ -303,48 +432,63 @@ public class SandboxPruningService {
         int skippedPromoted = 0;
         int skippedExempt = 0;
         int skippedUnreachable = 0;
+        int consecutiveUnreachable = 0;
 
-        for (TenantLocation loc : all) {
-            if (evaluated >= limit) {
+        for (int i = 0; i < claimedTenants.size(); i++) {
+            if (isDeadlineNear(deadline)) {
+                store.releaseClaims(claimedTenants.subList(i, claimedTenants.size()), claimToken);
                 break;
             }
-            String tenantId = loc.tenantId();
-            String claimToken = UUID.randomUUID().toString();
-            if (!store.tryClaim(tenantId, claimToken, now, expiresAt)) {
+            String tenantId = claimedTenants.get(i);
+            TenantLocation loc = locationByTenant.get(tenantId);
+            if (loc == null || deletionPort.isProtectedTenant(tenantId)) {
+                store.releaseClaim(tenantId, claimToken);
                 continue;
             }
+
             evaluated++;
             try {
                 SandboxPruningState existing = store.findState(tenantId).orElse(null);
                 Instant createdAt = createdMap.getOrDefault(tenantId, now);
 
                 if (loc.isPendingDelete() || loc.isClosed()) {
-                    store.saveEvaluation(stateWithOutcome(tenantId, existing,
+                    store.saveEvaluation(outcomeUpdate(tenantId,
                             SandboxPruningStage.HIDDEN, SandboxPruningAction.NONE, null, null, null, now), claimToken);
                     continue;
                 }
 
-                // Never prune a sandbox location that has a production copy (or when production is unreachable).
+                // Never prune a sandbox location that has a production copy (or when production is unreachable / non-200).
                 if (isLinkedSandbox()) {
                     if (sandboxLink == null) {
                         skippedUnreachable++;
-                        store.saveEvaluation(stateWithOutcome(tenantId, existing,
+                        consecutiveUnreachable++;
+                        store.saveEvaluation(outcomeUpdate(tenantId,
                                 SandboxPruningStage.SKIPPED_UNREACHABLE, SandboxPruningAction.NONE, null, null, null, now), claimToken);
+                        if (consecutiveUnreachable >= MAX_CONSECUTIVE_UNREACHABLE) {
+                            store.releaseClaims(claimedTenants.subList(i + 1, claimedTenants.size()), claimToken);
+                            break;
+                        }
                         continue;
                     }
                     SandboxLinkPort.ProductionLocationStatus prodStatus;
                     try {
-                        prodStatus = sandboxLink.fetchProductionLocationStatus(tenantId, loc.ownerUsername());
+                        prodStatus = sandboxLink.fetchProductionLocationStatusForPruning(tenantId, loc.ownerUsername());
+                        consecutiveUnreachable = 0;
                     } catch (RuntimeException e) {
                         log.warn("Skipping sandbox pruning for '{}': production unreachable ({})", tenantId, e.getMessage());
                         skippedUnreachable++;
-                        store.saveEvaluation(stateWithOutcome(tenantId, existing,
+                        consecutiveUnreachable++;
+                        store.saveEvaluation(outcomeUpdate(tenantId,
                                 SandboxPruningStage.SKIPPED_UNREACHABLE, SandboxPruningAction.NONE, null, null, null, now), claimToken);
+                        if (consecutiveUnreachable >= MAX_CONSECUTIVE_UNREACHABLE) {
+                            store.releaseClaims(claimedTenants.subList(i + 1, claimedTenants.size()), claimToken);
+                            break;
+                        }
                         continue;
                     }
                     if (prodStatus != null && prodStatus.exists()) {
                         skippedPromoted++;
-                        store.saveEvaluation(stateWithOutcome(tenantId, existing,
+                        store.saveEvaluation(outcomeUpdate(tenantId,
                                 SandboxPruningStage.PROMOTED, SandboxPruningAction.NONE, null, null, null, now), claimToken);
                         continue;
                     }
@@ -352,7 +496,7 @@ public class SandboxPruningService {
 
                 if (adminExceptions != null && adminExceptions.isPruningExempt(tenantId, loc.ownerUsername())) {
                     skippedExempt++;
-                    store.saveEvaluation(stateWithOutcome(tenantId, existing,
+                    store.saveEvaluation(outcomeUpdate(tenantId,
                             SandboxPruningStage.EXEMPT, SandboxPruningAction.NONE, null, null, null, now), claimToken);
                     continue;
                 }
@@ -367,60 +511,83 @@ public class SandboxPruningService {
                     Instant wouldAt = plan.dueAction() != SandboxPruningAction.NONE
                             ? now
                             : plan.nextActionAt();
-                    store.saveEvaluation(stateWithOutcome(tenantId, existing,
+                    store.saveEvaluation(outcomeUpdate(tenantId,
                             plan.stage(), plan.nextAction(), plan.nextActionAt(), wouldAction, wouldAt, now), claimToken);
                     continue;
                 }
 
                 // Live mode (dryRun == false)
-                Instant idleWarnedAt = existing == null ? null : existing.idleWarnedAt();
-                Instant promoteWarn1At = existing == null ? null : existing.promoteWarn1At();
-                Instant promoteWarn2At = existing == null ? null : existing.promoteWarn2At();
-                Instant promoteDeadlineAt = existing == null ? null : existing.promoteDeadlineNotifiedAt();
+                Instant newIdleWarnedAt = null;
+                Instant newPromoteWarn1At = null;
+                Instant newPromoteWarn2At = null;
+                Instant newPromoteDeadlineAt = null;
+                Instant newHiddenAt = null;
                 SandboxPruningStage finalStage = plan.stage();
                 SandboxPruningAction finalNextAction = plan.nextAction();
                 Instant finalNextActionAt = plan.nextActionAt();
 
+                int undoDays = adminExceptions != null
+                        ? adminExceptions.effectiveUndoDays(tenantId, LocationLifecycleService.DEFAULT_UNDO_DAYS)
+                        : LocationLifecycleService.DEFAULT_UNDO_DAYS;
+
                 switch (plan.dueAction()) {
                     case HIDE_IDLE, HIDE_UNPROMOTED -> {
-                        int undoDays = adminExceptions != null
-                                ? adminExceptions.effectiveUndoDays(tenantId, LocationLifecycleService.DEFAULT_UNDO_DAYS)
-                                : LocationLifecycleService.DEFAULT_UNDO_DAYS;
                         Instant eraseAfter = now.plus(undoDays, ChronoUnit.DAYS);
                         locations.markPendingDelete(tenantId, "sandbox-pruning", now, eraseAfter, null);
+                        newHiddenAt = now;
                         hidden++;
                         finalStage = SandboxPruningStage.HIDDEN;
                         finalNextAction = SandboxPruningAction.NONE;
                         finalNextActionAt = null;
+                        String hidePayload = "undo=" + undoDays + ";date=" + DATE_FMT.format(eraseAfter);
+                        if (enqueueNotice(tenantId, PURPOSE_HIDDEN, hidePayload, now)) {
+                            emailsQueued++;
+                        }
                         log.info("Sandbox pruning hid location '{}' (reason={}, eraseAfter={})",
                                 tenantId, plan.dueAction(), eraseAfter);
                     }
                     case SEND_IDLE_WARNING -> {
-                        if (idleWarnedAt == null) {
-                            enqueueNotice(tenantId, PURPOSE_IDLE_WARN, now);
-                            idleWarnedAt = now;
+                        int idleGrace = Math.max(1, thresholds.idleHideDays() - thresholds.idleWarnDays());
+                        Instant hideDate = now.plus(idleGrace, ChronoUnit.DAYS);
+                        String payload = "days=" + thresholds.idleWarnDays()
+                                + ";grace=" + idleGrace
+                                + ";date=" + DATE_FMT.format(hideDate);
+                        if (enqueueNotice(tenantId, PURPOSE_IDLE_WARN, payload, now)) {
+                            newIdleWarnedAt = now;
                             emailsQueued++;
+                            finalNextAction = SandboxPruningAction.HIDE_IDLE;
+                            finalNextActionAt = hideDate;
                         }
                     }
                     case SEND_PROMOTE_REMINDER_1 -> {
-                        if (promoteWarn1At == null) {
-                            enqueueNotice(tenantId, PURPOSE_PROMOTE_WARN1, now);
-                            promoteWarn1At = now;
+                        Instant deadlineDate = createdAt.plus(thresholds.promoteDeadlineDays(), ChronoUnit.DAYS);
+                        String payload = "days=" + thresholds.promoteWarn1Days()
+                                + ";date=" + DATE_FMT.format(deadlineDate);
+                        if (enqueueNotice(tenantId, PURPOSE_PROMOTE_WARN1, payload, now)) {
+                            newPromoteWarn1At = now;
                             emailsQueued++;
                         }
                     }
                     case SEND_PROMOTE_REMINDER_2 -> {
-                        if (promoteWarn2At == null) {
-                            enqueueNotice(tenantId, PURPOSE_PROMOTE_WARN2, now);
-                            promoteWarn2At = now;
+                        Instant deadlineDate = createdAt.plus(thresholds.promoteDeadlineDays(), ChronoUnit.DAYS);
+                        String payload = "days=" + thresholds.promoteWarn2Days()
+                                + ";date=" + DATE_FMT.format(deadlineDate);
+                        if (enqueueNotice(tenantId, PURPOSE_PROMOTE_WARN2, payload, now)) {
+                            newPromoteWarn2At = now;
                             emailsQueued++;
                         }
                     }
                     case SEND_PROMOTE_DEADLINE -> {
-                        if (promoteDeadlineAt == null) {
-                            enqueueNotice(tenantId, PURPOSE_PROMOTE_DEADLINE, now);
-                            promoteDeadlineAt = now;
+                        Instant hideDate = now.plus(thresholds.promoteHideGraceDays(), ChronoUnit.DAYS);
+                        String payload = "days=" + thresholds.promoteDeadlineDays()
+                                + ";grace=" + thresholds.promoteHideGraceDays()
+                                + ";undo=" + undoDays
+                                + ";date=" + DATE_FMT.format(hideDate);
+                        if (enqueueNotice(tenantId, PURPOSE_PROMOTE_DEADLINE, payload, now)) {
+                            newPromoteDeadlineAt = now;
                             emailsQueued++;
+                            finalNextAction = SandboxPruningAction.HIDE_UNPROMOTED;
+                            finalNextActionAt = hideDate;
                         }
                     }
                     case NONE -> {
@@ -428,20 +595,19 @@ public class SandboxPruningService {
                     }
                 }
 
-                SandboxPruningState updated = new SandboxPruningState(
+                store.saveEvaluation(new SandboxPruningStore.EvaluationUpdate(
                         tenantId,
-                        existing == null ? null : existing.lastLoginAt(),
-                        idleWarnedAt,
-                        promoteWarn1At,
-                        promoteWarn2At,
-                        promoteDeadlineAt,
+                        newIdleWarnedAt,
+                        newPromoteWarn1At,
+                        newPromoteWarn2At,
+                        newPromoteDeadlineAt,
+                        newHiddenAt,
                         finalStage,
                         finalNextAction,
                         finalNextActionAt,
                         null,
                         null,
-                        now);
-                store.saveEvaluation(updated, claimToken);
+                        now), claimToken);
             } catch (RuntimeException e) {
                 log.warn("Sandbox pruning failed for location '{}': {}", tenantId, e.getMessage());
                 store.releaseClaim(tenantId, claimToken);
@@ -451,10 +617,12 @@ public class SandboxPruningService {
         return new RunSummary(evaluated, emailsQueued, hidden, skippedPromoted, skippedExempt, skippedUnreachable, settings.dryRun());
     }
 
-    private void enqueueNotice(String tenantId, String purpose, Instant now) {
-        if (mailOutbox != null) {
-            mailOutbox.enqueueSandboxPruningNotice(tenantId, purpose, now);
-        }
+    private boolean enqueueNotice(String tenantId, String purpose, String payload, Instant now) {
+        return mailOutbox != null && mailOutbox.enqueueSandboxPruningNotice(tenantId, purpose, payload, now);
+    }
+
+    private boolean isDeadlineNear(Instant deadline) {
+        return deadline != null && !clock.instant().isBefore(deadline.minusSeconds(2));
     }
 
     private PlannedEvaluation evaluate(
@@ -464,42 +632,52 @@ public class SandboxPruningService {
             Instant now) {
         Instant lastLogin = existing == null ? null : existing.lastLoginAt();
         Instant lastActivity = (lastLogin != null && lastLogin.isAfter(createdAt)) ? lastLogin : createdAt;
+        Instant lastUndone = existing == null ? null : existing.lastUndoneAt();
+        Instant undoGraceUntil = lastUndone == null ? null : lastUndone.plus(t.undoGraceDays(), ChronoUnit.DAYS);
+        boolean inUndoGrace = undoGraceUntil != null && now.isBefore(undoGraceUntil);
 
+        int idleGraceDays = Math.max(1, t.idleHideDays() - t.idleWarnDays());
         Instant idleWarnAt = lastActivity.plus(t.idleWarnDays(), ChronoUnit.DAYS);
-        Instant idleHideAt = lastActivity.plus(t.idleHideDays(), ChronoUnit.DAYS);
+        Instant idleWarnedAt = existing == null ? null : existing.idleWarnedAt();
+        boolean validIdleWarnSent = idleWarnedAt != null && !idleWarnedAt.isBefore(lastActivity);
+        Instant idleHideEligibleAt = validIdleWarnSent
+                ? maxInstant(idleWarnedAt.plus(idleGraceDays, ChronoUnit.DAYS), undoGraceUntil)
+                : maxInstant(lastActivity.plus(t.idleHideDays(), ChronoUnit.DAYS), undoGraceUntil);
+
         Instant promoteWarn1At = createdAt.plus(t.promoteWarn1Days(), ChronoUnit.DAYS);
         Instant promoteWarn2At = createdAt.plus(t.promoteWarn2Days(), ChronoUnit.DAYS);
         Instant promoteDeadlineAt = createdAt.plus(t.promoteDeadlineDays(), ChronoUnit.DAYS);
-        Instant promoteHideAt = createdAt.plus(t.promoteHideDays(), ChronoUnit.DAYS);
+        Instant promoteDeadlineNotifiedAt = existing == null ? null : existing.promoteDeadlineNotifiedAt();
+        Instant promoteHideEligibleAt = promoteDeadlineNotifiedAt != null
+                ? maxInstant(promoteDeadlineNotifiedAt.plus(t.promoteHideGraceDays(), ChronoUnit.DAYS), undoGraceUntil)
+                : maxInstant(promoteDeadlineAt.plus(t.promoteHideGraceDays(), ChronoUnit.DAYS), undoGraceUntil);
 
-        // 1. Hide due (idle or unpromoted deadline + grace)
-        if (!now.isBefore(idleHideAt)) {
+        // 1. Hide due ONLY when the required prior warning was actually sent AND grace (including undo grace) has elapsed!
+        if (!inUndoGrace && validIdleWarnSent && !now.isBefore(idleHideEligibleAt)) {
             return new PlannedEvaluation(
                     SandboxPruningStage.IDLE_HIDE_DUE,
                     SandboxPruningAction.HIDE_IDLE,
                     SandboxPruningAction.HIDE_IDLE,
-                    idleHideAt);
+                    idleHideEligibleAt);
         }
-        if (!now.isBefore(promoteHideAt)) {
+        if (!inUndoGrace && promoteDeadlineNotifiedAt != null && !now.isBefore(promoteHideEligibleAt)) {
             return new PlannedEvaluation(
                     SandboxPruningStage.PROMOTE_HIDE_DUE,
                     SandboxPruningAction.HIDE_UNPROMOTED,
                     SandboxPruningAction.HIDE_UNPROMOTED,
-                    promoteHideAt);
+                    promoteHideEligibleAt);
         }
 
-        // 2. Determine current stage & due email notice (most urgent first)
-        boolean idleWarnSent = existing != null && existing.idleWarnedAt() != null;
+        // 2. Determine current stage & due email notice (most urgent first; never hide without warning)
         boolean p1Sent = existing != null && existing.promoteWarn1At() != null;
         boolean p2Sent = existing != null && existing.promoteWarn2At() != null;
-        boolean pDeadlineSent = existing != null && existing.promoteDeadlineNotifiedAt() != null;
 
         SandboxPruningStage stage = SandboxPruningStage.ACTIVE;
         SandboxPruningAction dueAction = SandboxPruningAction.NONE;
 
         if (!now.isBefore(promoteDeadlineAt)) {
             stage = SandboxPruningStage.PROMOTE_DEADLINE;
-            if (!pDeadlineSent) {
+            if (promoteDeadlineNotifiedAt == null) {
                 dueAction = SandboxPruningAction.SEND_PROMOTE_DEADLINE;
             }
         } else if (!now.isBefore(promoteWarn2At)) {
@@ -518,16 +696,26 @@ public class SandboxPruningService {
             if (stage == SandboxPruningStage.ACTIVE) {
                 stage = SandboxPruningStage.IDLE_WARNING;
             }
-            if (dueAction == SandboxPruningAction.NONE && !idleWarnSent) {
+            if (dueAction == SandboxPruningAction.NONE && !validIdleWarnSent) {
                 dueAction = SandboxPruningAction.SEND_IDLE_WARNING;
             }
         }
 
         // 3. Determine earliest upcoming milestone (idle vs promote)
-        SandboxPruningAction nextIdleAction = now.isBefore(idleWarnAt)
-                ? SandboxPruningAction.SEND_IDLE_WARNING
-                : SandboxPruningAction.HIDE_IDLE;
-        Instant nextIdleTime = now.isBefore(idleWarnAt) ? idleWarnAt : idleHideAt;
+        SandboxPruningAction nextIdleAction;
+        Instant nextIdleTime;
+        if (!validIdleWarnSent) {
+            if (now.isBefore(idleWarnAt)) {
+                nextIdleAction = SandboxPruningAction.SEND_IDLE_WARNING;
+                nextIdleTime = idleWarnAt;
+            } else {
+                nextIdleAction = SandboxPruningAction.HIDE_IDLE;
+                nextIdleTime = maxInstant(now.plus(idleGraceDays, ChronoUnit.DAYS), undoGraceUntil);
+            }
+        } else {
+            nextIdleAction = SandboxPruningAction.HIDE_IDLE;
+            nextIdleTime = idleHideEligibleAt;
+        }
 
         SandboxPruningAction nextPromoteAction;
         Instant nextPromoteTime;
@@ -540,9 +728,12 @@ public class SandboxPruningService {
         } else if (now.isBefore(promoteDeadlineAt)) {
             nextPromoteAction = SandboxPruningAction.SEND_PROMOTE_DEADLINE;
             nextPromoteTime = promoteDeadlineAt;
+        } else if (promoteDeadlineNotifiedAt == null) {
+            nextPromoteAction = SandboxPruningAction.HIDE_UNPROMOTED;
+            nextPromoteTime = maxInstant(now.plus(t.promoteHideGraceDays(), ChronoUnit.DAYS), undoGraceUntil);
         } else {
             nextPromoteAction = SandboxPruningAction.HIDE_UNPROMOTED;
-            nextPromoteTime = promoteHideAt;
+            nextPromoteTime = promoteHideEligibleAt;
         }
 
         SandboxPruningAction nextAction;
@@ -558,6 +749,12 @@ public class SandboxPruningService {
         return new PlannedEvaluation(stage, dueAction, nextAction, nextActionAt);
     }
 
+    private static Instant maxInstant(Instant a, Instant b) {
+        if (a == null) return b;
+        if (b == null) return a;
+        return a.isAfter(b) ? a : b;
+    }
+
     private EffectiveThresholds effectiveThresholds(String tenantId, String ownerUsername, SandboxPruningSettings settings) {
         if (adminExceptions == null) {
             return new EffectiveThresholds(
@@ -566,7 +763,8 @@ public class SandboxPruningService {
                     settings.promoteWarn1Days(),
                     settings.promoteWarn2Days(),
                     settings.promoteDeadlineDays(),
-                    settings.promoteHideDays());
+                    settings.promoteHideGraceDays(),
+                    settings.undoGraceDays());
         }
         int effIdleHide = adminExceptions.effectivePruningDays(tenantId, ownerUsername, settings.idleHideDays())
                 .orElse(settings.idleHideDays());
@@ -578,7 +776,6 @@ public class SandboxPruningService {
         int promoteDelta = effPromoteDeadline - settings.promoteDeadlineDays();
         int effPromoteWarn1 = settings.promoteWarn1Days() + promoteDelta;
         int effPromoteWarn2 = settings.promoteWarn2Days() + promoteDelta;
-        int effPromoteHide = effPromoteDeadline + settings.promoteHideGraceDays();
 
         return new EffectiveThresholds(
                 effIdleWarn,
@@ -586,7 +783,8 @@ public class SandboxPruningService {
                 effPromoteWarn1,
                 effPromoteWarn2,
                 effPromoteDeadline,
-                effPromoteHide);
+                settings.promoteHideGraceDays(),
+                settings.undoGraceDays());
     }
 
     private Integer resolveCustomPruningDays(String tenantId, String ownerUsername, SandboxPruningSettings settings) {
@@ -600,28 +798,24 @@ public class SandboxPruningService {
         return null;
     }
 
-    private static SandboxPruningState stateWithOutcome(
+    private static SandboxPruningStore.EvaluationUpdate outcomeUpdate(
             String tenantId,
-            SandboxPruningState existing,
             SandboxPruningStage stage,
             SandboxPruningAction nextAction,
             Instant nextActionAt,
             SandboxPruningAction dryRunWouldAction,
             Instant dryRunWouldAt,
             Instant now) {
-        return new SandboxPruningState(
-                tenantId,
-                existing == null ? null : existing.lastLoginAt(),
-                existing == null ? null : existing.idleWarnedAt(),
-                existing == null ? null : existing.promoteWarn1At(),
-                existing == null ? null : existing.promoteWarn2At(),
-                existing == null ? null : existing.promoteDeadlineNotifiedAt(),
-                stage,
-                nextAction,
-                nextActionAt,
-                dryRunWouldAction,
-                dryRunWouldAt,
-                now);
+        return new SandboxPruningStore.EvaluationUpdate(
+                tenantId, null, null, null, null, null,
+                stage, nextAction, nextActionAt, dryRunWouldAction, dryRunWouldAt, now);
+    }
+
+    private void rememberActivity(String tenantId, Instant now) {
+        if (recentActivity.size() >= MAX_THROTTLE_ENTRIES) {
+            recentActivity.clear();
+        }
+        recentActivity.put(tenantId, now);
     }
 
     private boolean isLinkedSandbox() {
@@ -644,27 +838,38 @@ public class SandboxPruningService {
             int promoteWarn1Days,
             int promoteWarn2Days,
             int promoteDeadlineDays,
-            int promoteHideGraceDays) {
-        requirePositiveRange("idleWarnDays", idleWarnDays);
-        requirePositiveRange("idleHideDays", idleHideDays);
-        requirePositiveRange("promoteWarn1Days", promoteWarn1Days);
-        requirePositiveRange("promoteWarn2Days", promoteWarn2Days);
-        requirePositiveRange("promoteDeadlineDays", promoteDeadlineDays);
-        requirePositiveRange("promoteHideGraceDays", promoteHideGraceDays);
+            int promoteHideGraceDays,
+            int undoGraceDays) {
+        requirePositiveRange(idleWarnDays);
+        requirePositiveRange(idleHideDays);
+        requirePositiveRange(promoteWarn1Days);
+        requirePositiveRange(promoteWarn2Days);
+        requirePositiveRange(promoteDeadlineDays);
+        requirePositiveRange(promoteHideGraceDays);
+        requirePositiveRange(undoGraceDays);
         if (idleWarnDays >= idleHideDays) {
-            throw new IllegalArgumentException("Idle warning days must be strictly less than idle hide days.");
+            throw new LocalizedRejection(
+                    "workspace.pruning.error.idle_order",
+                    "Idle warning days must be strictly less than idle hide days.");
         }
         if (promoteWarn1Days >= promoteWarn2Days) {
-            throw new IllegalArgumentException("First promotion reminder must be strictly less than second reminder.");
+            throw new LocalizedRejection(
+                    "workspace.pruning.error.promote_warn_order",
+                    "First promotion reminder must be strictly less than second reminder.");
         }
         if (promoteWarn2Days >= promoteDeadlineDays) {
-            throw new IllegalArgumentException("Second promotion reminder must be strictly less than promotion deadline.");
+            throw new LocalizedRejection(
+                    "workspace.pruning.error.promote_deadline_order",
+                    "Second promotion reminder must be strictly less than promotion deadline.");
         }
     }
 
-    private static void requirePositiveRange(String name, int value) {
+    private static void requirePositiveRange(int value) {
         if (value < 1 || value > MAX_DAYS) {
-            throw new IllegalArgumentException(name + " must be between 1 and " + MAX_DAYS + ".");
+            throw new LocalizedRejection(
+                    "workspace.pruning.error.days_range",
+                    "Days must be between 1 and " + MAX_DAYS + ".",
+                    MAX_DAYS);
         }
     }
 
@@ -690,6 +895,9 @@ public class SandboxPruningService {
         }
         if (before.promoteHideGraceDays() != after.promoteHideGraceDays()) {
             changes.add("promoteHideGraceDays: " + before.promoteHideGraceDays() + " -> " + after.promoteHideGraceDays());
+        }
+        if (before.undoGraceDays() != after.undoGraceDays()) {
+            changes.add("undoGraceDays: " + before.undoGraceDays() + " -> " + after.undoGraceDays());
         }
         return String.join("; ", changes);
     }

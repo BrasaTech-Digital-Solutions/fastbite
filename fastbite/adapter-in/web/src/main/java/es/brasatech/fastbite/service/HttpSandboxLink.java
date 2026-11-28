@@ -183,6 +183,16 @@ public class HttpSandboxLink implements SandboxLinkPort {
 
     @Override
     public ProductionLocationStatus fetchProductionLocationStatus(String tenantId, String ownerUsername) {
+        return fetchProductionLocationStatusInternal(tenantId, ownerUsername, Duration.ofSeconds(10), true);
+    }
+
+    @Override
+    public ProductionLocationStatus fetchProductionLocationStatusForPruning(String tenantId, String ownerUsername) {
+        return fetchProductionLocationStatusInternal(tenantId, ownerUsername, Duration.ofSeconds(3), false);
+    }
+
+    private ProductionLocationStatus fetchProductionLocationStatusInternal(
+            String tenantId, String ownerUsername, Duration timeout, boolean treat404AsAbsent) {
         if (!link.linked()) {
             throw new Unavailable(Reason.UNREACHABLE, "No partner environment is linked");
         }
@@ -192,7 +202,7 @@ public class HttpSandboxLink implements SandboxLinkPort {
         HttpResponse<String> response;
         try {
             response = http.send(HttpRequest.newBuilder(URI.create(link.internalUrl() + LOCATION_STATUS + query))
-                    .timeout(Duration.ofSeconds(10))
+                    .timeout(timeout)
                     .header(SIGNATURE, LinkSignature.header(link.secret(), Instant.now(), payload))
                     .header(VERSION, version)
                     .GET()
@@ -203,10 +213,10 @@ public class HttpSandboxLink implements SandboxLinkPort {
         } catch (Exception e) {
             throw new Unavailable(Reason.UNREACHABLE, "Production could not be reached: " + e.getMessage(), e);
         }
-        if (response.statusCode() == 404) {
+        if (treat404AsAbsent && response.statusCode() == 404) {
             return ProductionLocationStatus.ABSENT;
         }
-        if (response.statusCode() / 100 != 2) {
+        if (response.statusCode() != 200) {
             String reason = response.body() == null ? "" : response.body();
             throw new Unavailable(response.statusCode() == 409 ? Reason.OTHER_VERSION : Reason.UNREACHABLE,
                     "Production answered " + response.statusCode() + ": "

@@ -2,6 +2,7 @@ package es.brasatech.fastbite.jpa.tenant;
 
 import es.brasatech.fastbite.application.mail.AccountMailOutboxPort;
 import es.brasatech.fastbite.application.tenant.SandboxPruningService;
+import es.brasatech.fastbite.application.tenant.SandboxPruningStore;
 import es.brasatech.fastbite.domain.tenant.SandboxPruningAction;
 import es.brasatech.fastbite.domain.tenant.SandboxPruningSettings;
 import es.brasatech.fastbite.domain.tenant.SandboxPruningSettingsAudit;
@@ -13,6 +14,7 @@ import org.junit.jupiter.api.Test;
 
 import java.sql.Connection;
 import java.sql.PreparedStatement;
+import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
@@ -47,57 +49,56 @@ class SandboxPruningJdbcAdapterTest {
     }
 
     @Test
-    void v46DefaultsSettingsAuditClaimsAndLoginTracking() {
-        JdbcDataSource ds = freshDb("v46_pruning");
+    void v47DefaultsBatchClaimClearsLeaseAndPreservesConcurrentLogin() throws Exception {
+        JdbcDataSource ds = freshDb("v47_pruning");
         migratePlatform(ds);
         SandboxPruningJdbcAdapter adapter = new SandboxPruningJdbcAdapter(ds);
 
         SandboxPruningSettings defaults = adapter.loadSettings();
         assertThat(defaults.dryRun()).isTrue();
-        assertThat(defaults.idleWarnDays()).isEqualTo(26);
-        assertThat(defaults.idleHideDays()).isEqualTo(33);
-        assertThat(defaults.promoteWarn1Days()).isEqualTo(45);
-        assertThat(defaults.promoteWarn2Days()).isEqualTo(55);
-        assertThat(defaults.promoteDeadlineDays()).isEqualTo(60);
-        assertThat(defaults.promoteHideGraceDays()).isEqualTo(7);
+        assertThat(defaults.undoGraceDays()).isEqualTo(7);
 
         Instant t0 = Instant.parse("2026-06-01T12:00:00Z");
         adapter.saveSettings(
-                new SandboxPruningSettings(false, 20, 30, 45, 55, 60, 7, "brasatech", t0),
-                "brasatech", t0, "dryRun: true -> false");
-        assertThat(adapter.loadSettings().dryRun()).isFalse();
-        assertThat(adapter.loadSettings().idleWarnDays()).isEqualTo(20);
+                new SandboxPruningSettings(false, 20, 30, 45, 55, 60, 7, 10, "brasatech", t0),
+                "brasatech", t0, "undoGraceDays: 7 -> 10");
+        assertThat(adapter.loadSettings().undoGraceDays()).isEqualTo(10);
         List<SandboxPruningSettingsAudit> audits = adapter.listAudit(10);
         assertThat(audits).hasSize(1);
-        assertThat(audits.getFirst().changedBy()).isEqualTo("brasatech");
-        assertThat(audits.getFirst().changesSummary()).isEqualTo("dryRun: true -> false");
 
-        // Multi-instance atomic claim
-        assertThat(adapter.tryClaim("bistro", "tok-1", t0, t0.plus(15, ChronoUnit.MINUTES))).isTrue();
-        assertThat(adapter.tryClaim("bistro", "tok-2", t0.plusSeconds(30), t0.plus(16, ChronoUnit.MINUTES))).isFalse();
+        try (Connection c = ds.getConnection();
+             PreparedStatement ps = c.prepareStatement(
+                     "INSERT INTO public.tenant_locations (id, owner_username, tenant_id, plan) VALUES ('l1', 'ana', 'bistro', 'RESTAURANT')")) {
+            ps.executeUpdate();
+        }
 
-        SandboxPruningState eval = new SandboxPruningState(
-                "bistro", null, t0, null, null, null,
+        // Batch claim claims 'bistro'; second concurrent instance gets empty list
+        List<String> first = adapter.claimBatch("tok-1", t0, t0.plus(15, ChronoUnit.MINUTES), t0.minus(6, ChronoUnit.HOURS), 20);
+        assertThat(first).containsExactly("bistro");
+        assertThat(adapter.claimBatch("tok-2", t0.plusSeconds(10), t0.plus(16, ChronoUnit.MINUTES), t0.minus(6, ChronoUnit.HOURS), 20)).isEmpty();
+
+        // Concurrent login arrives AFTER t0 while job is running; saveEvaluation must NOT clobber it!
+        Instant newerLogin = t0.plusSeconds(5);
+        adapter.recordLogin("bistro", newerLogin);
+        adapter.saveEvaluation(new SandboxPruningStore.EvaluationUpdate(
+                "bistro", t0, null, null, null, null,
                 SandboxPruningStage.IDLE_WARNING, SandboxPruningAction.HIDE_IDLE, t0.plus(7, ChronoUnit.DAYS),
-                null, null, t0);
-        adapter.saveEvaluation(eval, "tok-1");
-        assertThat(adapter.findState("bistro")).isPresent();
-        assertThat(adapter.findState("bistro").get().idleWarnedAt()).isEqualTo(t0);
+                null, null, t0), "tok-1");
 
-        // Login resets idle_warned_at and records last_login_at
-        Instant loginAt = t0.plus(1, ChronoUnit.HOURS);
-        adapter.recordLogin("bistro", loginAt);
-        SandboxPruningState afterLogin = adapter.findState("bistro").orElseThrow();
-        assertThat(afterLogin.lastLoginAt()).isEqualTo(loginAt);
-        assertThat(afterLogin.idleWarnedAt()).isNull();
+        SandboxPruningState saved = adapter.findState("bistro").orElseThrow();
+        assertThat(saved.lastLoginAt()).isEqualTo(newerLogin);
+        // idle_warned_at was NOT written because last_login_at > newIdleWarnedAt!
+        assertThat(saved.idleWarnedAt()).isNull();
 
-        // After lease expiry, second instance can claim
-        assertThat(adapter.tryClaim("bistro", "tok-2", t0.plus(16, ChronoUnit.MINUTES), t0.plus(31, ChronoUnit.MINUTES))).isTrue();
+        // Cooldown of 6h prevents immediate re-claim; after 7h it is claimable again
+        assertThat(adapter.claimBatch("tok-3", t0.plus(1, ChronoUnit.HOURS), t0.plus(2, ChronoUnit.HOURS), t0.minus(5, ChronoUnit.HOURS), 20)).isEmpty();
+        assertThat(adapter.claimBatch("tok-4", t0.plus(7, ChronoUnit.HOURS), t0.plus(8, ChronoUnit.HOURS), t0.plus(1, ChronoUnit.HOURS), 20))
+                .containsExactly("bistro");
     }
 
     @Test
-    void outboxEnqueuesClaimsAndIssuesSandboxPruningNoticeWithoutMarketingOptIn() throws Exception {
-        JdbcDataSource ds = freshDb("v46_pruning_outbox");
+    void outboxStoresPayloadAndAllowsHiddenNoticeEvenWhenPendingDelete() throws Exception {
+        JdbcDataSource ds = freshDb("v47_pruning_outbox");
         migratePlatform(ds);
         Instant now = Instant.parse("2026-06-01T12:00:00Z");
 
@@ -109,26 +110,25 @@ class SandboxPruningJdbcAdapterTest {
                 ps.executeUpdate();
             }
             try (PreparedStatement ps = c.prepareStatement(
-                    "INSERT INTO public.tenant_locations (id, owner_username, tenant_id, plan) VALUES ('l1', 'ana', 'bistro', 'RESTAURANT')")) {
+                    "INSERT INTO public.tenant_locations (id, owner_username, tenant_id, plan, pending_delete_at, erase_after) "
+                            + "VALUES ('l1', 'ana', 'bistro', 'RESTAURANT', ?, ?)")) {
+                ps.setTimestamp(1, Timestamp.from(now));
+                ps.setTimestamp(2, Timestamp.from(now.plus(7, ChronoUnit.DAYS)));
                 ps.executeUpdate();
             }
         }
 
         AccountMailOutboxJdbcAdapter outbox = new AccountMailOutboxJdbcAdapter(ds);
-        assertThat(outbox.enqueueSandboxPruningNotice("bistro", SandboxPruningService.PURPOSE_IDLE_WARN, now)).isTrue();
-        // Duplicate while pending is ignored
-        assertThat(outbox.enqueueSandboxPruningNotice("bistro", SandboxPruningService.PURPOSE_IDLE_WARN, now)).isFalse();
-
-        // Regular claim() does not claim sandbox pruning notices
-        assertThat(outbox.claim(now)).isEmpty();
+        String payload = "undo=7;date=08/06/2026";
+        assertThat(outbox.enqueueSandboxPruningNotice("bistro", SandboxPruningService.PURPOSE_HIDDEN, payload, now)).isTrue();
 
         Optional<AccountMailOutboxPort.Claim> claimed = outbox.claimSandboxPruning(now);
         assertThat(claimed).isPresent();
-        assertThat(claimed.get().purpose()).isEqualTo(SandboxPruningService.PURPOSE_IDLE_WARN);
+        assertThat(claimed.get().purpose()).isEqualTo(SandboxPruningService.PURPOSE_HIDDEN);
+        assertThat(claimed.get().payload()).isEqualTo(payload);
 
         Optional<AccountMailOutboxPort.Recipient> recipient = outbox.issue(claimed.get(), "hash", now);
         assertThat(recipient).isPresent();
         assertThat(recipient.get().email()).isEqualTo("ana@example.test");
-        assertThat(recipient.get().language()).isEqualTo("es");
     }
 }

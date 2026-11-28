@@ -81,11 +81,26 @@
 <section class="panel ws-mt">
 <h2 th:text="#{workspace.pruning.settings.title}">Pruning settings</h2>
 <p class="fine" th:text="#{workspace.pruning.settings.intro}">All thresholds are stored in the database and take effect immediately without a deploy. Per-owner or per-location exceptions override these defaults.</p>
-<form class="compact-form" th:action="@{/owner/platform/sandbox-pruning/settings}" method="post">
+<div class="inline-note ws-mt-half" th:unless="${liveAllowed}">
+<strong th:text="#{workspace.pruning.live.locked.title}">Live mode locked:</strong>
+<span class="fine" th:text="#{workspace.pruning.live.locked.reason}">Requires a new terms version.</span>
+</div>
+<form class="compact-form ws-mt-half" th:action="@{/owner/platform/sandbox-pruning/settings}" method="post">
+<div th:if="${liveAllowed}" class="form-grid">
+<div>
+<label for="pruning-mode" th:text="#{workspace.pruning.field.mode}">Execution mode</label>
+<select id="pruning-mode" name="dryRun">
+<option value="true" th:selected="${settings.dryRun()}" th:text="#{workspace.pruning.mode.dry_run}">DRY-RUN ON</option>
+<option value="false" th:selected="${!settings.dryRun()}" th:text="#{workspace.pruning.mode.live}">LIVE MODE</option>
+</select>
+</div>
+<div>
 <label class="ws-consent-row check-row">
-<input id="pruning-dry-run" type="checkbox" name="dryRun" value="true" th:checked="${settings.dryRun()}">
-<span th:text="#{workspace.pruning.field.dry_run}">Dry-run mode (record actions only, never hide or send emails)</span>
+<input id="pruning-confirm-live" type="checkbox" name="confirmLive" value="true">
+<span th:text="#{workspace.pruning.field.confirm_live}">Confirm switching to live mode (will email and hide overdue sandboxes)</span>
 </label>
+</div>
+</div>
 <div class="form-grid ws-mt-half">
 <div>
 <label for="pruning-idle-warn" th:text="#{workspace.pruning.field.idle_warn_days}">Idle warning email (days)</label>
@@ -114,6 +129,12 @@
 <div>
 <label for="pruning-promote-grace" th:text="#{workspace.pruning.field.promote_hide_grace_days}">Grace days after choice notice before hide</label>
 <input id="pruning-promote-grace" name="promoteHideGraceDays" type="number" min="1" max="3650" required th:value="${settings.promoteHideGraceDays()}">
+</div>
+</div>
+<div class="form-grid ws-mt-half">
+<div>
+<label for="pruning-undo-grace" th:text="#{workspace.pruning.field.undo_grace_days}">Grace days after owner undo before hiding again</label>
+<input id="pruning-undo-grace" name="undoGraceDays" type="number" min="1" max="3650" required th:value="${settings.undoGraceDays()}">
 </div>
 </div>
 <button class="button ws-mt" type="submit" th:text="#{workspace.pruning.settings.submit}">Save settings</button>

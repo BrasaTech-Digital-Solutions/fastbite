@@ -8,6 +8,7 @@ import es.brasatech.fastbite.application.tenant.SubscriptionService;
 import es.brasatech.fastbite.application.tenant.TenantLocationService;
 import es.brasatech.fastbite.config.TenantRoutingResolver;
 import es.brasatech.fastbite.config.WebConfig;
+import es.brasatech.fastbite.domain.exception.LocalizedRejection;
 import es.brasatech.fastbite.domain.tenant.SandboxPruningAction;
 import es.brasatech.fastbite.domain.tenant.SandboxPruningSettings;
 import es.brasatech.fastbite.domain.tenant.SandboxPruningSettingsAudit;
@@ -35,10 +36,12 @@ import java.util.UUID;
 
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
@@ -89,6 +92,7 @@ class PlatformSandboxPruningControllerTest {
             Instant now = Instant.parse("2026-06-01T10:00:00Z");
             when(locations.getLocationsByOwner(anyString())).thenReturn(List.of());
             when(pruningService.getSettings("brasatech")).thenReturn(SandboxPruningSettings.DEFAULTS);
+            when(pruningService.isLiveAllowed()).thenReturn(false);
             when(pruningService.listLocationViews("brasatech")).thenReturn(List.of(
                     new SandboxPruningService.LocationView(
                             "bistro", "ana", now.minusSeconds(86400L * 27), null,
@@ -112,27 +116,16 @@ class PlatformSandboxPruningControllerTest {
                     .andExpect(status().isNotFound());
             mockMvc.perform(get("/owner/platform/sandbox-pruning").session(ownerSession("ana")))
                     .andExpect(status().isNotFound());
-            mockMvc.perform(post("/owner/platform/sandbox-pruning/settings")
-                            .session(ownerSession("ana"))
-                            .with(csrf())
-                            .param("idleWarnDays", "26")
-                            .param("idleHideDays", "33")
-                            .param("promoteWarn1Days", "45")
-                            .param("promoteWarn2Days", "55")
-                            .param("promoteDeadlineDays", "60")
-                            .param("promoteHideGraceDays", "7"))
-                    .andExpect(status().isNotFound());
         }
 
         @Test
-        void platformAdminSeesLocationsFilterAndAuditInEsEnPt() throws Exception {
+        void platformAdminSeesLiveLockedNoticeFilterAndAuditInEsEnPt() throws Exception {
             mockMvc.perform(get("/owner/platform/sandbox-pruning")
                             .locale(Locale.forLanguageTag("es"))
                             .session(ownerSession("brasatech")))
                     .andExpect(status().isOk())
                     .andExpect(content().string(containsString("Limpieza de sandbox")))
-                    .andExpect(content().string(containsString("bistro")))
-                    .andExpect(content().string(containsString("tapas")))
+                    .andExpect(content().string(containsString("Requiere nueva versión de los términos")))
                     .andExpect(content().string(containsString("/owner/platform/exceptions?q=bistro")))
                     .andExpect(content().string(containsString("idleWarnDays: 26 -&gt; 24")));
 
@@ -152,45 +145,83 @@ class PlatformSandboxPruningControllerTest {
         }
 
         @Test
-        void validSettingsPostSavesAndRedirectsWithNotice() throws Exception {
-            when(pruningService.updateSettings(false, 20, 30, 45, 55, 60, 7, "brasatech"))
-                    .thenReturn(new SandboxPruningSettings(false, 20, 30, 45, 55, 60, 7, "brasatech", Instant.now()));
+        void missingDryRunParamPassesNullSoDryRunNeverChangesByAccident() throws Exception {
+            when(pruningService.updateSettings(isNull(), eq(false), eq(20), eq(30), eq(45), eq(55), eq(60), eq(7), eq(7), eq("brasatech")))
+                    .thenReturn(new SandboxPruningSettings(true, 20, 30, 45, 55, 60, 7, 7, "brasatech", Instant.now()));
 
             mockMvc.perform(post("/owner/platform/sandbox-pruning/settings")
                             .session(ownerSession("brasatech"))
                             .with(csrf())
-                            .param("dryRun", "false")
                             .param("idleWarnDays", "20")
                             .param("idleHideDays", "30")
                             .param("promoteWarn1Days", "45")
                             .param("promoteWarn2Days", "55")
                             .param("promoteDeadlineDays", "60")
-                            .param("promoteHideGraceDays", "7"))
+                            .param("promoteHideGraceDays", "7")
+                            .param("undoGraceDays", "7"))
                     .andExpect(status().is3xxRedirection())
                     .andExpect(redirectedUrl("/owner/platform/sandbox-pruning"))
                     .andExpect(flash().attributeExists("notice"));
 
-            verify(pruningService).updateSettings(false, 20, 30, 45, 55, 60, 7, "brasatech");
+            verify(pruningService).updateSettings(null, false, 20, 30, 45, 55, 60, 7, 7, "brasatech");
         }
 
         @Test
-        void invalidSettingsPostFlashesError() throws Exception {
-            when(pruningService.updateSettings(anyBoolean(), anyInt(), anyInt(), anyInt(), anyInt(), anyInt(), anyInt(), eq("brasatech")))
-                    .thenThrow(new IllegalArgumentException("Idle warning days must be strictly less than idle hide days."));
+        void liveModeLockedAndConfirmLiveAndValidationUseLocalizedErrorMessages() throws Exception {
+            when(pruningService.updateSettings(eq(false), eq(false), anyInt(), anyInt(), anyInt(), anyInt(), anyInt(), anyInt(), anyInt(), eq("brasatech")))
+                    .thenThrow(new LocalizedRejection("workspace.pruning.error.live_locked", "locked"));
+
+            mockMvc.perform(post("/owner/platform/sandbox-pruning/settings")
+                            .locale(Locale.forLanguageTag("es"))
+                            .session(ownerSession("brasatech"))
+                            .with(csrf())
+                            .param("dryRun", "false")
+                            .param("idleWarnDays", "26")
+                            .param("idleHideDays", "33")
+                            .param("promoteWarn1Days", "45")
+                            .param("promoteWarn2Days", "55")
+                            .param("promoteDeadlineDays", "60")
+                            .param("promoteHideGraceDays", "7")
+                            .param("undoGraceDays", "7"))
+                    .andExpect(status().is3xxRedirection())
+                    .andExpect(redirectedUrl("/owner/platform/sandbox-pruning"))
+                    .andExpect(flash().attribute("error", "El modo activo está bloqueado (requiere nueva versión de los términos)."));
+
+            when(pruningService.updateSettings(eq(false), eq(true), eq(26), eq(33), eq(45), eq(55), eq(60), eq(7), eq(7), eq("brasatech")))
+                    .thenReturn(new SandboxPruningSettings(false, 26, 33, 45, 55, 60, 7, 7, "brasatech", Instant.now()));
 
             mockMvc.perform(post("/owner/platform/sandbox-pruning/settings")
                             .session(ownerSession("brasatech"))
                             .with(csrf())
-                            .param("dryRun", "true")
+                            .param("dryRun", "false")
+                            .param("confirmLive", "true")
+                            .param("idleWarnDays", "26")
+                            .param("idleHideDays", "33")
+                            .param("promoteWarn1Days", "45")
+                            .param("promoteWarn2Days", "55")
+                            .param("promoteDeadlineDays", "60")
+                            .param("promoteHideGraceDays", "7")
+                            .param("undoGraceDays", "7"))
+                    .andExpect(status().is3xxRedirection())
+                    .andExpect(redirectedUrl("/owner/platform/sandbox-pruning"))
+                    .andExpect(flash().attributeExists("notice"));
+
+            when(pruningService.updateSettings(any(), anyBoolean(), eq(35), eq(33), anyInt(), anyInt(), anyInt(), anyInt(), anyInt(), eq("brasatech")))
+                    .thenThrow(new LocalizedRejection("workspace.pruning.error.idle_order", "raw text"));
+
+            mockMvc.perform(post("/owner/platform/sandbox-pruning/settings")
+                            .locale(Locale.forLanguageTag("es"))
+                            .session(ownerSession("brasatech"))
+                            .with(csrf())
                             .param("idleWarnDays", "35")
                             .param("idleHideDays", "33")
                             .param("promoteWarn1Days", "45")
                             .param("promoteWarn2Days", "55")
                             .param("promoteDeadlineDays", "60")
-                            .param("promoteHideGraceDays", "7"))
+                            .param("promoteHideGraceDays", "7")
+                            .param("undoGraceDays", "7"))
                     .andExpect(status().is3xxRedirection())
-                    .andExpect(redirectedUrl("/owner/platform/sandbox-pruning"))
-                    .andExpect(flash().attributeExists("error"));
+                    .andExpect(flash().attribute("error", "Los días del aviso de inactividad deben ser menores que los de ocultación por inactividad."));
         }
     }
 
@@ -230,7 +261,8 @@ class PlatformSandboxPruningControllerTest {
                             .param("promoteWarn1Days", "45")
                             .param("promoteWarn2Days", "55")
                             .param("promoteDeadlineDays", "60")
-                            .param("promoteHideGraceDays", "7"))
+                            .param("promoteHideGraceDays", "7")
+                            .param("undoGraceDays", "7"))
                     .andExpect(status().isNotFound());
         }
     }

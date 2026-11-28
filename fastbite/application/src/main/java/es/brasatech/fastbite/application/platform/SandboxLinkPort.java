@@ -113,6 +113,15 @@ public interface SandboxLinkPort {
     }
 
     /**
+     * Strict read-only check used by sandbox pruning: uses a short timeout (3 s) and treats ONLY
+     * HTTP 200 with {@code exists=false} as absent. HTTP 404 or any non-200 status throws
+     * {@link Unavailable} so misconfigured/unreachable production never causes pruning.
+     */
+    default ProductionLocationStatus fetchProductionLocationStatusForPruning(String tenantId, String ownerUsername) {
+        return fetchProductionLocationStatus(tenantId, ownerUsername);
+    }
+
+    /**
      * Tells a linked sandbox to delete its copy of a location after production deleted or closed it.
      * Idempotent: an already-deleted sandbox copy succeeds.
      */

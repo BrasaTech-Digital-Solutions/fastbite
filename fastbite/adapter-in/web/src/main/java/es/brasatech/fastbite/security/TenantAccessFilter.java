@@ -1,5 +1,6 @@
 package es.brasatech.fastbite.security;
 
+import es.brasatech.fastbite.application.tenant.SandboxPruningService;
 import es.brasatech.fastbite.application.tenant.TenantLocationService;
 import es.brasatech.fastbite.config.TenantContextFilter;
 import es.brasatech.fastbite.config.TenantRoutingResolver;
@@ -39,14 +40,21 @@ public class TenantAccessFilter extends OncePerRequestFilter {
 
     private final TenantLocationService tenantLocationService;
     private final TenantRoutingResolver routingResolver;
+    private final SandboxPruningService sandboxPruning;
 
     public TenantAccessFilter(TenantLocationService tenantLocationService) {
-        this(tenantLocationService, null);
+        this(tenantLocationService, null, null);
     }
 
     public TenantAccessFilter(TenantLocationService tenantLocationService, TenantRoutingResolver routingResolver) {
+        this(tenantLocationService, routingResolver, null);
+    }
+
+    public TenantAccessFilter(TenantLocationService tenantLocationService, TenantRoutingResolver routingResolver,
+            SandboxPruningService sandboxPruning) {
         this.tenantLocationService = tenantLocationService;
         this.routingResolver = routingResolver;
+        this.sandboxPruning = sandboxPruning;
     }
 
     @Override
@@ -88,6 +96,14 @@ public class TenantAccessFilter extends OncePerRequestFilter {
                 SecurityContext context = SecurityContextHolder.createEmptyContext();
                 context.setAuthentication(scoped);
                 SecurityContextHolder.setContext(context);
+            }
+            if (!exemptPath && sandboxPruning != null && scoped != null) {
+                if (authentication.getPrincipal() instanceof TenantUser user && !user.isPlatformAccount()
+                        && user.getHomeTenantId() != null) {
+                    sandboxPruning.recordActivityThrottled(user.getHomeTenantId());
+                } else if (TenantContext.getCurrentTenant() != null) {
+                    sandboxPruning.recordActivityThrottled(TenantContext.getCurrentTenant());
+                }
             }
         }
         chain.doFilter(request, response);

@@ -26,4 +26,7 @@ public interface OwnerSetupMailPort {
     }
     default void sendSandboxPruningNotice(String email, String tenantId, String purpose, String downloadLink, String language) {
     }
+    default void sendSandboxPruningNotice(String email, String tenantId, String purpose, String downloadLink, String payload, String language) {
+        sendSandboxPruningNotice(email, tenantId, purpose, downloadLink, language);
+    }
 }

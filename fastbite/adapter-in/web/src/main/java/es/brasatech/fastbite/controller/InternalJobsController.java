@@ -256,9 +256,6 @@ public class InternalJobsController {
         if (sandboxExceptionSync != null) {
             sandboxExceptionSync.run();
         }
-        if (sandboxPruningJob != null) {
-            sandboxPruningJob.run();
-        }
         VerifactuSubmissionJob.Summary verifactu = verifactuSubmission.run(deadline);
         int backfilled = fiscalIssuerBackfill.run(deadline);
         int contractActions = contractLifecycle != null ? contractLifecycle.run(deadline) : 0;
@@ -269,6 +266,9 @@ public class InternalJobsController {
                 : VerifactuAuthorizationService.ReconcileSummary.EMPTY;
         if (verifactuNotifications != null) {
             verifactuNotifications.sweep();
+        }
+        if (sandboxPruningJob != null) {
+            sandboxPruningJob.run(deadline);
         }
         if (accountMail != null) {
             accountMail.run(10);

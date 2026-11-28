@@ -7,8 +7,13 @@ import java.util.Optional;
 public interface AccountMailOutboxPort {
     record Cleanup(int tokens, int limits, int outbox) { }
     Cleanup cleanup(Instant now);
-    record Claim(String id, String claimId, String subjectId, int attempts, String purpose) {
-        public Claim(String id, String claimId, String subjectId, int attempts) { this(id, claimId, subjectId, attempts, "OWNER_SETUP"); }
+    record Claim(String id, String claimId, String subjectId, int attempts, String purpose, String payload) {
+        public Claim(String id, String claimId, String subjectId, int attempts, String purpose) {
+            this(id, claimId, subjectId, attempts, purpose, null);
+        }
+        public Claim(String id, String claimId, String subjectId, int attempts) {
+            this(id, claimId, subjectId, attempts, "OWNER_SETUP", null);
+        }
     }
     record Recipient(String email, String username, String language) { }
     Optional<Claim> claim(Instant now);
@@ -38,6 +43,9 @@ public interface AccountMailOutboxPort {
      * @return {@code true} when a new outbox row was queued
      */
     default boolean enqueueSandboxPruningNotice(String tenantId, String purpose, Instant now) {
+        return enqueueSandboxPruningNotice(tenantId, purpose, null, now);
+    }
+    default boolean enqueueSandboxPruningNotice(String tenantId, String purpose, String payload, Instant now) {
         return false;
     }
 }

@@ -8,6 +8,7 @@ import es.brasatech.fastbite.application.tenant.LocationLifecycleService;
 import es.brasatech.fastbite.application.tenant.LocationNameHoldPort;
 import es.brasatech.fastbite.application.tenant.NifTrialPort;
 import es.brasatech.fastbite.application.tenant.SandboxPruningService;
+import es.brasatech.fastbite.application.tenant.SandboxPruningStore;
 import es.brasatech.fastbite.application.verifactu.VerifactuAuthorizationGate;
 import es.brasatech.fastbite.application.verifactu.VerifactuAuthorizationRequiredException;
 import es.brasatech.fastbite.application.verifactu.VerifactuAuthorizationService;
@@ -318,6 +319,7 @@ public class WebAdapterHints implements RuntimeHintsRegistrar {
         hints.reflection().registerType(TypeReference.of(SandboxPruningState.class), MemberCategory.values());
         hints.reflection().registerType(TypeReference.of(SandboxPruningService.RunSummary.class), MemberCategory.values());
         hints.reflection().registerType(TypeReference.of(SandboxPruningService.LocationView.class), MemberCategory.values());
+        hints.reflection().registerType(TypeReference.of(SandboxPruningStore.EvaluationUpdate.class), MemberCategory.values());
         hints.reflection().registerType(TypeReference.of(PlatformSandboxPruningController.LocationRow.class), MemberCategory.values());
         hints.reflection().registerType(TypeReference.of(PlatformSandboxPruningController.AuditRow.class), MemberCategory.values());
     }
