@@ -261,6 +261,12 @@ public class BrasatechInvoiceJdbcAdapter implements BrasatechInvoiceStore {
     }
 
     @Override
+    public Optional<Unmatched> lockUnmatched(String stripeInvoiceId) {
+        requireTransaction();
+        return jdbc.query(UNMATCHED + " WHERE invoice_id = ? FOR UPDATE", UNMATCHED_ROW, stripeInvoiceId).stream().findFirst();
+    }
+
+    @Override
     public boolean markUnmatchedAssigned(String stripeInvoiceId, String tenantId, String admin, String invoiceId,
             Instant at) {
         requireTransaction();

@@ -77,6 +77,12 @@ public interface BrasatechInvoiceStore {
     Optional<Unmatched> findUnmatched(String stripeInvoiceId);
 
     /**
+     * Locks an unmatched invoice's row until the transaction ends, in a transaction. Serialises a
+     * refund that arrives while an admin assigns the invoice with that assignment.
+     */
+    Optional<Unmatched> lockUnmatched(String stripeInvoiceId);
+
+    /**
      * Marks an unmatched invoice as assigned, in a transaction, only if nobody assigned it before.
      *
      * @return false when it was assigned already (or is unknown)

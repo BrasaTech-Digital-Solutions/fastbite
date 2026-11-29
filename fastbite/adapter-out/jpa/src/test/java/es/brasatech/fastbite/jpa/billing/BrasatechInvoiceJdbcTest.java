@@ -353,6 +353,43 @@ class BrasatechInvoiceJdbcTest {
     }
 
     @Test
+    void aRefundDuringTheAssignmentWaitsForItAndIsRetriedInsteadOfKeptForever() throws Exception {
+        service.onInvoicePaid(paid("in_race", "nodata", 49000));
+        profiles.put("nodata", COMPLETE);
+        CountDownLatch assignReadPending = new CountDownLatch(1);
+        CountDownLatch letAssignCommit = new CountDownLatch(1);
+        // The assignment pauses right after reading the kept refunds, before it commits
+        BrasatechInvoiceJdbcAdapter pausing = new BrasatechInvoiceJdbcAdapter(ds) {
+            @Override
+            public List<BrasatechInvoiceStore.PendingCorrection> pendingCorrections(String stripeInvoiceId) {
+                List<BrasatechInvoiceStore.PendingCorrection> read = super.pendingCorrections(stripeInvoiceId);
+                assignReadPending.countDown();
+                try {
+                    letAssignCommit.await(10, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                return read;
+            }
+        };
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        Future<BrasatechInvoice> assigned = pool.submit(() -> service(pausing, false, false).assign("in_race", "nodata", "admin"));
+        assertThat(assignReadPending.await(10, TimeUnit.SECONDS)).isTrue();
+        Future<Optional<BrasatechInvoice>> refund = pool.submit(() -> service.correctRefund("in_race", "ch_race", 49000));
+        Thread.sleep(500);
+        assertThat(refund.isDone()).as("the refund waits for the assignment's row lock").isFalse();
+        letAssignCommit.countDown();
+        BrasatechInvoice issued = assigned.get(20, TimeUnit.SECONDS);
+        assertThatThrownBy(() -> refund.get(20, TimeUnit.SECONDS))
+                .hasCauseInstanceOf(BrasatechInvoiceService.NotInvoicedYetException.class);
+        pool.shutdown();
+        assertThat(store.pendingCorrections("in_race")).isEmpty();
+        // Stripe's retry finds the issued invoice and corrects it
+        assertThat(service.correctRefund("in_race", "ch_race", 49000)).get()
+                .satisfies(c -> assertThat(c.corrects().fullNumber()).isEqualTo(issued.fullNumber()));
+    }
+
+    @Test
     void aRefundOfAStripeInvoiceBrasatechHasNotSeenYetFailsSoStripeRetries() {
         assertThatThrownBy(() -> service.correctRefund("in_not_yet", "ch_x", 4900))
                 .isInstanceOf(BrasatechInvoiceService.NotInvoicedYetException.class);

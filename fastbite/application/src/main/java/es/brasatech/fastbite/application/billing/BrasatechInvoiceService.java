@@ -315,7 +315,10 @@ public class BrasatechInvoiceService implements SubscriptionInvoicePaidPort, es.
             BrasatechInvoice corrective = store.transactions().execute(status -> {
                 var locked = store.lockForCorrection(stripeInvoiceId);
                 if (locked.isEmpty()) {
-                    var waiting = store.findUnmatched(stripeInvoiceId).filter(unmatched -> !unmatched.assigned());
+                    // Locked: an assignment running now has already updated this row, so this waits for it.
+                    // Assigned by then, its invoice exists: the retried event corrects it, as nothing
+                    // kept here now would be applied any more.
+                    var waiting = store.lockUnmatched(stripeInvoiceId).filter(unmatched -> !unmatched.assigned());
                     if (waiting.isEmpty()) {
                         throw new NotInvoicedYetException(stripeInvoiceId);
                     }
