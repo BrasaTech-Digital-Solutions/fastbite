@@ -111,7 +111,7 @@ class SubscriptionServiceTest {
         account=account.subscribed("customer","subscription","active",9999999999L,0,false);
         when(gateway.subscription("subscription")).thenReturn(subscription("active",true));
         assertThatThrownBy(()->service.checkout("cafe","owner")).isInstanceOf(IllegalArgumentException.class);
-        when(gateway.portal("customer")).thenReturn("https://billing.stripe.com/example");
+        when(gateway.portal("customer", "cafe")).thenReturn("https://billing.stripe.com/example");
         assertThat(service.portal("cafe","owner")).isEqualTo("https://billing.stripe.com/example");
         verify(gateway,never()).createCheckout(any(),anyString());
     }
@@ -196,5 +196,115 @@ class SubscriptionServiceTest {
         // A platform admin can extend another owner's location
         service.extendTenantTrial("cafe", "brasatech", 14);
         verify(port).extendTenantTrial("cafe", 14);
+    }
+
+    @Test void expireCheckoutClearsMatchingSessionAndAllowsFreshAttempt() {
+        account = account.checkout("cs_expired", "https://checkout.stripe.com/expired", Instant.now().minusSeconds(60).getEpochSecond());
+        when(gateway.checkout("cs_expired")).thenReturn(new SubscriptionGateway.Checkout(
+                "cs_expired", null, Instant.now().minusSeconds(60).getEpochSecond(), "cafe", null, false, "billing-key", "1"));
+
+        service.expireCheckout("cs_expired");
+
+        assertThat(account.checkoutId()).isNull();
+        assertThat(account.checkoutUrl()).isNull();
+        assertThat(account.checkoutExpires()).isZero();
+    }
+
+    @Test void resumeSubscriptionClearsCancelAtPeriodEnd() {
+        long periodEnd = Instant.now().plus(20, ChronoUnit.DAYS).getEpochSecond();
+        account = account.subscribed("customer", "subscription", "active", periodEnd, 0, true);
+        when(gateway.resumeAtPeriodEnd("subscription")).thenReturn(new SubscriptionGateway.Subscription(
+                "subscription", "customer", "cafe", "owner", "billing-key", "active", periodEnd, 0, false, true));
+
+        service.resumeSubscription("cafe", "owner");
+
+        assertThat(account.cancelAtPeriodEnd()).isFalse();
+        assertThat(account.status()).isEqualTo("active");
+        verify(gateway).resumeAtPeriodEnd("subscription");
+    }
+
+    @Test void updateTenantPlanToFreeIsBlockedWhileStripeSubscriptionActive() {
+        long periodEnd = Instant.now().plus(20, ChronoUnit.DAYS).getEpochSecond();
+        account = account.subscribed("customer", "subscription", "active", periodEnd, 0, false);
+
+        assertThatThrownBy(() -> service.updateTenantPlan("cafe", "owner", "FREE"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("Cancel your active subscription before switching to the Free plan.");
+        verify(port, never()).updateTenantPlan(anyString(), anyString());
+    }
+
+    @Test void listAllAccountsOverlaysSharedNifTrialEndDate() {
+        NifTrialPort nifTrials = mock(NifTrialPort.class);
+        var prodService = new SubscriptionService(port, gateway,
+                new es.brasatech.fastbite.application.platform.PlatformEnvironment("production"),
+                admins, nifTrials, java.time.Clock.systemUTC());
+        Instant sharedEnd = Instant.now().plus(12, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
+        when(port.findAll()).thenReturn(java.util.List.of(account));
+        when(nifTrials.findNifForTenant("cafe")).thenReturn(Optional.of("B12345678"));
+        when(nifTrials.findByNif("B12345678")).thenReturn(Optional.of(
+                new NifTrialPort.NifTrial("B12345678", sharedEnd.minus(30, ChronoUnit.DAYS), sharedEnd)));
+
+        var all = prodService.listAllAccounts("brasatech");
+        assertThat(all).hasSize(1);
+        assertThat(all.getFirst().trialEndsAt()).isEqualTo(sharedEnd);
+    }
+
+    @Test void paymentFailureMovesToPastDueWhichPausesOrdersUntilStripeConfirmsPayment() {
+        long periodEnd = Instant.now().plus(25, ChronoUnit.DAYS).getEpochSecond();
+        account = account.subscribed("customer", "subscription", "active", periodEnd, 0, false);
+        when(gateway.subscription("subscription")).thenReturn(subscription("past_due", true));
+
+        service.refreshSubscription("subscription");
+
+        assertThat(account.status()).isEqualTo("past_due");
+        assertThat(account.isPaymentIssue()).isTrue();
+        assertThat(service.canTakeOrders("cafe")).isFalse();
+
+        when(gateway.subscription("subscription")).thenReturn(subscription("active", true));
+        service.refreshSubscription("subscription");
+        assertThat(service.canTakeOrders("cafe")).isTrue();
+    }
+
+    @Test void cancelledSubscriptionCanResubscribeWithTheSameCustomerInANewCheckout() {
+        account = account.subscribed("customer", "subscription", "canceled", Instant.now().minusSeconds(60).getEpochSecond(), 0, false);
+        when(gateway.subscription("subscription")).thenReturn(subscription("canceled", true));
+        when(gateway.createCheckout(any(), anyString())).thenAnswer(call -> {
+            BillingAccount sent = call.getArgument(0);
+            assertThat(sent.customerId()).isEqualTo("customer");
+            return new SubscriptionGateway.Checkout("cs_again", "https://checkout.stripe.com/again",
+                    Instant.now().getEpochSecond() + 3600, "cafe", null, false, "billing-key", "1");
+        });
+
+        assertThat(service.checkout("cafe", "owner")).isEqualTo("https://checkout.stripe.com/again");
+
+        when(gateway.checkout("cs_again")).thenReturn(new SubscriptionGateway.Checkout("cs_again", null,
+                Instant.now().getEpochSecond() + 3600, "cafe", "sub_again", true, "billing-key", "1"));
+        when(gateway.subscription("sub_again")).thenReturn(new SubscriptionGateway.Subscription("sub_again", "customer",
+                "cafe", "owner", "billing-key", "active", Instant.now().plus(30, ChronoUnit.DAYS).getEpochSecond(), 0, false, true));
+        service.refreshCheckout("cs_again");
+
+        assertThat(account.subscriptionId()).isEqualTo("sub_again");
+        assertThat(account.status()).isEqualTo("active");
+        assertThat(service.canTakeOrders("cafe")).isTrue();
+    }
+
+    @Test void aLateEventOfTheOldSubscriptionCannotOverwriteTheNewOne() {
+        long periodEnd = Instant.now().plus(30, ChronoUnit.DAYS).getEpochSecond();
+        account = account.checkout("cs_new", null, 0).subscribed("customer", "sub_new", "active", periodEnd, 0, false);
+        when(gateway.subscription("sub_old")).thenReturn(new SubscriptionGateway.Subscription("sub_old", "customer",
+                "cafe", "owner", "billing-key", "canceled", periodEnd, 0, false, true));
+        when(gateway.checkout("cs_new")).thenReturn(new SubscriptionGateway.Checkout("cs_new", null, 0, "cafe", "sub_new", true, "billing-key", "1"));
+
+        service.refreshSubscription("sub_old");
+
+        assertThat(account.subscriptionId()).isEqualTo("sub_new");
+        assertThat(account.status()).isEqualTo("active");
+    }
+
+    @Test void customerPortalReturnsToTheLocationsBillingPage() {
+        account = account.subscribed("customer", "subscription", "active", Instant.now().plus(5, ChronoUnit.DAYS).getEpochSecond(), 0, false);
+        when(gateway.portal("customer", "cafe")).thenReturn("https://billing.stripe.com/session");
+        assertThat(service.portal("cafe", "owner")).isEqualTo("https://billing.stripe.com/session");
+        verify(gateway).portal("customer", "cafe");
     }
 }

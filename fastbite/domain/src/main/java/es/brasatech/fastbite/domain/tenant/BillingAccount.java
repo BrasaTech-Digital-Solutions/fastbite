@@ -2,13 +2,27 @@ package es.brasatech.fastbite.domain.tenant;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.Set;
 
 public record BillingAccount(String tenantId, String owner, String billingKey, Instant trialStartedAt,
         String status, String customerId, String subscriptionId, long periodEnd, long stripeTrialEnd,
         boolean cancelAtPeriodEnd, String checkoutId, String checkoutUrl, long checkoutExpires, int attempt,
         String stripeAccountId, boolean stripeChargesEnabled,
         Instant pausedSince, Instant pauseNotifiedAt, Instant warningNotifiedAt, Instant contractEndedAt,
-        Instant closingStartedAt, Instant closedAt) {
+        Instant closingStartedAt, Instant closedAt,
+        Instant trialReminder7dSentAt, Instant trialReminder1dSentAt) {
+    private static final Set<String> TERMINAL_SUBSCRIPTION_STATES = Set.of("canceled", "incomplete_expired");
+
+    public BillingAccount(String tenantId, String owner, String billingKey, Instant trialStartedAt,
+            String status, String customerId, String subscriptionId, long periodEnd, long stripeTrialEnd,
+            boolean cancelAtPeriodEnd, String checkoutId, String checkoutUrl, long checkoutExpires, int attempt,
+            String stripeAccountId, boolean stripeChargesEnabled,
+            Instant pausedSince, Instant pauseNotifiedAt, Instant warningNotifiedAt, Instant contractEndedAt,
+            Instant closingStartedAt, Instant closedAt) {
+        this(tenantId, owner, billingKey, trialStartedAt, status, customerId, subscriptionId, periodEnd, stripeTrialEnd,
+                cancelAtPeriodEnd, checkoutId, checkoutUrl, checkoutExpires, attempt, stripeAccountId, stripeChargesEnabled,
+                pausedSince, pauseNotifiedAt, warningNotifiedAt, contractEndedAt, closingStartedAt, closedAt, null, null);
+    }
     public BillingAccount(String tenantId, String owner, String billingKey, Instant trialStartedAt,
             String status, String customerId, String subscriptionId, long periodEnd, long stripeTrialEnd,
             boolean cancelAtPeriodEnd, String checkoutId, String checkoutUrl, long checkoutExpires, int attempt,
@@ -16,7 +30,7 @@ public record BillingAccount(String tenantId, String owner, String billingKey, I
             Instant pausedSince, Instant pauseNotifiedAt, Instant warningNotifiedAt, Instant contractEndedAt, Instant closedAt) {
         this(tenantId, owner, billingKey, trialStartedAt, status, customerId, subscriptionId, periodEnd, stripeTrialEnd,
                 cancelAtPeriodEnd, checkoutId, checkoutUrl, checkoutExpires, attempt, stripeAccountId, stripeChargesEnabled,
-                pausedSince, pauseNotifiedAt, warningNotifiedAt, contractEndedAt, null, closedAt);
+                pausedSince, pauseNotifiedAt, warningNotifiedAt, contractEndedAt, null, closedAt, null, null);
     }
     public BillingAccount(String tenantId, String owner, String billingKey, Instant trialStartedAt,
             String status, String customerId, String subscriptionId, long periodEnd, long stripeTrialEnd,
@@ -24,26 +38,34 @@ public record BillingAccount(String tenantId, String owner, String billingKey, I
             String stripeAccountId, boolean stripeChargesEnabled) {
         this(tenantId, owner, billingKey, trialStartedAt, status, customerId, subscriptionId, periodEnd, stripeTrialEnd,
                 cancelAtPeriodEnd, checkoutId, checkoutUrl, checkoutExpires, attempt, stripeAccountId, stripeChargesEnabled,
-                null, null, null, null, null, null);
+                null, null, null, null, null, null, null, null);
     }
     public BillingAccount(String tenantId, String owner, String billingKey, Instant trialStartedAt,
             String status, String customerId, String subscriptionId, long periodEnd, long stripeTrialEnd,
             boolean cancelAtPeriodEnd, String checkoutId, String checkoutUrl, long checkoutExpires, int attempt) {
         this(tenantId, owner, billingKey, trialStartedAt, status, customerId, subscriptionId, periodEnd, stripeTrialEnd,
                 cancelAtPeriodEnd, checkoutId, checkoutUrl, checkoutExpires, attempt, null, false,
-                null, null, null, null, null, null);
+                null, null, null, null, null, null, null, null);
     }
     public Instant trialEndsAt() { return trialStartedAt == null ? null : trialStartedAt.plus(SubscriptionPlan.TRIAL_DAYS, ChronoUnit.DAYS); }
     public BillingAccount withTrialStartedAt(Instant newTrialStartedAt) {
         return new BillingAccount(tenantId, owner, billingKey, newTrialStartedAt, status, customerId, subscriptionId,
                 periodEnd, stripeTrialEnd, cancelAtPeriodEnd, checkoutId, checkoutUrl, checkoutExpires, attempt,
                 stripeAccountId, stripeChargesEnabled, pausedSince, pauseNotifiedAt, warningNotifiedAt,
-                contractEndedAt, closingStartedAt, closedAt);
+                contractEndedAt, closingStartedAt, closedAt, trialReminder7dSentAt, trialReminder1dSentAt);
     }
     public boolean trialNotStarted() { return "LOCAL_TRIAL".equals(status) && trialStartedAt == null; }
     public boolean isFreePlan() { return "FREE".equalsIgnoreCase(status); }
     public boolean isClosed() { return closedAt != null; }
     public boolean isContractEnded() { return contractEndedAt != null; }
+    public boolean hasActiveSubscription() {
+        return subscriptionId != null && !subscriptionId.isBlank()
+                && (status == null || !TERMINAL_SUBSCRIPTION_STATES.contains(status));
+    }
+    public boolean isPaymentIssue() {
+        return "past_due".equals(status) || "unpaid".equals(status)
+                || "paused".equals(status) || "incomplete".equals(status);
+    }
     public boolean dinerPaymentsReady() { return stripeAccountId != null && !stripeAccountId.isBlank() && stripeChargesEnabled; }
     public boolean hasActiveBilling(Instant now) {
         return switch (status) {
@@ -87,17 +109,26 @@ public record BillingAccount(String tenantId, String owner, String billingKey, I
     public BillingAccount reserveCheckout(long deadline) {
         return new BillingAccount(tenantId, owner, billingKey, trialStartedAt, status, customerId, subscriptionId,
                 periodEnd, stripeTrialEnd, cancelAtPeriodEnd, "pending:" + billingKey + ":" + (attempt + 1), null, deadline, attempt + 1,
-                stripeAccountId, stripeChargesEnabled, pausedSince, pauseNotifiedAt, warningNotifiedAt, contractEndedAt, closingStartedAt, closedAt);
+                stripeAccountId, stripeChargesEnabled, pausedSince, pauseNotifiedAt, warningNotifiedAt, contractEndedAt, closingStartedAt, closedAt,
+                trialReminder7dSentAt, trialReminder1dSentAt);
     }
     public BillingAccount checkout(String id, String url, long expires) {
         return new BillingAccount(tenantId, owner, billingKey, trialStartedAt, status, customerId, subscriptionId,
                 periodEnd, stripeTrialEnd, cancelAtPeriodEnd, id, url, expires, attempt, stripeAccountId, stripeChargesEnabled,
-                pausedSince, pauseNotifiedAt, warningNotifiedAt, contractEndedAt, closingStartedAt, closedAt);
+                pausedSince, pauseNotifiedAt, warningNotifiedAt, contractEndedAt, closingStartedAt, closedAt,
+                trialReminder7dSentAt, trialReminder1dSentAt);
+    }
+    public BillingAccount clearCheckout() {
+        return new BillingAccount(tenantId, owner, billingKey, trialStartedAt, status, customerId, subscriptionId,
+                periodEnd, stripeTrialEnd, cancelAtPeriodEnd, null, null, 0L, attempt, stripeAccountId, stripeChargesEnabled,
+                pausedSince, pauseNotifiedAt, warningNotifiedAt, contractEndedAt, closingStartedAt, closedAt,
+                trialReminder7dSentAt, trialReminder1dSentAt);
     }
     public BillingAccount subscribed(String customer, String subscription, String state, long end, long trialEnd, boolean cancel) {
         return new BillingAccount(tenantId, owner, billingKey, trialStartedAt, state, customer, subscription,
                 end, trialEnd, cancel, checkoutId, checkoutUrl, checkoutExpires, attempt, stripeAccountId, stripeChargesEnabled,
-                pausedSince, pauseNotifiedAt, warningNotifiedAt, contractEndedAt, closingStartedAt, closedAt);
+                pausedSince, pauseNotifiedAt, warningNotifiedAt, contractEndedAt, closingStartedAt, closedAt,
+                trialReminder7dSentAt, trialReminder1dSentAt);
     }
     public BillingAccount withLifecycle(Instant pausedSince, Instant pauseNotifiedAt, Instant warningNotifiedAt,
             Instant contractEndedAt, Instant closedAt) {
@@ -107,6 +138,13 @@ public record BillingAccount(String tenantId, String owner, String billingKey, I
             Instant contractEndedAt, Instant closingStartedAt, Instant closedAt) {
         return new BillingAccount(tenantId, owner, billingKey, trialStartedAt, status, customerId, subscriptionId,
                 periodEnd, stripeTrialEnd, cancelAtPeriodEnd, checkoutId, checkoutUrl, checkoutExpires, attempt,
-                stripeAccountId, stripeChargesEnabled, pausedSince, pauseNotifiedAt, warningNotifiedAt, contractEndedAt, closingStartedAt, closedAt);
+                stripeAccountId, stripeChargesEnabled, pausedSince, pauseNotifiedAt, warningNotifiedAt, contractEndedAt, closingStartedAt, closedAt,
+                trialReminder7dSentAt, trialReminder1dSentAt);
+    }
+    public BillingAccount withTrialReminders(Instant reminder7dSentAt, Instant reminder1dSentAt) {
+        return new BillingAccount(tenantId, owner, billingKey, trialStartedAt, status, customerId, subscriptionId,
+                periodEnd, stripeTrialEnd, cancelAtPeriodEnd, checkoutId, checkoutUrl, checkoutExpires, attempt,
+                stripeAccountId, stripeChargesEnabled, pausedSince, pauseNotifiedAt, warningNotifiedAt, contractEndedAt, closingStartedAt, closedAt,
+                reminder7dSentAt, reminder1dSentAt);
     }
 }

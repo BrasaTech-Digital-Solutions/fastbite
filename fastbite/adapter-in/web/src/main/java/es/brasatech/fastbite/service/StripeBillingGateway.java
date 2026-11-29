@@ -21,6 +21,7 @@ import java.util.Set;
 
 @Service
 public class StripeBillingGateway implements SubscriptionGateway {
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(StripeBillingGateway.class);
     private static final long MIN_STRIPE_TRIAL_REMAINING_HOURS = 48;
     private final String key, priceId, publicUrl;
     private final boolean automaticTax;
@@ -49,7 +50,7 @@ public class StripeBillingGateway implements SubscriptionGateway {
             Price price = Price.retrieve(priceId, options(null));
             if (!validPrice(price) || !Boolean.TRUE.equals(price.getActive())) throw new IllegalArgumentException("The Restaurant price must be EUR 49 per month, exclusive of tax.");
             return map(Session.create(buildCheckoutParams(account), options(idempotencyKey)));
-        } catch (StripeException e) { throw unavailable(); }
+        } catch (StripeException e) { throw unavailable(e); }
     }
 
     SessionCreateParams buildCheckoutParams(BillingAccount account) {
@@ -74,11 +75,19 @@ public class StripeBillingGateway implements SubscriptionGateway {
                 .setBillingAddressCollection(SessionCreateParams.BillingAddressCollection.REQUIRED)
                 .setTaxIdCollection(SessionCreateParams.TaxIdCollection.builder().setEnabled(true).build());
         // Each location has its own customer: its portal cannot expose another owner's subscriptions.
-        if (account.customerId() != null) params.setCustomer(account.customerId());
+        if (account.customerId() != null) {
+            // Resubscribing reuses the customer. Stripe refuses tax ID and address collection for an existing
+            // customer unless Checkout may update its name and address.
+            params.setCustomer(account.customerId())
+                    .setCustomerUpdate(SessionCreateParams.CustomerUpdate.builder()
+                            .setName(SessionCreateParams.CustomerUpdate.Name.AUTO)
+                            .setAddress(SessionCreateParams.CustomerUpdate.Address.AUTO)
+                            .build());
+        }
         return params.build();
     }
     @Override public Checkout checkout(String id) {
-        try { return map(Session.retrieve(id, options(null))); } catch (StripeException e) { throw unavailable(); }
+        try { return map(Session.retrieve(id, options(null))); } catch (StripeException e) { throw unavailable(e); }
     }
     private Checkout map(Session s) {
         return new Checkout(s.getId(), s.getUrl(), s.getExpiresAt() == null ? 0 : s.getExpiresAt(),
@@ -90,7 +99,7 @@ public class StripeBillingGateway implements SubscriptionGateway {
     @Override public Subscription subscription(String id) {
         try {
             return mapSubscription(com.stripe.model.Subscription.retrieve(id, options(null)));
-        } catch (StripeException e) { throw unavailable(); }
+        } catch (StripeException e) { throw unavailable(e); }
     }
     @Override public void cancelImmediately(String subscriptionId) {
         try {
@@ -98,7 +107,7 @@ public class StripeBillingGateway implements SubscriptionGateway {
             if (!Set.of("canceled", "incomplete_expired").contains(s.getStatus())) {
                 s.cancel(SubscriptionCancelParams.builder().build(), options("fastbite-cancel-now-" + subscriptionId));
             }
-        } catch (StripeException e) { throw unavailable(); }
+        } catch (StripeException e) { throw unavailable(e); }
     }
     @Override public Subscription cancelAtPeriodEnd(String subscriptionId) {
         try {
@@ -111,7 +120,7 @@ public class StripeBillingGateway implements SubscriptionGateway {
                 s = s.update(params, options(null));
             }
             return mapSubscription(s);
-        } catch (StripeException e) { throw unavailable(); }
+        } catch (StripeException e) { throw unavailable(e); }
     }
     @Override public Subscription resumeAtPeriodEnd(String subscriptionId) {
         try {
@@ -124,7 +133,7 @@ public class StripeBillingGateway implements SubscriptionGateway {
                 s = s.update(params, options(null));
             }
             return mapSubscription(s);
-        } catch (StripeException e) { throw unavailable(); }
+        } catch (StripeException e) { throw unavailable(e); }
     }
     private Subscription mapSubscription(com.stripe.model.Subscription s) {
         var m = s.getMetadata() == null ? Map.<String,String>of() : s.getMetadata();
@@ -141,11 +150,21 @@ public class StripeBillingGateway implements SubscriptionGateway {
                 && "exclusive".equals(p.getTaxBehavior()) && p.getRecurring() != null
                 && "month".equals(p.getRecurring().getInterval()) && Long.valueOf(1).equals(p.getRecurring().getIntervalCount());
     }
-    @Override public String portal(String customerId) {
+    @Override public String portal(String customerId) { return portalReturningTo(customerId, publicUrl + "/owner/console"); }
+    // The owner comes back to the location's billing page, where the new state is shown at once.
+    @Override public String portal(String customerId, String tenantId) {
+        return portalReturningTo(customerId, tenantId == null ? publicUrl + "/owner/console" : publicUrl + "/owner/billing/" + tenantId);
+    }
+    private String portalReturningTo(String customerId, String returnUrl) {
         try {
             return com.stripe.model.billingportal.Session.create(com.stripe.param.billingportal.SessionCreateParams.builder()
-                    .setCustomer(customerId).setReturnUrl(publicUrl + "/owner/console").build(), options(null)).getUrl();
-        } catch (StripeException e) { throw unavailable(); }
+                    .setCustomer(customerId).setReturnUrl(returnUrl).build(), options(null)).getUrl();
+        } catch (StripeException e) { throw unavailable(e); }
     }
-    private IllegalStateException unavailable() { return new IllegalStateException("Billing is temporarily unavailable. Please try again shortly."); }
+    private IllegalStateException unavailable(StripeException e) {
+        // Stripe's code and parameter only: messages may echo customer details.
+        log.warn("Stripe billing call failed: code={} param={} status={} requestId={}",
+                e.getCode(), e.getStripeError() == null ? null : e.getStripeError().getParam(), e.getStatusCode(), e.getRequestId());
+        return new IllegalStateException("Billing is temporarily unavailable. Please try again shortly.");
+    }
 }

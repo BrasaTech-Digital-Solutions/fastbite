@@ -83,4 +83,23 @@ class StripeBillingGatewayTest {
                 .reserveCheckout(now.plusSeconds(23 * 3600).getEpochSecond());
         assertThat(gateway.buildCheckoutParams(freePlan).getSubscriptionData().getTrialEnd()).isNull();
     }
+
+    @Test void resubscribingWithTheSameCustomerLetsCheckoutUpdateItsNameAndAddress() {
+        Instant now = Instant.parse("2026-11-20T12:00:00Z");
+        var gateway = new StripeBillingGateway("unit-key", "price_restaurant", "https://fastbite.example", false,
+                Clock.fixed(now, ZoneOffset.UTC));
+        BillingAccount canceled = new BillingAccount("cafe", "owner", "key", now.minus(40, ChronoUnit.DAYS),
+                "canceled", "cus_existing", "sub_old", 0, 0, false, null, null, 0, 1)
+                .reserveCheckout(now.plusSeconds(23 * 3600).getEpochSecond());
+        SessionCreateParams params = gateway.buildCheckoutParams(canceled);
+        assertThat(params.getCustomer()).isEqualTo("cus_existing");
+        assertThat(params.getCustomerUpdate().getName()).isEqualTo(SessionCreateParams.CustomerUpdate.Name.AUTO);
+        assertThat(params.getCustomerUpdate().getAddress()).isEqualTo(SessionCreateParams.CustomerUpdate.Address.AUTO);
+        assertThat(params.getTaxIdCollection().getEnabled()).isTrue();
+
+        BillingAccount first = new BillingAccount("cafe", "owner", "key", now.minus(1, ChronoUnit.DAYS),
+                "LOCAL_TRIAL", null, null, 0, 0, false, null, null, 0, 0)
+                .reserveCheckout(now.plusSeconds(23 * 3600).getEpochSecond());
+        assertThat(gateway.buildCheckoutParams(first).getCustomerUpdate()).isNull();
+    }
 }

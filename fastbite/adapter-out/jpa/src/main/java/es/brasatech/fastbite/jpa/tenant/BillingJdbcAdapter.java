@@ -39,9 +39,10 @@ public class BillingJdbcAdapter implements BillingPort {
             }
             var before = read(c, tenant).orElseThrow();
             var after = action.apply(before);
-            update(c, "UPDATE public.tenant_billing SET status=?, customer_id=?, subscription_id=?, period_end=?, stripe_trial_end=?, cancel_at_period_end=?, checkout_id=?, checkout_url=?, checkout_expires=?, checkout_attempt=?, paused_since=?, pause_notified_at=?, warning_notified_at=?, contract_ended_at=?, closing_started_at=?, closed_at=? WHERE tenant_id=?",
+            update(c, "UPDATE public.tenant_billing SET status=?, customer_id=?, subscription_id=?, period_end=?, stripe_trial_end=?, cancel_at_period_end=?, checkout_id=?, checkout_url=?, checkout_expires=?, checkout_attempt=?, paused_since=?, pause_notified_at=?, warning_notified_at=?, contract_ended_at=?, closing_started_at=?, closed_at=?, trial_reminder_7d_sent_at=?, trial_reminder_1d_sent_at=? WHERE tenant_id=?",
                     after.status(), after.customerId(), after.subscriptionId(), after.periodEnd(), after.stripeTrialEnd(), after.cancelAtPeriodEnd(), after.checkoutId(), after.checkoutUrl(), after.checkoutExpires(), after.attempt(),
-                    toTimestamp(after.pausedSince()), toTimestamp(after.pauseNotifiedAt()), toTimestamp(after.warningNotifiedAt()), toTimestamp(after.contractEndedAt()), toTimestamp(after.closingStartedAt()), toTimestamp(after.closedAt()), tenant);
+                    toTimestamp(after.pausedSince()), toTimestamp(after.pauseNotifiedAt()), toTimestamp(after.warningNotifiedAt()), toTimestamp(after.contractEndedAt()), toTimestamp(after.closingStartedAt()), toTimestamp(after.closedAt()),
+                    toTimestamp(after.trialReminder7dSentAt()), toTimestamp(after.trialReminder1dSentAt()), tenant);
             return after;
         });
     }
@@ -59,7 +60,8 @@ public class BillingJdbcAdapter implements BillingPort {
                 r.getString("stripe_account_id"), r.getBoolean("stripe_charges_enabled"),
                 toInstant(r.getTimestamp("paused_since")), toInstant(r.getTimestamp("pause_notified_at")),
                 toInstant(r.getTimestamp("warning_notified_at")), toInstant(r.getTimestamp("contract_ended_at")),
-                toInstant(r.getTimestamp("closing_started_at")), toInstant(r.getTimestamp("closed_at")));
+                toInstant(r.getTimestamp("closing_started_at")), toInstant(r.getTimestamp("closed_at")),
+                toInstant(r.getTimestamp("trial_reminder_7d_sent_at")), toInstant(r.getTimestamp("trial_reminder_1d_sent_at")));
     }
     private static java.time.Instant toInstant(Timestamp ts) {
         return ts != null ? ts.toInstant() : null;

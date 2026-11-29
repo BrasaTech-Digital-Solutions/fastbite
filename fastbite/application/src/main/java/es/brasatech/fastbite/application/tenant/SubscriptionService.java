@@ -130,6 +130,7 @@ public class SubscriptionService {
         var existing = account(tenant, owner);
         if (existing.isClosed()) throw new IllegalArgumentException("This location is closed and its contract has ended.");
         if (!gateway.configured()) throw new IllegalArgumentException("Subscription checkout is not available yet. Contact the platform operator.");
+        long nowEpoch = clock.instant().getEpochSecond();
         // Commit the attempt BEFORE calling Stripe. A timeout or process crash must not lose its identity.
         billing.updateLocked(tenant, account -> {
             requireOwner(account, owner);
@@ -143,14 +144,14 @@ public class SubscriptionService {
                 var pending = gateway.checkout(account.checkoutId());
                 if (pending.complete() && !pending.subscriptionId().equals(account.subscriptionId()))
                     throw new IllegalArgumentException("Your subscription is being confirmed. Refresh billing shortly.");
-                if (!pending.complete() && pending.expires() > Instant.now().getEpochSecond() && pending.url() != null) return account;
+                if (!pending.complete() && pending.expires() > nowEpoch && pending.url() != null) return account;
             }
-            return account.reserveCheckout(Instant.now().getEpochSecond() + 23 * 3600);
+            return account.reserveCheckout(nowEpoch + 23 * 3600);
         });
         var ready = billing.updateLocked(tenant, account -> {
             requireOwner(account, owner);
             if (!account.checkoutId().startsWith("pending:")) return account;
-            if (account.checkoutExpires() < Instant.now().getEpochSecond() + 31 * 60)
+            if (account.checkoutExpires() < clock.instant().getEpochSecond() + 31 * 60)
                 throw new IllegalArgumentException("This checkout needs a billing review. Contact support before trying again.");
             var session = gateway.createCheckout(overlayNifTrial(account), "fastbite-subscription-" + account.billingKey() + "-" + account.attempt());
             return account.checkout(session.id(), session.url(), session.expires());
@@ -160,7 +161,7 @@ public class SubscriptionService {
     public String portal(String tenant, String owner) {
         var account = account(tenant, owner);
         if (account.customerId() == null) throw new IllegalArgumentException("Activate a subscription before managing billing.");
-        return gateway.portal(account.customerId());
+        return gateway.portal(account.customerId(), tenant);
     }
     public void refreshCheckout(String checkoutId) {
         var session = gateway.checkout(checkoutId);
@@ -175,10 +176,22 @@ public class SubscriptionService {
             return apply(linked, gateway.subscription(session.subscriptionId()));
         });
     }
+    public void expireCheckout(String checkoutId) {
+        if (checkoutId == null || checkoutId.isBlank()) return;
+        var session = gateway.checkout(checkoutId);
+        if (session.complete() || session.tenant() == null || billing.find(session.tenant()).isEmpty()) return;
+        billing.updateLocked(session.tenant(), account -> {
+            if (!checkoutId.equals(account.checkoutId())) return account;
+            return account.clearCheckout();
+        });
+    }
     public void refreshSubscription(String subscriptionId) {
+        refreshSubscriptionReturning(subscriptionId);
+    }
+    public Optional<BillingAccount> refreshSubscriptionReturning(String subscriptionId) {
         var first = gateway.subscription(subscriptionId);
-        if (first.tenant() == null || billing.find(first.tenant()).isEmpty()) return;
-        billing.updateLocked(first.tenant(), account -> {
+        if (first.tenant() == null || billing.find(first.tenant()).isEmpty()) return Optional.empty();
+        BillingAccount updated = billing.updateLocked(first.tenant(), account -> {
             if (!subscriptionId.equals(account.subscriptionId())) {
                 if (account.checkoutId() == null || account.checkoutId().startsWith("pending:")) return account;
                 var checkout = gateway.checkout(account.checkoutId());
@@ -187,6 +200,7 @@ public class SubscriptionService {
             // Fetch inside the row lock: delayed events cannot overwrite a newer Stripe state.
             return apply(account, gateway.subscription(subscriptionId));
         });
+        return Optional.of(updated);
     }
     public void refresh(String tenant, String owner) {
         var account = account(tenant, owner);
@@ -309,14 +323,39 @@ public class SubscriptionService {
         }
         billing.updatePlatformSettings(settings);
     }
+    /** Undoes a cancellation scheduled for the period end ("cancel, then resubscribe" before the period closes). */
+    public void resumeSubscription(String tenant, String owner) {
+        var existing = account(tenant, owner);
+        if (existing.isClosed()) throw new IllegalArgumentException("This location is closed and its contract has ended.");
+        if (!existing.hasActiveSubscription() || !existing.cancelAtPeriodEnd()) {
+            throw new IllegalArgumentException("No scheduled cancellation to resume.");
+        }
+        if (!gateway.configured()) {
+            throw new IllegalStateException("Billing is temporarily unavailable. Please try again shortly.");
+        }
+        storeGatewayState(tenant, gateway.resumeAtPeriodEnd(existing.subscriptionId()));
+    }
+    private void storeGatewayState(String tenant, SubscriptionGateway.Subscription updated) {
+        if (updated == null) return;
+        billing.updateLocked(tenant, account -> account.subscribed(
+                updated.customerId() != null ? updated.customerId() : account.customerId(),
+                updated.id() != null ? updated.id() : account.subscriptionId(),
+                updated.status() != null ? updated.status() : account.status(),
+                updated.periodEnd() > 0 ? updated.periodEnd() : account.periodEnd(),
+                updated.trialEnd() > 0 ? updated.trialEnd() : account.stripeTrialEnd(),
+                updated.cancelAtPeriodEnd()));
+    }
     public void updateTenantPlan(String tenantId, String owner, String plan) {
         var existing = account(tenantId, owner);
         if (existing.isClosed()) throw new IllegalArgumentException("This location is closed and its contract has ended.");
+        if ("FREE".equalsIgnoreCase(plan) && existing.hasActiveSubscription()) {
+            throw new IllegalArgumentException("Cancel your active subscription before switching to the Free plan.");
+        }
         billing.updateTenantPlan(tenantId, plan);
     }
     public java.util.List<BillingAccount> listAllAccounts(String admin) {
         if (!admins.isAdmin(admin)) throw new IllegalArgumentException("Only a platform administrator may view all trials.");
-        return billing.findAll();
+        return billing.findAll().stream().map(this::overlayNifTrial).toList();
     }
     public BillingAccount extendTenantTrial(String tenantId, String admin, int extraDays) {
         if (!admins.isAdmin(admin)) throw new IllegalArgumentException("Only a platform administrator may extend a trial.");

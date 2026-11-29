@@ -13,5 +13,6 @@ public interface SubscriptionGateway {
     default Subscription cancelAtPeriodEnd(String subscriptionId) { return subscription(subscriptionId); }
     default Subscription resumeAtPeriodEnd(String subscriptionId) { return subscription(subscriptionId); }
     String portal(String customerId);
+    default String portal(String customerId, String tenantId) { return portal(customerId); }
     boolean configured();
 }
