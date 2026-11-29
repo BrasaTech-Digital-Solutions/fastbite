@@ -84,8 +84,7 @@ public class OwnerDeletionJdbcAdapter implements OwnerDeletionPort {
         Timestamp eraseTs = Timestamp.from(eraseAfter);
         String clippedReason = reason == null ? "" : (reason.length() <= 500 ? reason : reason.substring(0, 500));
         transaction(source, c -> {
-            boolean isPostgres = c.getMetaData().getDatabaseProductName()
-                    .toLowerCase(Locale.ROOT).contains("postgres");
+            boolean isPostgres = isPostgres(c);
             if (isPostgres) {
                 update(c,
                         """
@@ -126,17 +125,23 @@ public class OwnerDeletionJdbcAdapter implements OwnerDeletionPort {
     }
 
     @Override
-    public void cancelDeletion(String ownerUsername) {
-        transaction(source, c -> {
-            update(c, "DELETE FROM public.pending_owner_deletions WHERE owner_username = ? AND erased_at IS NULL",
-                    ownerUsername);
-            return null;
-        });
+    public boolean cancelDeletion(String ownerUsername, Instant now) {
+        Timestamp nowTs = Timestamp.from(now);
+        return transaction(source, c -> update(c,
+                """
+                DELETE FROM public.pending_owner_deletions
+                WHERE owner_username = ?
+                  AND erased_at IS NULL
+                  AND erase_after > ?
+                  AND (claim_expires_at IS NULL OR claim_expires_at <= ?)
+                """,
+                ownerUsername, nowTs, nowTs) == 1);
     }
 
     @Override
     public List<PendingOwnerDeletion> dueForErase(Instant now, int limit) {
         int safeLimit = Math.max(1, Math.min(limit, 100));
+        Timestamp nowTs = Timestamp.from(now);
         return transaction(source, c -> {
             List<PendingOwnerDeletion> rows = new ArrayList<>();
             try (var q = statement(c,
@@ -149,7 +154,7 @@ public class OwnerDeletionJdbcAdapter implements OwnerDeletionPort {
                     ORDER BY erase_after ASC
                     LIMIT ?
                     """,
-                    Timestamp.from(now), Timestamp.from(now), safeLimit);
+                    nowTs, nowTs, safeLimit);
                  var r = q.executeQuery()) {
                 while (r.next()) {
                     rows.add(mapRow(r));
@@ -161,6 +166,7 @@ public class OwnerDeletionJdbcAdapter implements OwnerDeletionPort {
 
     @Override
     public boolean claimForErase(String ownerUsername, String claimToken, Instant now, Instant leaseUntil) {
+        Timestamp nowTs = Timestamp.from(now);
         return transaction(source, c -> update(c,
                 """
                 UPDATE public.pending_owner_deletions
@@ -170,8 +176,7 @@ public class OwnerDeletionJdbcAdapter implements OwnerDeletionPort {
                   AND erase_after <= ?
                   AND (claim_expires_at IS NULL OR claim_expires_at <= ?)
                 """,
-                claimToken, Timestamp.from(leaseUntil), ownerUsername,
-                Timestamp.from(now), Timestamp.from(now)) == 1);
+                claimToken, Timestamp.from(leaseUntil), ownerUsername, nowTs, nowTs) == 1);
     }
 
     @Override
@@ -189,44 +194,116 @@ public class OwnerDeletionJdbcAdapter implements OwnerDeletionPort {
     }
 
     @Override
+    public boolean eraseClaimedOwnerAccount(String ownerUsername, String claimToken, Instant erasedAt) {
+        return transaction(source, c -> {
+            int marked = update(c,
+                    """
+                    UPDATE public.pending_owner_deletions
+                    SET erased_at = ?, claim_token = NULL, claim_expires_at = NULL
+                    WHERE owner_username = ?
+                      AND erased_at IS NULL
+                      AND claim_token = ?
+                    """,
+                    Timestamp.from(erasedAt), ownerUsername, claimToken);
+            if (marked != 1) {
+                return false;
+            }
+            deleteOwnerRowsInTransaction(c, ownerUsername);
+            return true;
+        });
+    }
+
+    @Override
     public void eraseOwnerAccount(String ownerUsername) {
         transaction(source, c -> {
-            // Invalidate all active sessions for the owner
-            deleteQuietly(c, "DELETE FROM public.spring_session WHERE principal_name = ?", ownerUsername);
-            // Clean up owner-scoped platform metadata
-            deleteQuietly(c, "DELETE FROM public.owner_appearance WHERE owner_username = ?", ownerUsername);
-            deleteQuietly(c, "DELETE FROM public.owner_onboarding WHERE owner_username = ?", ownerUsername);
-            deleteQuietly(c, "DELETE FROM public.legal_acceptances WHERE username = ?", ownerUsername);
-            deleteQuietly(c, "DELETE FROM public.sandbox_sign_in WHERE owner_username = ?", ownerUsername);
-            deleteQuietly(c, "DELETE FROM public.account_tokens WHERE username = ?", ownerUsername);
-            deleteQuietly(c, "DELETE FROM public.account_email_limits WHERE username = ?", ownerUsername);
-            deleteQuietly(c, "DELETE FROM public.pending_sandbox_session_invalidations WHERE owner_username = ?", ownerUsername);
-            // Delete the user row (cascades user_roles; frees username and email)
-            update(c, "DELETE FROM public.users WHERE username = ?", ownerUsername);
+            deleteOwnerRowsInTransaction(c, ownerUsername);
             return null;
         });
     }
 
     @Override
-    public void markErased(String ownerUsername, Instant erasedAt) {
+    public void recordSandboxUndoWatermark(String ownerUsername, long seq, Instant now) {
+        Timestamp nowTs = Timestamp.from(now);
         transaction(source, c -> {
-            update(c,
-                    """
-                    UPDATE public.pending_owner_deletions
-                    SET erased_at = ?, claim_token = NULL, claim_expires_at = NULL
-                    WHERE owner_username = ?
-                    """,
-                    Timestamp.from(erasedAt), ownerUsername);
+            if (isPostgres(c)) {
+                update(c,
+                        """
+                        INSERT INTO public.sandbox_owner_deletion_watermarks (owner_username, last_undo_seq, updated_at)
+                        VALUES (?, ?, ?)
+                        ON CONFLICT (owner_username) DO UPDATE SET
+                            last_undo_seq = GREATEST(public.sandbox_owner_deletion_watermarks.last_undo_seq, EXCLUDED.last_undo_seq),
+                            updated_at = EXCLUDED.updated_at
+                        """,
+                        ownerUsername, seq, nowTs);
+            } else {
+                long existing = findWatermark(c, ownerUsername);
+                long nextSeq = Math.max(existing, seq);
+                int updated = update(c,
+                        """
+                        UPDATE public.sandbox_owner_deletion_watermarks
+                        SET last_undo_seq = ?, updated_at = ?
+                        WHERE owner_username = ?
+                        """,
+                        nextSeq, nowTs, ownerUsername);
+                if (updated == 0) {
+                    update(c,
+                            """
+                            INSERT INTO public.sandbox_owner_deletion_watermarks (owner_username, last_undo_seq, updated_at)
+                            VALUES (?, ?, ?)
+                            """,
+                            ownerUsername, nextSeq, nowTs);
+                }
+            }
             return null;
         });
     }
 
-    private static void deleteQuietly(Connection c, String sql, Object... args) {
-        try {
-            update(c, sql, args);
-        } catch (Exception ignored) {
-            // Table may not exist in lightweight H2 unit tests
+    @Override
+    public long findSandboxUndoWatermark(String ownerUsername) {
+        return transaction(source, c -> findWatermark(c, ownerUsername));
+    }
+
+    private static long findWatermark(Connection c, String ownerUsername) throws SQLException {
+        try (var q = statement(c,
+                "SELECT last_undo_seq FROM public.sandbox_owner_deletion_watermarks WHERE owner_username = ?",
+                ownerUsername);
+             var r = q.executeQuery()) {
+            return r.next() ? r.getLong(1) : 0L;
         }
+    }
+
+    /**
+     * Deletes the owner's platform account and dependent rows using only real columns across
+     * PostgreSQL and H2, with no swallowed SQL errors that could abort the transaction.
+     */
+    private static void deleteOwnerRowsInTransaction(Connection c, String ownerUsername) throws SQLException {
+        String userId = null;
+        try (var q = statement(c, "SELECT id FROM public.users WHERE username = ?", ownerUsername);
+             var r = q.executeQuery()) {
+            if (r.next()) {
+                userId = r.getString(1);
+            }
+        }
+        // Always clean up sessions and username-keyed rows even if user row was already removed.
+        update(c, "DELETE FROM public.spring_session WHERE principal_name = ?", ownerUsername);
+        if (userId != null) {
+            update(c, "DELETE FROM public.account_tokens WHERE subject_id = ? OR subject_id = ?", ownerUsername, userId);
+            update(c, "DELETE FROM public.owner_setup_tokens WHERE user_id = ? OR username = ?", userId, ownerUsername);
+        } else {
+            update(c, "DELETE FROM public.account_tokens WHERE subject_id = ?", ownerUsername);
+            update(c, "DELETE FROM public.owner_setup_tokens WHERE username = ?", ownerUsername);
+        }
+        update(c, "DELETE FROM public.owner_appearance WHERE owner_username = ?", ownerUsername);
+        update(c, "DELETE FROM public.legal_acceptances WHERE username = ?", ownerUsername);
+        update(c, "DELETE FROM public.pending_sandbox_session_invalidations WHERE owner_username = ?", ownerUsername);
+        if (userId != null) {
+            update(c, "DELETE FROM public.user_roles WHERE user_id = ?", userId);
+            update(c, "DELETE FROM public.users WHERE id = ?", userId);
+        }
+    }
+
+    private static boolean isPostgres(Connection c) throws SQLException {
+        return c.getMetaData().getDatabaseProductName().toLowerCase(Locale.ROOT).contains("postgres");
     }
 
     private static PendingOwnerDeletion mapRow(ResultSet r) throws SQLException {

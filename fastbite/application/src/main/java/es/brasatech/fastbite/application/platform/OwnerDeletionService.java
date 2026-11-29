@@ -19,24 +19,24 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 
 /**
- * Coordinates platform-admin owner account deletion (J59).
+ * Coordinates platform-admin owner account deletion (J59/J63).
  * <p>
  * Production decides:
  * <ul>
  *   <li>Refuses if ANY location owned by the owner has fiscal/paid activity or is already closed
  *       ("Cierra primero sus restaurantes").</li>
  *   <li>Refuses if the owner or ANY location has an active {@code LEGAL_HOLD}.</li>
- *   <li>Hides every location through the existing lifecycle (undo window, service emails),
- *       schedules account erasure after the undo window, and propagates to the linked sandbox
- *       over the signed link with a retry queue.</li>
- *   <li>Once the undo window elapses and all locations are erased, erases the owner account and
- *       frees both username and email.</li>
+ *   <li>All-or-nothing: hides every location through the existing lifecycle; if any subsequent
+ *       location fails (e.g. orders in progress), restores all already-hidden locations and audits the rollback.</li>
+ *   <li>Undo is conditional on {@code erase_after > now} and no active erase claim; erase atomically
+ *       verifies the claim and deletes {@code public.users} in the same transaction.</li>
  * </ul>
  */
 @Service
@@ -135,10 +135,11 @@ public class OwnerDeletionService {
             return new RequestResult(RequestResult.Outcome.ALREADY_PENDING, existing.get().eraseAfter(), 0);
         }
 
-        List<TenantLocation> owned = locations.getLocationsByOwner(cleanOwner);
-        if (adminExceptions != null && adminExceptions.isUnderLegalHold("", cleanOwner)) {
+        if (adminExceptions != null && adminExceptions.isOwnerUnderLegalHold(cleanOwner)) {
             return new RequestResult(RequestResult.Outcome.LEGAL_HOLD);
         }
+
+        List<TenantLocation> owned = locations.getLocationsByOwner(cleanOwner);
         LocalDateTime todayStart = LocalDate.now(clock.withZone(ordersTimeZone)).atStartOfDay();
         LocalDateTime tomorrowStart = todayStart.plusDays(1);
         for (TenantLocation loc : owned) {
@@ -158,7 +159,7 @@ public class OwnerDeletionService {
 
         Instant now = clock.instant();
         Instant eraseAfter = now.plus(locationLifecycle.undoDays(), ChronoUnit.DAYS);
-        int hidden = 0;
+        List<String> hiddenTenants = new ArrayList<>();
         for (TenantLocation loc : owned) {
             if (loc.isPendingDelete()) {
                 if (loc.eraseAfter() != null && loc.eraseAfter().isAfter(eraseAfter)) {
@@ -168,20 +169,21 @@ public class OwnerDeletionService {
             }
             LocationLifecycleService.OnBehalfResult res =
                     locationLifecycle.deleteOnBehalf(cleanAdmin, loc.tenantId(), cleanReason, lang);
-            if (res.outcome() == LocationLifecycleService.OnBehalfResult.Outcome.LEGAL_HOLD) {
-                return new RequestResult(RequestResult.Outcome.LEGAL_HOLD);
-            }
-            if (res.outcome() == LocationLifecycleService.OnBehalfResult.Outcome.ORDERS_IN_PROGRESS) {
-                return new RequestResult(RequestResult.Outcome.ORDERS_IN_PROGRESS);
-            }
-            if (res.outcome() == LocationLifecycleService.OnBehalfResult.Outcome.CLOSED) {
-                return new RequestResult(RequestResult.Outcome.HAS_FISCAL_ACTIVITY);
-            }
             if (res.outcome() == LocationLifecycleService.OnBehalfResult.Outcome.DELETED) {
-                hidden++;
+                hiddenTenants.add(loc.tenantId());
                 if (res.eraseAfter() != null && res.eraseAfter().isAfter(eraseAfter)) {
                     eraseAfter = res.eraseAfter();
                 }
+            } else {
+                // All-or-nothing (J63): restore every location hidden so far and audit the rollback.
+                rollbackHiddenLocations(cleanAdmin, cleanOwner, hiddenTenants, res.outcome().name(), cleanReason);
+                return switch (res.outcome()) {
+                    case LEGAL_HOLD -> new RequestResult(RequestResult.Outcome.LEGAL_HOLD);
+                    case ORDERS_IN_PROGRESS -> new RequestResult(RequestResult.Outcome.ORDERS_IN_PROGRESS);
+                    case CLOSED, ALREADY_CLOSED -> new RequestResult(RequestResult.Outcome.HAS_FISCAL_ACTIVITY);
+                    case PROTECTED_TENANT -> new RequestResult(RequestResult.Outcome.PROTECTED_OWNER);
+                    default -> new RequestResult(RequestResult.Outcome.ORDERS_IN_PROGRESS);
+                };
             }
         }
 
@@ -200,7 +202,7 @@ public class OwnerDeletionService {
         if (sandboxSync != null) {
             sandboxSync.propagate(cleanOwner, PendingSandboxOwnerDeletionPort.Action.HIDE, eraseAfter);
         }
-        return new RequestResult(RequestResult.Outcome.SCHEDULED, eraseAfter, hidden);
+        return new RequestResult(RequestResult.Outcome.SCHEDULED, eraseAfter, hiddenTenants.size());
     }
 
     public UndoResult undoDeletion(String adminUsername, String ownerUsername, String reason) {
@@ -218,7 +220,8 @@ public class OwnerDeletionService {
         }
         PendingOwnerDeletion pending = pendingOpt.get();
         Instant now = clock.instant();
-        if (!now.isBefore(pending.eraseAfter())) {
+        // Conditional delete closes the undo/erase race: fails if erase_after <= now or erase is claimed.
+        if (!ownerDeletionPort.cancelDeletion(cleanOwner, now)) {
             return new UndoResult(UndoResult.Outcome.UNDO_WINDOW_EXPIRED);
         }
 
@@ -231,7 +234,6 @@ public class OwnerDeletionService {
                 }
             }
         }
-        ownerDeletionPort.cancelDeletion(cleanOwner);
         if (auditPort != null) {
             auditPort.record(
                     cleanAdmin,
@@ -258,12 +260,11 @@ public class OwnerDeletionService {
         int erased = 0;
         for (PendingOwnerDeletion item : due) {
             String owner = item.ownerUsername();
-            if (adminExceptions != null && adminExceptions.isUnderLegalHold("", owner)) {
+            if (adminExceptions != null && adminExceptions.isOwnerUnderLegalHold(owner)) {
                 continue;
             }
             List<TenantLocation> remaining = locations.getLocationsByOwner(owner);
             if (!remaining.isEmpty()) {
-                // Wait for LocationEraseJob to finish erasing the owner's locations first.
                 boolean anyFiscalOrHold = remaining.stream().anyMatch(loc ->
                         loc.isClosed()
                                 || deletionPort.hasFiscalOrPaidActivity(loc.tenantId())
@@ -279,19 +280,49 @@ public class OwnerDeletionService {
                 continue;
             }
             try {
-                ownerDeletionPort.eraseOwnerAccount(owner);
-                Instant finishedAt = clock.instant();
-                ownerDeletionPort.markErased(owner, finishedAt);
-                if (sandboxSync != null) {
-                    sandboxSync.propagate(owner, PendingSandboxOwnerDeletionPort.Action.ERASE, null);
+                boolean completed = ownerDeletionPort.eraseClaimedOwnerAccount(owner, token, clock.instant());
+                if (completed) {
+                    if (sandboxSync != null) {
+                        sandboxSync.propagate(owner, PendingSandboxOwnerDeletionPort.Action.ERASE, null);
+                    }
+                    erased++;
                 }
-                erased++;
             } catch (RuntimeException e) {
                 log.warn("Failed to erase owner account {}: {}", owner, e.getMessage());
                 ownerDeletionPort.releaseClaim(owner, token);
             }
         }
         return erased;
+    }
+
+    private void rollbackHiddenLocations(
+            String admin,
+            String owner,
+            List<String> hiddenTenants,
+            String failureOutcome,
+            String reason) {
+        int restored = 0;
+        for (String tenantId : hiddenTenants) {
+            try {
+                LocationLifecycleService.UndoResult undo = locationLifecycle.undoDelete(owner, tenantId);
+                if (undo.outcome() == LocationLifecycleService.UndoResult.Outcome.RESTORED) {
+                    restored++;
+                }
+            } catch (RuntimeException e) {
+                log.warn("Could not restore location {} during owner-delete rollback for {}: {}", tenantId, owner, e.getMessage());
+            }
+        }
+        if (auditPort != null) {
+            auditPort.record(
+                    admin,
+                    "OWNER_DELETE_ROLLBACK",
+                    owner,
+                    null,
+                    "hidden=" + hiddenTenants.size(),
+                    "restored=" + restored + " (failed: " + failureOutcome + ")",
+                    reason,
+                    clock.instant());
+        }
     }
 
     private String requireAdmin(String adminUsername) {

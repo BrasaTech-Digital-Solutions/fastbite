@@ -1,10 +1,12 @@
 package es.brasatech.fastbite.application.tenant;
 
 import es.brasatech.fastbite.application.mail.LocationLifecycleMailPort;
+import es.brasatech.fastbite.application.platform.OwnerDeletionPort;
 import es.brasatech.fastbite.application.platform.PlatformEnvironment;
 import es.brasatech.fastbite.application.platform.PlatformLink;
 import es.brasatech.fastbite.application.platform.SandboxDeletionSyncService;
 import es.brasatech.fastbite.application.platform.SandboxLinkPort;
+import es.brasatech.fastbite.domain.tenant.PendingOwnerDeletion;
 import es.brasatech.fastbite.domain.tenant.TenantLocation;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -79,6 +81,7 @@ public class LocationLifecycleService {
             RESTORED,
             NOT_PENDING_DELETE,
             UNDO_WINDOW_EXPIRED,
+            OWNER_DELETION_PENDING,
             PRODUCTION_UNREACHABLE,
             REDIRECT_TO_PRODUCTION
         }
@@ -124,6 +127,7 @@ public class LocationLifecycleService {
     private final LocationNameHoldPort nameHolds;
     private final AdminExceptionService adminExceptions;
     private SandboxPruningService sandboxPruning;
+    private OwnerDeletionPort ownerDeletionPort;
     private final Clock clock;
     private final ZoneId ordersTimeZone;
     private final int undoDays;
@@ -224,6 +228,11 @@ public class LocationLifecycleService {
     @Autowired(required = false)
     public void setSandboxPruningService(SandboxPruningService sandboxPruning) {
         this.sandboxPruning = sandboxPruning;
+    }
+
+    @Autowired(required = false)
+    public void setOwnerDeletionPort(OwnerDeletionPort ownerDeletionPort) {
+        this.ownerDeletionPort = ownerDeletionPort;
     }
 
     public int effectiveUndoDays(String tenantId) {
@@ -365,6 +374,10 @@ public class LocationLifecycleService {
      */
     public UndoResult undoDelete(String ownerUsername, String tenantId) {
         requireOwner(ownerUsername, tenantId);
+        if (ownerDeletionPort != null
+                && ownerDeletionPort.findPending(ownerUsername).filter(PendingOwnerDeletion::pending).isPresent()) {
+            return new UndoResult(UndoResult.Outcome.OWNER_DELETION_PENDING, null);
+        }
 
         if (isLinkedSandbox()) {
             SandboxLinkPort.ProductionLocationStatus prodStatus;

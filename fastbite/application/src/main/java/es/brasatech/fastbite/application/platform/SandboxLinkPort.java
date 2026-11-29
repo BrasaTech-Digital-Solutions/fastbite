@@ -262,6 +262,18 @@ public interface SandboxLinkPort {
 
     /**
      * Propagates an owner-account deletion lifecycle action (HIDE, UNDO, ERASE) from production to
+     * its linked sandbox with a monotonic sequence number. Idempotent on the sandbox side.
+     */
+    default void propagateOwnerDeletion(
+            String ownerUsername,
+            PendingSandboxOwnerDeletionPort.Action action,
+            Instant eraseAfter,
+            long seq) {
+        propagateOwnerDeletion(ownerUsername, action, eraseAfter);
+    }
+
+    /**
+     * Propagates an owner-account deletion lifecycle action (HIDE, UNDO, ERASE) from production to
      * its linked sandbox. Idempotent on the sandbox side.
      */
     default void propagateOwnerDeletion(

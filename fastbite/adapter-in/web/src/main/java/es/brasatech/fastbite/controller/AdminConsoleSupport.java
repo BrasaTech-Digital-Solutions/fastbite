@@ -25,6 +25,19 @@ public final class AdminConsoleSupport {
     private AdminConsoleSupport() {
     }
 
+    public static <T> PageSlice<T> ofPage(List<T> pageItems, int totalItems, Integer pageParam) {
+        int total = Math.max(0, totalItems);
+        int totalPages = Math.max(1, (total + PAGE_SIZE - 1) / PAGE_SIZE);
+        int page = pageParam == null ? 1 : Math.max(1, Math.min(pageParam, totalPages));
+        return new PageSlice<>(
+                pageItems == null ? List.of() : pageItems,
+                page,
+                totalPages,
+                total,
+                page > 1,
+                page < totalPages);
+    }
+
     public static <T> PageSlice<T> paginate(List<T> all, Integer pageParam) {
         List<T> safe = all == null ? List.of() : all;
         int total = safe.size();

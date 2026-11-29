@@ -114,57 +114,76 @@ public class AdminQueueService {
         }
         Instant now = clock.instant();
         Instant deadline = now.plus(VerifactuSubmissionJob.TIME_BUDGET);
-        long before;
-        long after;
-        switch (queueId.strip()) {
-            case QUEUE_DELETION -> {
-                before = deletionPort == null ? 0L : deletionPort.countPending();
-                if (deletionJob != null) {
-                    deletionJob.run(deadline);
+        String cleanId = queueId.strip();
+        long before = backlogFor(cleanId);
+        long after = before;
+        String errorMessage = null;
+        try {
+            switch (cleanId) {
+                case QUEUE_DELETION -> {
+                    if (deletionJob != null) deletionJob.run(deadline);
                 }
-                after = deletionPort == null ? 0L : deletionPort.countPending();
-            }
-            case QUEUE_PROVISIONING -> {
-                before = provisioningPort == null ? 0L : provisioningPort.countPending();
-                if (provisioningJob != null) {
-                    provisioningJob.run(deadline);
+                case QUEUE_PROVISIONING -> {
+                    if (provisioningJob != null) provisioningJob.run(deadline);
                 }
-                after = provisioningPort == null ? 0L : provisioningPort.countPending();
-            }
-            case QUEUE_EXCEPTION -> {
-                before = exceptionPort == null ? 0L : exceptionPort.countPending();
-                if (exceptionJob != null) {
-                    exceptionJob.run(deadline);
+                case QUEUE_EXCEPTION -> {
+                    if (exceptionJob != null) exceptionJob.run(deadline);
                 }
-                after = exceptionPort == null ? 0L : exceptionPort.countPending();
-            }
-            case QUEUE_SESSION_INVALIDATION -> {
-                before = sessionPort == null ? 0L : sessionPort.countPending();
-                if (sessionJob != null) {
-                    sessionJob.run(deadline);
+                case QUEUE_SESSION_INVALIDATION -> {
+                    if (sessionJob != null) sessionJob.run(deadline);
                 }
-                after = sessionPort == null ? 0L : sessionPort.countPending();
-            }
-            case QUEUE_OWNER_DELETION -> {
-                before = ownerDeletionPort == null ? 0L : ownerDeletionPort.countPending();
-                if (ownerDeletionJob != null) {
-                    ownerDeletionJob.run(deadline);
+                case QUEUE_OWNER_DELETION -> {
+                    if (ownerDeletionJob != null) ownerDeletionJob.run(deadline);
                 }
-                after = ownerDeletionPort == null ? 0L : ownerDeletionPort.countPending();
+                default -> throw new IllegalArgumentException("Unknown queue: " + queueId);
             }
-            default -> throw new IllegalArgumentException("Unknown queue: " + queueId);
+            after = backlogFor(cleanId);
+            return new RetryOutcome(cleanId, before, after);
+        } catch (RuntimeException e) {
+            errorMessage = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+            after = safeBacklogFor(cleanId, before);
+            throw e;
+        } finally {
+            if (auditPort != null && isKnownQueue(cleanId)) {
+                String summaryNew = errorMessage == null
+                        ? "backlog=" + after
+                        : "backlog=" + after + " (ERROR: " + errorMessage + ")";
+                auditPort.record(
+                        adminUsername,
+                        "RETRY_QUEUE_TRIGGER",
+                        null,
+                        cleanId,
+                        "backlog=" + before,
+                        summaryNew,
+                        "Manual retry from /owner/platform/jobs",
+                        clock.instant());
+            }
         }
-        if (auditPort != null) {
-            auditPort.record(
-                    adminUsername,
-                    "RETRY_QUEUE_TRIGGER",
-                    null,
-                    queueId.strip(),
-                    "backlog=" + before,
-                    "backlog=" + after,
-                    "Manual retry from /owner/platform/jobs",
-                    clock.instant());
+    }
+
+    private boolean isKnownQueue(String cleanId) {
+        return switch (cleanId) {
+            case QUEUE_DELETION, QUEUE_PROVISIONING, QUEUE_EXCEPTION, QUEUE_SESSION_INVALIDATION, QUEUE_OWNER_DELETION -> true;
+            default -> false;
+        };
+    }
+
+    private long backlogFor(String cleanId) {
+        return switch (cleanId) {
+            case QUEUE_DELETION -> deletionPort == null ? 0L : deletionPort.countPending();
+            case QUEUE_PROVISIONING -> provisioningPort == null ? 0L : provisioningPort.countPending();
+            case QUEUE_EXCEPTION -> exceptionPort == null ? 0L : exceptionPort.countPending();
+            case QUEUE_SESSION_INVALIDATION -> sessionPort == null ? 0L : sessionPort.countPending();
+            case QUEUE_OWNER_DELETION -> ownerDeletionPort == null ? 0L : ownerDeletionPort.countPending();
+            default -> throw new IllegalArgumentException("Unknown queue: " + cleanId);
+        };
+    }
+
+    private long safeBacklogFor(String cleanId, long fallback) {
+        try {
+            return backlogFor(cleanId);
+        } catch (RuntimeException ignored) {
+            return fallback;
         }
-        return new RetryOutcome(queueId.strip(), before, after);
     }
 }

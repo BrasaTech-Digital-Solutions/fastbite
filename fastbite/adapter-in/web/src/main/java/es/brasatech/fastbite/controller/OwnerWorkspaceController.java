@@ -1098,6 +1098,10 @@ public class OwnerWorkspaceController {
                 flash.addFlashAttribute("error", workspaceMessage("workspace.flash.location.undo.not_pending"));
                 yield "redirect:/owner/console?view=locations";
             }
+            case OWNER_DELETION_PENDING -> {
+                flash.addFlashAttribute("error", workspaceMessage("admin.owner.delete.pending_block"));
+                yield "redirect:/owner/console?view=locations";
+            }
             case PRODUCTION_UNREACHABLE -> {
                 flash.addFlashAttribute("error", workspaceMessage("workspace.flash.location.production_unreachable"));
                 yield "redirect:/owner/console?view=locations";

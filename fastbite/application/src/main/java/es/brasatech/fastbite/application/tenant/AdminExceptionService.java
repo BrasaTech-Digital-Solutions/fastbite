@@ -235,6 +235,13 @@ public class AdminExceptionService {
         return store.findAll();
     }
 
+    public boolean isOwnerUnderLegalHold(String ownerUsername) {
+        if (ownerUsername == null || ownerUsername.isBlank()) {
+            return false;
+        }
+        return hasActiveType(AdminExceptionTargetType.OWNER, ownerUsername.strip(), AdminExceptionType.LEGAL_HOLD, clock.instant());
+    }
+
     public boolean isUnderLegalHold(String tenantId, String ownerUsername) {
         if (tenantId == null || tenantId.isBlank()) {
             return false;

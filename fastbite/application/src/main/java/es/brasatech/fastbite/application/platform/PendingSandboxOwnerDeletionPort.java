@@ -5,7 +5,7 @@ import java.util.List;
 
 /**
  * Retry queue for propagating owner-account deletion actions (HIDE, UNDO, ERASE) from production
- * to a linked sandbox over the signed link.
+ * to a linked sandbox over the signed link, with claim-token concurrency safety and monotonic sequence ordering.
  */
 public interface PendingSandboxOwnerDeletionPort {
 
@@ -19,20 +19,34 @@ public interface PendingSandboxOwnerDeletionPort {
             String ownerUsername,
             Action action,
             Instant eraseAfter,
+            long seq,
             int attempts,
             Instant nextAttemptAt,
             String lastError) {
     }
 
-    void enqueue(String ownerUsername, Action action, Instant eraseAfter, String lastError, Instant now, Instant nextAttemptAt);
+    void enqueue(
+            String ownerUsername,
+            Action action,
+            Instant eraseAfter,
+            long seq,
+            String lastError,
+            Instant now,
+            Instant nextAttemptAt);
 
     List<PendingOwnerSync> due(Instant now, int limit);
 
-    boolean claim(String ownerUsername, Instant now, Instant staleBefore);
+    boolean claim(String ownerUsername, String claimToken, Instant now, Instant staleBefore);
 
-    void markDone(String ownerUsername);
+    boolean markDone(String ownerUsername, String claimToken);
 
-    void reschedule(String ownerUsername, int attempts, Instant nextAttemptAt, String lastError, Instant now);
+    boolean reschedule(
+            String ownerUsername,
+            String claimToken,
+            int attempts,
+            Instant nextAttemptAt,
+            String lastError,
+            Instant now);
 
     default long countPending() {
         return 0L;

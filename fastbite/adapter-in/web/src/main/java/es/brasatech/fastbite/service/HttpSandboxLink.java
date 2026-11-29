@@ -480,17 +480,27 @@ public class HttpSandboxLink implements SandboxLinkPort {
     public void propagateOwnerDeletion(
             String ownerUsername,
             PendingSandboxOwnerDeletionPort.Action action,
-            Instant eraseAfter) {
+            Instant eraseAfter,
+            long seq) {
         if (!link.linked()) {
             throw new Unavailable(Reason.UNREACHABLE, "No sandbox is linked");
         }
         var body = json.createObjectNode()
                 .put("ownerUsername", ownerUsername)
-                .put("action", action.name());
+                .put("action", action.name())
+                .put("seq", seq);
         if (eraseAfter != null) {
             body.put("eraseAfter", eraseAfter.toString());
         }
         postSignedJson(OWNER_DELETION, json.writeValueAsBytes(body), "propagating owner deletion " + action);
+    }
+
+    @Override
+    public void propagateOwnerDeletion(
+            String ownerUsername,
+            PendingSandboxOwnerDeletionPort.Action action,
+            Instant eraseAfter) {
+        propagateOwnerDeletion(ownerUsername, action, eraseAfter, 0L);
     }
 
     private void postSignedLocationAction(String path, String tenantId, String ownerUsername, Instant eraseAfter, String description) {

@@ -11,6 +11,7 @@ import es.brasatech.fastbite.application.platform.PlatformEnvironment;
 import es.brasatech.fastbite.application.platform.PlatformLink;
 import es.brasatech.fastbite.application.platform.SandboxLinkPort;
 import es.brasatech.fastbite.application.tenant.AdminExceptionService;
+import es.brasatech.fastbite.application.tenant.BillingPort;
 import es.brasatech.fastbite.application.tenant.LocationLifecycleService;
 import es.brasatech.fastbite.application.tenant.NifTrialPort;
 import es.brasatech.fastbite.application.tenant.SandboxPruningService;
@@ -23,10 +24,10 @@ import es.brasatech.fastbite.config.TenantRoutingResolver;
 import es.brasatech.fastbite.domain.fiscal.FiscalProfile;
 import es.brasatech.fastbite.domain.tenant.AdminAuditEntry;
 import es.brasatech.fastbite.domain.tenant.AdminException;
+import es.brasatech.fastbite.domain.tenant.AdminExceptionTargetType;
+import es.brasatech.fastbite.domain.tenant.AdminExceptionType;
 import es.brasatech.fastbite.domain.tenant.BillingAccount;
 import es.brasatech.fastbite.domain.tenant.JobRunRecord;
-import es.brasatech.fastbite.domain.tenant.PendingOwnerDeletion;
-import es.brasatech.fastbite.domain.tenant.SandboxPruningAction;
 import es.brasatech.fastbite.domain.tenant.SandboxPruningStage;
 import es.brasatech.fastbite.domain.tenant.SandboxPruningState;
 import es.brasatech.fastbite.domain.tenant.TenantContext;
@@ -54,14 +55,12 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
-import java.time.temporal.ChronoUnit;
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Supplier;
 
 /**
@@ -150,6 +149,12 @@ public class PlatformAdminController {
     private final MessageSource messages;
     private final Clock clock;
     private final ZoneId ordersTimeZone;
+    private BillingPort billingPort;
+
+    @Autowired(required = false)
+    public void setBillingPort(BillingPort billingPort) {
+        this.billingPort = billingPort;
+    }
 
     @Autowired
     public PlatformAdminController(
@@ -208,64 +213,30 @@ public class PlatformAdminController {
         String admin = requirePlatformAdmin(auth);
         populateCommon(model, admin, "home");
 
-        List<PlatformAdminQueryPort.OwnerSummary> owners = adminQuery == null ? List.of() : adminQuery.listAllOwners();
-        List<TenantLocation> allLocations = locations.getAllLocations();
-        Map<String, BillingAccount> billingByTenant = loadBillingMap(admin);
-        Map<String, SandboxPruningState> pruningByTenant = loadPruningMap();
-
-        int trialCount = 0;
-        int paidCount = 0;
-        int hiddenCount = 0;
-        int closedOrArchivedCount = 0;
-        int sandboxActiveCount = 0;
-        int trialsEndingSoon = 0;
-        int verifactuHolds = 0;
         Instant now = clock.instant();
-        Instant sevenDays = now.plus(7, ChronoUnit.DAYS);
+        boolean collaborationActive = verifactuAuthorizations != null && verifactuAuthorizations.isCollaborationActive();
+        PlatformAdminQueryPort.HomeCounts counts = adminQuery == null
+                ? PlatformAdminQueryPort.HomeCounts.EMPTY
+                : adminQuery.homeCounts(environment.production(), collaborationActive, now);
 
-        for (TenantLocation loc : allLocations) {
-            String stage = resolveStage(loc, billingByTenant.get(loc.tenantId()), pruningByTenant.get(loc.tenantId()));
-            switch (stage) {
-                case "trial" -> trialCount++;
-                case "paid" -> paidCount++;
-                case "hidden" -> hiddenCount++;
-                case "archived", "closed" -> closedOrArchivedCount++;
-                default -> sandboxActiveCount++;
-            }
-            if (environment.production()) {
-                BillingAccount acc = billingByTenant.get(loc.tenantId());
-                if (acc != null && acc.trialEndsAt() != null && !"active".equals(acc.status())
-                        && acc.trialEndsAt().isAfter(now) && !acc.trialEndsAt().isAfter(sevenDays)) {
-                    trialsEndingSoon++;
-                }
-                if (!loc.isClosed() && verifactuGate != null && verifactuGate.holdReason(loc.tenantId()).isPresent()) {
-                    verifactuHolds++;
-                }
-            }
-        }
-
-        long pruningWouldDo = 0L;
-        if (environment.sandbox() && sandboxPruning != null) {
-            pruningWouldDo = sandboxPruning.listLocationViews(admin).stream()
-                    .filter(v -> v.dryRunWouldAction() != null && v.dryRunWouldAction() != SandboxPruningAction.NONE)
-                    .count();
-        }
-
-        long failedJobs = jobRunHistory == null ? 0L : jobRunHistory.countFailed();
+        boolean hideSandboxJobs = isStandaloneProduction();
+        long failedJobs = jobRunHistory == null ? 0L : jobRunHistory.listAll().stream()
+                .filter(j -> !hideSandboxJobs || !isSandboxJobName(j.jobName()))
+                .filter(JobRunRecord::failed)
+                .count();
         long queueBacklog = adminQueues == null ? 0L : adminQueues.totalBacklog();
-        int activeExceptions = adminExceptions == null ? 0 : (int) adminExceptions.listAll(admin).stream()
-                .filter(e -> e.isActive(now)).count();
+        int activeExceptions = adminExceptions == null ? 0 : adminExceptions.listActive(admin).size();
 
-        model.addAttribute("ownerCount", owners.size());
-        model.addAttribute("totalLocations", allLocations.size());
-        model.addAttribute("trialCount", trialCount);
-        model.addAttribute("paidCount", paidCount);
-        model.addAttribute("hiddenCount", hiddenCount);
-        model.addAttribute("closedOrArchivedCount", closedOrArchivedCount);
-        model.addAttribute("sandboxActiveCount", sandboxActiveCount);
-        model.addAttribute("trialsEndingSoon", trialsEndingSoon);
-        model.addAttribute("verifactuHolds", verifactuHolds);
-        model.addAttribute("pruningWouldDo", pruningWouldDo);
+        model.addAttribute("ownerCount", counts.ownerCount());
+        model.addAttribute("totalLocations", counts.totalLocations());
+        model.addAttribute("trialCount", counts.trialCount());
+        model.addAttribute("paidCount", counts.paidCount());
+        model.addAttribute("hiddenCount", counts.hiddenCount());
+        model.addAttribute("closedOrArchivedCount", counts.closedOrArchivedCount());
+        model.addAttribute("sandboxActiveCount", counts.sandboxActiveCount());
+        model.addAttribute("trialsEndingSoon", counts.trialsEndingSoon());
+        model.addAttribute("verifactuHolds", counts.verifactuHolds());
+        model.addAttribute("pruningWouldDo", counts.pruningWouldDo());
         model.addAttribute("failedJobs", failedJobs);
         model.addAttribute("queueBacklog", queueBacklog);
         model.addAttribute("activeExceptions", activeExceptions);
@@ -283,93 +254,74 @@ public class PlatformAdminController {
         populateCommon(model, admin, "directory");
 
         String cleanQuery = query == null ? "" : query.strip();
-        String lowerQuery = cleanQuery.toLowerCase(Locale.ROOT);
         DateTimeFormatter fmt = formatter();
+        int locPageNum = locationPage == null ? 1 : Math.max(1, locationPage);
+        int ownerPageNum = ownerPage == null ? 1 : Math.max(1, ownerPage);
 
-        List<PlatformAdminQueryPort.OwnerSummary> allOwners = adminQuery == null ? List.of() : adminQuery.listAllOwners();
-        Map<String, PlatformAdminQueryPort.OwnerSummary> ownerByUsername = new LinkedHashMap<>();
-        for (var o : allOwners) {
-            ownerByUsername.put(o.username(), o);
-        }
-
-        List<TenantLocation> allLocations = locations.getAllLocations();
-        Map<String, Integer> locCountByOwner = new LinkedHashMap<>();
-        for (TenantLocation loc : allLocations) {
-            locCountByOwner.merge(loc.ownerUsername(), 1, Integer::sum);
-        }
-
-        Map<String, PendingOwnerDeletion> pendingOwnerByUsername = new LinkedHashMap<>();
-        if (ownerDeletionPort != null) {
-            for (PendingOwnerDeletion p : ownerDeletionPort.listPending()) {
-                pendingOwnerByUsername.put(p.ownerUsername(), p);
+        // Load active legal holds once per page (no per-row queries).
+        Set<String> legalHoldTenants = new HashSet<>();
+        Set<String> legalHoldOwners = new HashSet<>();
+        if (adminExceptions != null) {
+            for (AdminException ex : adminExceptions.listActive(admin)) {
+                if (ex.type() == AdminExceptionType.LEGAL_HOLD && ex.targetId() != null) {
+                    String key = ex.targetId().strip().toLowerCase(Locale.ROOT);
+                    if (ex.targetType() == AdminExceptionTargetType.LOCATION) {
+                        legalHoldTenants.add(key);
+                    } else if (ex.targetType() == AdminExceptionTargetType.OWNER) {
+                        legalHoldOwners.add(key);
+                    }
+                }
             }
         }
 
-        Map<String, PlatformAdminQueryPort.LocationMetadata> metaByTenant =
-                adminQuery == null ? Map.of() : adminQuery.locationMetadataByTenant();
-        Map<String, String> nifByTenant = adminQuery == null ? Map.of() : adminQuery.nifByTenant();
-        Map<String, BillingAccount> billingByTenant = loadBillingMap(admin);
-        Map<String, SandboxPruningState> pruningByTenant = loadPruningMap();
+        PlatformAdminQueryPort.PagedResult<PlatformAdminQueryPort.DirectoryLocationItem> locResult =
+                adminQuery == null
+                        ? new PlatformAdminQueryPort.PagedResult<>(List.of(), 0)
+                        : adminQuery.searchLocations(cleanQuery, locPageNum, AdminConsoleSupport.PAGE_SIZE);
 
-        List<DirectoryLocationRow> matchedLocations = new ArrayList<>();
-        for (TenantLocation loc : allLocations) {
-            PlatformAdminQueryPort.OwnerSummary owner = ownerByUsername.get(loc.ownerUsername());
-            String ownerEmail = owner == null ? null : owner.email();
-            String nif = resolveNif(loc.tenantId(), nifByTenant);
-            String locationName = resolveLocationName(loc);
-            if (!lowerQuery.isEmpty() && !matchesLocationQuery(
-                    loc.tenantId(), loc.ownerUsername(), ownerEmail, locationName, nif, loc.customDomain(), lowerQuery)) {
-                continue;
-            }
-            PlatformAdminQueryPort.LocationMetadata meta = metaByTenant.get(loc.tenantId());
-            String stage = resolveStage(loc, billingByTenant.get(loc.tenantId()), pruningByTenant.get(loc.tenantId()));
-            boolean legalHold = adminExceptions != null && adminExceptions.isUnderLegalHold(loc.tenantId(), loc.ownerUsername());
-            matchedLocations.add(new DirectoryLocationRow(
-                    loc.tenantId(),
-                    loc.ownerUsername(),
-                    ownerEmail,
-                    locationName,
-                    nif,
-                    stage,
-                    formatInstant(meta == null ? null : meta.createdAt(), fmt),
-                    formatInstant(meta == null ? null : meta.lastActivityAt(), fmt),
-                    legalHold));
-        }
+        List<DirectoryLocationRow> locationRows = locResult.items().stream()
+                .map(item -> {
+                    boolean held = legalHoldTenants.contains(item.tenantId().toLowerCase(Locale.ROOT))
+                            || (item.ownerUsername() != null
+                                && legalHoldOwners.contains(item.ownerUsername().toLowerCase(Locale.ROOT)));
+                    return new DirectoryLocationRow(
+                            item.tenantId(),
+                            item.ownerUsername(),
+                            item.ownerEmail(),
+                            item.customDomain(),
+                            item.nif(),
+                            resolveDirectoryStage(item),
+                            formatInstant(item.createdAt(), fmt),
+                            formatInstant(item.lastActivityAt(), fmt),
+                            held);
+                })
+                .toList();
 
-        List<OwnerRow> matchedOwners = new ArrayList<>();
-        for (PlatformAdminQueryPort.OwnerSummary o : allOwners) {
-            boolean directMatch = lowerQuery.isEmpty()
-                    || containsIgnoreCase(o.username(), lowerQuery)
-                    || containsIgnoreCase(o.email(), lowerQuery)
-                    || containsIgnoreCase(o.fullName(), lowerQuery);
-            boolean hasMatchedLocation = !lowerQuery.isEmpty()
-                    && matchedLocations.stream().anyMatch(l -> o.username().equals(l.ownerUsername()));
-            if (!directMatch && !hasMatchedLocation) {
-                continue;
-            }
-            PendingOwnerDeletion pending = pendingOwnerByUsername.get(o.username());
-            boolean isPending = pending != null && pending.pending();
-            matchedOwners.add(new OwnerRow(
-                    o.username(),
-                    o.fullName(),
-                    o.email(),
-                    o.emailVerified(),
-                    o.active(),
-                    locCountByOwner.getOrDefault(o.username(), 0),
-                    formatInstant(o.lastActivityAt(), fmt),
-                    isPending,
-                    isPending ? formatInstant(pending.eraseAfter(), fmt) : null,
-                    environment.production() && !admins.isAdmin(o.username()) && !isPending));
-        }
+        PlatformAdminQueryPort.PagedResult<PlatformAdminQueryPort.DirectoryOwnerItem> ownerResult =
+                adminQuery == null
+                        ? new PlatformAdminQueryPort.PagedResult<>(List.of(), 0)
+                        : adminQuery.searchOwners(cleanQuery, ownerPageNum, AdminConsoleSupport.PAGE_SIZE);
 
-        AdminConsoleSupport.PageSlice<DirectoryLocationRow> locationSlice =
-                AdminConsoleSupport.paginate(matchedLocations, locationPage);
-        AdminConsoleSupport.PageSlice<OwnerRow> ownerSlice =
-                AdminConsoleSupport.paginate(matchedOwners, ownerPage);
+        List<OwnerRow> ownerRows = ownerResult.items().stream()
+                .map(o -> {
+                    boolean isPending = o.pendingEraseAfter() != null;
+                    return new OwnerRow(
+                            o.username(),
+                            o.fullName(),
+                            o.email(),
+                            o.emailVerified(),
+                            o.active(),
+                            o.locationCount(),
+                            formatInstant(o.lastActivityAt(), fmt),
+                            isPending,
+                            isPending ? formatInstant(o.pendingEraseAfter(), fmt) : null,
+                            environment.production() && !admins.isAdmin(o.username()) && !isPending);
+                })
+                .toList();
 
         model.addAttribute("query", cleanQuery);
-        model.addAttribute("locationPage", locationSlice);
-        model.addAttribute("ownerPage", ownerSlice);
+        model.addAttribute("locationPage", AdminConsoleSupport.ofPage(locationRows, locResult.totalCount(), locPageNum));
+        model.addAttribute("ownerPage", AdminConsoleSupport.ofPage(ownerRows, ownerResult.totalCount(), ownerPageNum));
         return "fastfood/owner/platform-directory";
     }
 
@@ -384,7 +336,6 @@ public class PlatformAdminController {
         TenantLocation loc = locations.getLocation(tenant)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
         DateTimeFormatter fmt = formatter();
-        Instant now = clock.instant();
 
         PlatformAdminQueryPort.OwnerSummary owner = adminQuery == null
                 ? null
@@ -396,18 +347,22 @@ public class PlatformAdminController {
         FiscalProfile fiscal = readFiscalProfile(loc.tenantId());
         String nif = fiscal != null && fiscal.taxId() != null && !fiscal.taxId().isBlank()
                 ? fiscal.taxId().strip()
-                : resolveNif(loc.tenantId(), adminQuery == null ? Map.of() : adminQuery.nifByTenant());
+                : (nifTrials != null ? nifTrials.findNifForTenant(loc.tenantId()).orElse(null) : null);
         String legalName = fiscal != null && fiscal.legalName() != null && !fiscal.legalName().isBlank()
                 ? fiscal.legalName().strip()
                 : null;
 
         BillingAccount billing = null;
         String billingStatusLabel = null;
-        if (environment.production() && subscriptions != null) {
-            billing = subscriptions.listAllAccounts(admin).stream()
-                    .filter(a -> loc.tenantId().equals(a.tenantId()))
-                    .findFirst()
-                    .orElse(null);
+        if (environment.production()) {
+            if (billingPort != null) {
+                billing = billingPort.find(loc.tenantId()).orElse(null);
+            } else if (subscriptions != null) {
+                billing = subscriptions.listAllAccounts(admin).stream()
+                        .filter(a -> loc.tenantId().equals(a.tenantId()))
+                        .findFirst()
+                        .orElse(null);
+            }
             if (billing != null) {
                 billingStatusLabel = OwnerWorkspaceController.localizedBillingStatus(
                         billing, LocaleContextHolder.getLocale(), messages, clock, ordersTimeZone.getId());
@@ -439,8 +394,7 @@ public class PlatformAdminController {
 
         List<AdminException> activeExceptions = adminExceptions == null
                 ? List.of()
-                : adminExceptions.listAll(admin).stream()
-                        .filter(e -> e.isActive(now))
+                : adminExceptions.listActive(admin).stream()
                         .filter(e -> loc.tenantId().equalsIgnoreCase(e.targetId())
                                 || loc.ownerUsername().equalsIgnoreCase(e.targetId())
                                 || (nif != null && nif.equalsIgnoreCase(e.targetId())))
@@ -491,12 +445,16 @@ public class PlatformAdminController {
     @PostMapping("/owner/platform/locations/{tenant}/extend-trial")
     public String extendTrialFromLocation(
             @PathVariable String tenant,
-            @RequestParam int days,
+            @RequestParam(name = "days", required = false) Integer days,
             Authentication auth,
             RedirectAttributes flash) {
         String admin = requirePlatformAdmin(auth);
         if (!environment.production()) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        }
+        if (days == null) {
+            flash.addFlashAttribute("error", msg("workspace.flash.failed"));
+            return "redirect:/owner/platform/locations/" + URLEncoder.encode(tenant, StandardCharsets.UTF_8);
         }
         try {
             TenantLocation loc = locations.getLocation(tenant).orElse(null);
@@ -522,10 +480,14 @@ public class PlatformAdminController {
     @PostMapping("/owner/platform/locations/{tenant}/delete-on-behalf")
     public String deleteOnBehalfFromLocation(
             @PathVariable String tenant,
-            @RequestParam("reason") String reason,
+            @RequestParam(name = "reason", required = false) String reason,
             Authentication auth,
             RedirectAttributes flash) {
         String admin = requirePlatformAdmin(auth);
+        if (reason == null || reason.isBlank()) {
+            flash.addFlashAttribute("error", msg("workspace.flash.failed"));
+            return "redirect:/owner/platform/locations/" + URLEncoder.encode(tenant, StandardCharsets.UTF_8);
+        }
         try {
             TenantLocation before = locations.getLocation(tenant).orElse(null);
             String lang = LocaleContextHolder.getLocale().getLanguage();
@@ -584,6 +546,7 @@ public class PlatformAdminController {
                 }
                 flash.addFlashAttribute("notice", msg("admin.location.flash.restored", tenant));
             }
+            case OWNER_DELETION_PENDING -> flash.addFlashAttribute("error", msg("admin.owner.delete.pending_block"));
             case NOT_PENDING_DELETE -> flash.addFlashAttribute("error", msg("admin.location.flash.not_pending"));
             case UNDO_WINDOW_EXPIRED -> flash.addFlashAttribute("error", msg("admin.location.flash.undo_expired"));
             default -> flash.addFlashAttribute("error", msg("workspace.flash.failed"));
@@ -594,8 +557,8 @@ public class PlatformAdminController {
     @PostMapping("/owner/platform/owners/{username}/delete")
     public String deleteOwner(
             @PathVariable String username,
-            @RequestParam("confirmUsername") String confirmUsername,
-            @RequestParam("reason") String reason,
+            @RequestParam(name = "confirmUsername", required = false) String confirmUsername,
+            @RequestParam(name = "reason", required = false) String reason,
             @RequestParam(name = "q", required = false) String query,
             Authentication auth,
             RedirectAttributes flash) {
@@ -657,8 +620,10 @@ public class PlatformAdminController {
         populateCommon(model, admin, "jobs");
 
         DateTimeFormatter fmt = formatter();
+        boolean hideSandboxJobs = isStandaloneProduction();
         List<JobRunRecord> rawJobs = jobRunHistory == null ? List.of() : jobRunHistory.listAll();
         List<JobRow> rows = rawJobs.stream()
+                .filter(j -> !hideSandboxJobs || !isSandboxJobName(j.jobName()))
                 .map(j -> new JobRow(
                         j.jobName(),
                         formatInstant(j.lastRunAt(), fmt),
@@ -736,21 +701,37 @@ public class PlatformAdminController {
         AdminConsoleSupport.populateShellAttributes(model, activeNav, environment, link);
     }
 
-    private Map<String, BillingAccount> loadBillingMap(String admin) {
-        Map<String, BillingAccount> map = new LinkedHashMap<>();
-        if (environment.production() && subscriptions != null) {
-            for (BillingAccount acc : subscriptions.listAllAccounts(admin)) {
-                map.put(acc.tenantId(), acc);
-            }
-        }
-        return map;
+    private boolean isStandaloneProduction() {
+        return environment.production() && (link == null || !link.linked());
     }
 
-    private Map<String, SandboxPruningState> loadPruningMap() {
-        if (environment.sandbox() && sandboxPruningStore != null) {
-            return sandboxPruningStore.findAllStates();
+    private static boolean isSandboxJobName(String jobName) {
+        return jobName != null && jobName.toLowerCase(Locale.ROOT).contains("sandbox");
+    }
+
+    private String resolveDirectoryStage(PlatformAdminQueryPort.DirectoryLocationItem item) {
+        if (item.pendingDeleteAt() != null) {
+            return "hidden";
         }
-        return Map.of();
+        if (item.closedAt() != null) {
+            return "closed";
+        }
+        if (environment.sandbox()) {
+            if ("ARCHIVED".equals(item.pruningStage())) {
+                return "archived";
+            }
+            if ("HIDDEN".equals(item.pruningStage())) {
+                return "hidden";
+            }
+            return "sandbox";
+        }
+        if ("active".equals(item.billingStatus())) {
+            return "paid";
+        }
+        if (item.trialStartedAt() != null) {
+            return "trial";
+        }
+        return "production";
     }
 
     private String resolveStage(TenantLocation loc, BillingAccount billing, SandboxPruningState pruning) {
@@ -778,25 +759,6 @@ public class PlatformAdminController {
             }
         }
         return "production";
-    }
-
-    private String resolveNif(String tenantId, Map<String, String> nifByTenant) {
-        String fromMap = nifByTenant.get(tenantId);
-        if (fromMap != null && !fromMap.isBlank()) {
-            return fromMap.strip();
-        }
-        if (nifTrials != null) {
-            return nifTrials.findNifForTenant(tenantId).orElse(null);
-        }
-        return null;
-    }
-
-    private String resolveLocationName(TenantLocation loc) {
-        FiscalProfile fiscal = readFiscalProfile(loc.tenantId());
-        if (fiscal != null && fiscal.legalName() != null && !fiscal.legalName().isBlank()) {
-            return fiscal.legalName().strip();
-        }
-        return loc.customDomain();
     }
 
     private FiscalProfile readFiscalProfile(String tenantId) {
@@ -832,26 +794,6 @@ public class PlatformAdminController {
         if (customDomain != null && !customDomain.isBlank()) {
             routingResolver.evictCache(customDomain);
         }
-    }
-
-    private static boolean matchesLocationQuery(
-            String tenantId,
-            String ownerUsername,
-            String ownerEmail,
-            String locationName,
-            String nif,
-            String customDomain,
-            String lowerQuery) {
-        return containsIgnoreCase(tenantId, lowerQuery)
-                || containsIgnoreCase(ownerUsername, lowerQuery)
-                || containsIgnoreCase(ownerEmail, lowerQuery)
-                || containsIgnoreCase(locationName, lowerQuery)
-                || containsIgnoreCase(nif, lowerQuery)
-                || containsIgnoreCase(customDomain, lowerQuery);
-    }
-
-    private static boolean containsIgnoreCase(String value, String lowerQuery) {
-        return value != null && value.toLowerCase(Locale.ROOT).contains(lowerQuery);
     }
 
     private DateTimeFormatter formatter() {

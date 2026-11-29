@@ -4,6 +4,8 @@ import es.brasatech.fastbite.application.tenant.MarketingUnsubscribeLink;
 import es.brasatech.fastbite.application.tenant.PendingSignupService;
 import es.brasatech.fastbite.application.mail.AccountMailOutboxService;
 import es.brasatech.fastbite.application.platform.JobRunHistoryPort;
+import es.brasatech.fastbite.application.platform.PlatformEnvironment;
+import es.brasatech.fastbite.application.platform.PlatformLink;
 import es.brasatech.fastbite.application.platform.PromotionService;
 import es.brasatech.fastbite.application.verifactu.VerifactuAuthorizationService;
 import es.brasatech.fastbite.application.verifactu.VerifactuNotificationService;
@@ -121,6 +123,18 @@ public class InternalJobsController {
     private JobRunHistoryPort jobRunHistory;
     private OwnerDeletionJob ownerDeletionJob;
     private SandboxOwnerDeletionSyncJob sandboxOwnerDeletionSync;
+    private PlatformLink platformLink;
+    private PlatformEnvironment platformEnvironment;
+
+    @Autowired(required = false)
+    public void setPlatformLink(PlatformLink platformLink) {
+        this.platformLink = platformLink;
+    }
+
+    @Autowired(required = false)
+    public void setPlatformEnvironment(PlatformEnvironment platformEnvironment) {
+        this.platformEnvironment = platformEnvironment;
+    }
 
     @Autowired(required = false)
     public void setJobRunHistory(JobRunHistoryPort jobRunHistory) {
@@ -314,28 +328,48 @@ public class InternalJobsController {
         if (ownerDeletionJob != null) {
             runTracked("owner_deletion_erase", () -> "erased=" + ownerDeletionJob.run());
         }
+        boolean linked = platformLink != null && platformLink.linked();
+        boolean isSandboxEnv = platformEnvironment != null && platformEnvironment.sandbox();
         if (sandboxDeletionSync != null) {
-            runTracked("sandbox_deletion_sync", () -> {
+            if (linked) {
+                runTracked("sandbox_deletion_sync", () -> {
+                    sandboxDeletionSync.run(deadline);
+                    return "ok";
+                });
+            } else {
                 sandboxDeletionSync.run(deadline);
-                return "ok";
-            });
+            }
         }
         if (sandboxOwnerDeletionSync != null) {
-            runTracked("sandbox_owner_deletion_sync", () -> "synced=" + sandboxOwnerDeletionSync.run(deadline));
+            if (linked) {
+                runTracked("sandbox_owner_deletion_sync", () -> "synced=" + sandboxOwnerDeletionSync.run(deadline));
+            } else {
+                sandboxOwnerDeletionSync.run(deadline);
+            }
         }
-        int provisioned = runTrackedValue("sandbox_provisioning", () -> sandboxProvisioning.run(deadline),
-                n -> "provisioned=" + n);
+        int provisioned = linked
+                ? runTrackedValue("sandbox_provisioning", () -> sandboxProvisioning.run(deadline),
+                        n -> "provisioned=" + n)
+                : sandboxProvisioning.run(deadline);
         if (sandboxExceptionSync != null) {
-            runTracked("sandbox_exception_sync", () -> {
+            if (linked) {
+                runTracked("sandbox_exception_sync", () -> {
+                    sandboxExceptionSync.run(deadline);
+                    return "ok";
+                });
+            } else {
                 sandboxExceptionSync.run(deadline);
-                return "ok";
-            });
+            }
         }
         if (sandboxSessionInvalidation != null) {
-            runTracked("sandbox_session_invalidation", () -> {
+            if (linked) {
+                runTracked("sandbox_session_invalidation", () -> {
+                    sandboxSessionInvalidation.run(deadline);
+                    return "ok";
+                });
+            } else {
                 sandboxSessionInvalidation.run(deadline);
-                return "ok";
-            });
+            }
         }
         VerifactuSubmissionJob.Summary verifactu = runTrackedValue("verifactu_submission",
                 () -> verifactuSubmission.run(deadline),
@@ -360,10 +394,14 @@ public class InternalJobsController {
             });
         }
         if (sandboxPruningJob != null) {
-            runTracked("sandbox_pruning", () -> {
+            if (isSandboxEnv) {
+                runTracked("sandbox_pruning", () -> {
+                    sandboxPruningJob.run(deadline);
+                    return "ok";
+                });
+            } else {
                 sandboxPruningJob.run(deadline);
-                return "ok";
-            });
+            }
         }
         if (accountMail != null) {
             runTracked("account_mail_post_run", () -> {

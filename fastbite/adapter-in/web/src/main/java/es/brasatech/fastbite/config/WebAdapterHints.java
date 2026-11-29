@@ -344,6 +344,10 @@ public class WebAdapterHints implements RuntimeHintsRegistrar {
         hints.reflection().registerType(TypeReference.of(PendingSandboxOwnerDeletionPort.PendingOwnerSync.class), MemberCategory.values());
         hints.reflection().registerType(TypeReference.of(PlatformAdminQueryPort.OwnerSummary.class), MemberCategory.values());
         hints.reflection().registerType(TypeReference.of(PlatformAdminQueryPort.LocationMetadata.class), MemberCategory.values());
+        hints.reflection().registerType(TypeReference.of(PlatformAdminQueryPort.DirectoryLocationItem.class), MemberCategory.values());
+        hints.reflection().registerType(TypeReference.of(PlatformAdminQueryPort.DirectoryOwnerItem.class), MemberCategory.values());
+        hints.reflection().registerType(TypeReference.of(PlatformAdminQueryPort.PagedResult.class), MemberCategory.values());
+        hints.reflection().registerType(TypeReference.of(PlatformAdminQueryPort.HomeCounts.class), MemberCategory.values());
         hints.reflection().registerType(TypeReference.of(SandboxLinkPort.SandboxLocationStatus.class), MemberCategory.values());
         hints.reflection().registerType(TypeReference.of(OwnerDeletionService.RequestResult.class), MemberCategory.values());
         hints.reflection().registerType(TypeReference.of(OwnerDeletionService.RequestResult.Outcome.class), MemberCategory.values());

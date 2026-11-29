@@ -29,6 +29,7 @@ public class PendingSandboxOwnerDeletionJdbcAdapter implements PendingSandboxOwn
             String ownerUsername,
             Action action,
             Instant eraseAfter,
+            long seq,
             String lastError,
             Instant now,
             Instant nextAttemptAt) {
@@ -43,33 +44,48 @@ public class PendingSandboxOwnerDeletionJdbcAdapter implements PendingSandboxOwn
                 update(c,
                         """
                         INSERT INTO public.pending_sandbox_owner_deletions
-                            (owner_username, action, erase_after, attempts, next_attempt_at, claimed_at, last_error, created_at, updated_at)
-                        VALUES (?, ?, ?, 1, ?, NULL, ?, ?, ?)
+                            (owner_username, action, erase_after, seq, attempts, next_attempt_at, claimed_at, claim_token, last_error, created_at, updated_at)
+                        VALUES (?, ?, ?, ?, 0, ?, NULL, NULL, ?, ?, ?)
                         ON CONFLICT (owner_username) DO UPDATE SET
                             action = EXCLUDED.action,
                             erase_after = EXCLUDED.erase_after,
+                            seq = GREATEST(public.pending_sandbox_owner_deletions.seq + 1, EXCLUDED.seq),
+                            attempts = 0,
                             next_attempt_at = EXCLUDED.next_attempt_at,
                             claimed_at = NULL,
+                            claim_token = NULL,
                             last_error = EXCLUDED.last_error,
                             updated_at = EXCLUDED.updated_at
                         """,
-                        ownerUsername, action.name(), eraseTs, nextTs, clipped, nowTs, nowTs);
+                        ownerUsername, action.name(), eraseTs, seq, nextTs, clipped, nowTs, nowTs);
             } else {
-                int updated = update(c,
-                        """
-                        UPDATE public.pending_sandbox_owner_deletions
-                        SET action = ?, erase_after = ?, next_attempt_at = ?, claimed_at = NULL, last_error = ?, updated_at = ?
-                        WHERE owner_username = ?
-                        """,
-                        action.name(), eraseTs, nextTs, clipped, nowTs, ownerUsername);
-                if (updated == 0) {
+                long currentSeq = 0L;
+                boolean exists = false;
+                try (var q = statement(c, "SELECT seq FROM public.pending_sandbox_owner_deletions WHERE owner_username = ?", ownerUsername);
+                     var r = q.executeQuery()) {
+                    if (r.next()) {
+                        exists = true;
+                        currentSeq = r.getLong(1);
+                    }
+                }
+                if (exists) {
+                    long nextSeq = Math.max(currentSeq + 1L, seq);
+                    update(c,
+                            """
+                            UPDATE public.pending_sandbox_owner_deletions
+                            SET action = ?, erase_after = ?, seq = ?, attempts = 0, next_attempt_at = ?,
+                                claimed_at = NULL, claim_token = NULL, last_error = ?, updated_at = ?
+                            WHERE owner_username = ?
+                            """,
+                            action.name(), eraseTs, nextSeq, nextTs, clipped, nowTs, ownerUsername);
+                } else {
                     update(c,
                             """
                             INSERT INTO public.pending_sandbox_owner_deletions
-                                (owner_username, action, erase_after, attempts, next_attempt_at, claimed_at, last_error, created_at, updated_at)
-                            VALUES (?, ?, ?, 1, ?, NULL, ?, ?, ?)
+                                (owner_username, action, erase_after, seq, attempts, next_attempt_at, claimed_at, claim_token, last_error, created_at, updated_at)
+                            VALUES (?, ?, ?, ?, 0, ?, NULL, NULL, ?, ?, ?)
                             """,
-                            ownerUsername, action.name(), eraseTs, nextTs, clipped, nowTs, nowTs);
+                            ownerUsername, action.name(), eraseTs, seq, nextTs, clipped, nowTs, nowTs);
                 }
             }
             return null;
@@ -83,7 +99,7 @@ public class PendingSandboxOwnerDeletionJdbcAdapter implements PendingSandboxOwn
             List<PendingOwnerSync> items = new ArrayList<>();
             try (var q = statement(c,
                     """
-                    SELECT owner_username, action, erase_after, attempts, next_attempt_at, last_error
+                    SELECT owner_username, action, erase_after, seq, attempts, next_attempt_at, last_error
                     FROM public.pending_sandbox_owner_deletions
                     WHERE next_attempt_at <= ?
                       AND (claimed_at IS NULL OR claimed_at < ?)
@@ -98,6 +114,7 @@ public class PendingSandboxOwnerDeletionJdbcAdapter implements PendingSandboxOwn
                             r.getString("owner_username"),
                             Action.valueOf(r.getString("action")),
                             eraseTs == null ? null : eraseTs.toInstant(),
+                            r.getLong("seq"),
                             r.getInt("attempts"),
                             r.getTimestamp("next_attempt_at").toInstant(),
                             r.getString("last_error")));
@@ -108,39 +125,42 @@ public class PendingSandboxOwnerDeletionJdbcAdapter implements PendingSandboxOwn
     }
 
     @Override
-    public boolean claim(String ownerUsername, Instant now, Instant staleBefore) {
+    public boolean claim(String ownerUsername, String claimToken, Instant now, Instant staleBefore) {
+        Timestamp nowTs = Timestamp.from(now);
         return transaction(source, c -> update(c,
                 """
                 UPDATE public.pending_sandbox_owner_deletions
-                SET claimed_at = ?, updated_at = ?
+                SET claimed_at = ?, claim_token = ?, updated_at = ?
                 WHERE owner_username = ?
                   AND next_attempt_at <= ?
                   AND (claimed_at IS NULL OR claimed_at <= ?)
                 """,
-                Timestamp.from(now), Timestamp.from(now), ownerUsername,
-                Timestamp.from(now), Timestamp.from(staleBefore)) == 1);
+                nowTs, claimToken, nowTs, ownerUsername, nowTs, Timestamp.from(staleBefore)) == 1);
     }
 
     @Override
-    public void markDone(String ownerUsername) {
-        transaction(source, c -> {
-            update(c, "DELETE FROM public.pending_sandbox_owner_deletions WHERE owner_username = ?", ownerUsername);
-            return null;
-        });
+    public boolean markDone(String ownerUsername, String claimToken) {
+        return transaction(source, c -> update(c,
+                "DELETE FROM public.pending_sandbox_owner_deletions WHERE owner_username = ? AND claim_token = ?",
+                ownerUsername, claimToken) == 1);
     }
 
     @Override
-    public void reschedule(String ownerUsername, int attempts, Instant nextAttemptAt, String lastError, Instant now) {
-        transaction(source, c -> {
-            update(c,
-                    """
-                    UPDATE public.pending_sandbox_owner_deletions
-                    SET attempts = ?, next_attempt_at = ?, last_error = ?, claimed_at = NULL, updated_at = ?
-                    WHERE owner_username = ?
-                    """,
-                    attempts, Timestamp.from(nextAttemptAt), clip(lastError), Timestamp.from(now), ownerUsername);
-            return null;
-        });
+    public boolean reschedule(
+            String ownerUsername,
+            String claimToken,
+            int attempts,
+            Instant nextAttemptAt,
+            String lastError,
+            Instant now) {
+        return transaction(source, c -> update(c,
+                """
+                UPDATE public.pending_sandbox_owner_deletions
+                SET attempts = ?, next_attempt_at = ?, last_error = ?, claimed_at = NULL, claim_token = NULL, updated_at = ?
+                WHERE owner_username = ? AND claim_token = ?
+                """,
+                attempts, Timestamp.from(nextAttemptAt), clip(lastError), Timestamp.from(now),
+                ownerUsername, claimToken) == 1);
     }
 
     @Override

@@ -1,8 +1,10 @@
 package es.brasatech.fastbite.controller;
 
+import es.brasatech.fastbite.application.platform.OwnerDeletionPort;
 import es.brasatech.fastbite.application.tenant.TenantLocationService;
 import es.brasatech.fastbite.config.ProductionOnly;
 import es.brasatech.fastbite.application.tenant.TenantSignupService;
+import es.brasatech.fastbite.domain.tenant.PendingOwnerDeletion;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import es.brasatech.fastbite.service.StripeService;
@@ -33,6 +35,9 @@ public class OwnerConsoleController {
     @Autowired
     void setMessages(MessageSource messages) { this.messages = messages; }
 
+    @Autowired(required = false)
+    private OwnerDeletionPort ownerDeletionPort;
+
     private String notice(String key, String fallback) {
         return messages == null ? fallback : messages.getMessage(key, null, fallback, LocaleContextHolder.getLocale());
     }
@@ -48,6 +53,13 @@ public class OwnerConsoleController {
             return "redirect:/login";
         }
         String ownerUsername = principal.getName();
+        if (ownerDeletionPort != null
+                && ownerDeletionPort.findPending(ownerUsername)
+                        .filter(PendingOwnerDeletion::pending)
+                        .isPresent()) {
+            model.addFlashAttribute("error", notice("admin.owner.delete.pending_block", "Hay una eliminación de cuenta pendiente"));
+            return "redirect:/owner/console?view=locations";
+        }
         try {
             tenantSignupService.registerAdditionalLocation(tenantId, ownerUsername, "RESTAURANT");
             return "redirect:/owner/console?location=" + tenantId.trim().toLowerCase(java.util.Locale.ROOT);

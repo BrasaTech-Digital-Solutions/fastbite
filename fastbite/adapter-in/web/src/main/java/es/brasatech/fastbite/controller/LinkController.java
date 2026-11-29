@@ -877,6 +877,7 @@ public class LinkController {
             String ownerUsername = text(body, "ownerUsername");
             String actionRaw = text(body, "action");
             String eraseAfterRaw = text(body, "eraseAfter");
+            long seq = body.hasNonNull("seq") ? body.get("seq").asLong(0L) : 0L;
             if (ownerUsername == null || ownerUsername.isBlank() || actionRaw == null || actionRaw.isBlank()) {
                 return ResponseEntity.badRequest().body(Map.of("message", "ownerUsername and action are required"));
             }
@@ -885,6 +886,14 @@ public class LinkController {
             Instant now = clock.instant();
             switch (action) {
                 case HIDE -> {
+                    if (ownerDeletionPort != null && seq > 0L) {
+                        long lastUndoSeq = ownerDeletionPort.findSandboxUndoWatermark(ownerUsername);
+                        if (lastUndoSeq > 0L && seq < lastUndoSeq) {
+                            log.info("Ignoring stale HIDE (seq={}) for {} older than last UNDO (seq={})",
+                                    seq, ownerUsername, lastUndoSeq);
+                            return ResponseEntity.ok(Map.of("status", "ignored_stale_hide"));
+                        }
+                    }
                     Instant eraseAfter = now.plus(7, ChronoUnit.DAYS);
                     if (eraseAfterRaw != null && !eraseAfterRaw.isBlank()) {
                         try {
@@ -908,6 +917,9 @@ public class LinkController {
                     }
                 }
                 case UNDO -> {
+                    if (ownerDeletionPort != null && seq > 0L) {
+                        ownerDeletionPort.recordSandboxUndoWatermark(ownerUsername, seq, now);
+                    }
                     for (TenantLocation loc : tenantLocationService.getLocationsByOwner(ownerUsername)) {
                         if (loc.isPendingDelete()) {
                             tenantLocationService.clearPendingDelete(loc.tenantId());

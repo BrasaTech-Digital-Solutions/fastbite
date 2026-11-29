@@ -6,7 +6,8 @@ import java.util.Map;
 import java.util.Optional;
 
 /**
- * Read-only platform queries for the unified admin console (owners, location metadata, activity).
+ * Read-only platform queries for the unified admin console (aggregate home counts, bounded paged
+ * directory search, and single-row location/owner lookups).
  */
 public interface PlatformAdminQueryPort {
 
@@ -25,6 +26,51 @@ public interface PlatformAdminQueryPort {
             Instant lastActivityAt) {
     }
 
+    record DirectoryLocationItem(
+            String tenantId,
+            String ownerUsername,
+            String ownerEmail,
+            String customDomain,
+            String nif,
+            String billingStatus,
+            Instant trialStartedAt,
+            Instant closedAt,
+            Instant pendingDeleteAt,
+            String pruningStage,
+            Instant createdAt,
+            Instant lastActivityAt) {
+    }
+
+    record DirectoryOwnerItem(
+            String username,
+            String fullName,
+            String email,
+            boolean emailVerified,
+            boolean active,
+            int locationCount,
+            Instant lastActivityAt,
+            Instant pendingEraseAfter) {
+    }
+
+    record PagedResult<T>(
+            List<T> items,
+            int totalCount) {
+    }
+
+    record HomeCounts(
+            long ownerCount,
+            long totalLocations,
+            long trialCount,
+            long paidCount,
+            long hiddenCount,
+            long closedOrArchivedCount,
+            long sandboxActiveCount,
+            long trialsEndingSoon,
+            long verifactuHolds,
+            long pruningWouldDo) {
+        public static final HomeCounts EMPTY = new HomeCounts(0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    }
+
     List<OwnerSummary> listAllOwners();
 
     Optional<OwnerSummary> findOwner(String username);
@@ -33,8 +79,17 @@ public interface PlatformAdminQueryPort {
 
     Optional<LocationMetadata> findLocationMetadata(String tenantId);
 
-    /**
-     * Returns a map of {@code tenantId -> nif} from {@code public.fiscal_issuers} and {@code public.nif_trials}.
-     */
     Map<String, String> nifByTenant();
+
+    default PagedResult<DirectoryLocationItem> searchLocations(String query, int page, int pageSize) {
+        return new PagedResult<>(List.of(), 0);
+    }
+
+    default PagedResult<DirectoryOwnerItem> searchOwners(String query, int page, int pageSize) {
+        return new PagedResult<>(List.of(), 0);
+    }
+
+    default HomeCounts homeCounts(boolean production, boolean collaborationActive, Instant now) {
+        return HomeCounts.EMPTY;
+    }
 }

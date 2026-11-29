@@ -1,6 +1,7 @@
 package es.brasatech.fastbite.jpa.tenant;
 
 import es.brasatech.fastbite.application.platform.PendingSandboxOwnerDeletionPort;
+import es.brasatech.fastbite.application.platform.PlatformAdminQueryPort;
 import es.brasatech.fastbite.domain.tenant.AdminAuditEntry;
 import es.brasatech.fastbite.domain.tenant.JobRunRecord;
 import es.brasatech.fastbite.domain.tenant.PendingOwnerDeletion;
@@ -24,95 +25,50 @@ class AdminConsoleJdbcAdaptersTest {
     private JobRunHistoryJdbcAdapter jobHistoryAdapter;
     private OwnerDeletionJdbcAdapter ownerDeletionAdapter;
     private PendingSandboxOwnerDeletionJdbcAdapter pendingSyncAdapter;
+    private PlatformAdminQueryJdbcAdapter queryAdapter;
 
     @BeforeEach
     void setUp() throws Exception {
         ds = new JdbcDataSource();
-        ds.setURL("jdbc:h2:mem:admin_console_" + UUID.randomUUID() + ";MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
+        ds.setURL("jdbc:h2:mem:admin_console_" + UUID.randomUUID() + ";DB_CLOSE_DELAY=-1");
         ds.setUser("sa");
         ds.setPassword("");
 
+        // Run the real Flyway platform migrations (up to V52) so every real table & column exists!
+        new TenantMigrationService(ds).migrateAll(false);
+
         try (Connection c = ds.getConnection(); Statement s = c.createStatement()) {
-            s.execute("""
-                    CREATE TABLE IF NOT EXISTS public.users (
-                        id VARCHAR(36) PRIMARY KEY,
-                        username VARCHAR(255) NOT NULL UNIQUE,
-                        password VARCHAR(255) NOT NULL,
-                        full_name VARCHAR(255),
-                        active BOOLEAN NOT NULL DEFAULT TRUE,
-                        email VARCHAR(254) UNIQUE
-                    )
-                    """);
-            s.execute("""
-                    CREATE TABLE IF NOT EXISTS public.admin_audit_log (
-                        id UUID PRIMARY KEY,
-                        admin_username VARCHAR(160) NOT NULL,
-                        action_type VARCHAR(64) NOT NULL,
-                        target_owner VARCHAR(160),
-                        target_tenant VARCHAR(160),
-                        summary_old VARCHAR(1000),
-                        summary_new VARCHAR(1000),
-                        reason VARCHAR(500),
-                        created_at TIMESTAMP WITH TIME ZONE NOT NULL
-                    )
-                    """);
-            s.execute("""
-                    CREATE TABLE IF NOT EXISTS public.job_last_runs (
-                        job_name VARCHAR(64) PRIMARY KEY,
-                        last_run_at TIMESTAMP WITH TIME ZONE NOT NULL,
-                        last_status VARCHAR(24) NOT NULL,
-                        last_summary VARCHAR(500),
-                        last_error VARCHAR(1000),
-                        duration_ms BIGINT NOT NULL DEFAULT 0
-                    )
-                    """);
-            s.execute("""
-                    CREATE TABLE IF NOT EXISTS public.pending_owner_deletions (
-                        owner_username VARCHAR(160) PRIMARY KEY,
-                        requested_by VARCHAR(160) NOT NULL,
-                        reason VARCHAR(500) NOT NULL,
-                        requested_at TIMESTAMP WITH TIME ZONE NOT NULL,
-                        erase_after TIMESTAMP WITH TIME ZONE NOT NULL,
-                        erased_at TIMESTAMP WITH TIME ZONE,
-                        claim_token VARCHAR(64),
-                        claim_expires_at TIMESTAMP WITH TIME ZONE
-                    )
-                    """);
-            s.execute("""
-                    CREATE TABLE IF NOT EXISTS public.pending_sandbox_owner_deletions (
-                        owner_username VARCHAR(160) PRIMARY KEY,
-                        action VARCHAR(16) NOT NULL,
-                        erase_after TIMESTAMP WITH TIME ZONE,
-                        attempts INT NOT NULL DEFAULT 0,
-                        next_attempt_at TIMESTAMP WITH TIME ZONE NOT NULL,
-                        claimed_at TIMESTAMP WITH TIME ZONE,
-                        last_error VARCHAR(500),
-                        created_at TIMESTAMP WITH TIME ZONE NOT NULL,
-                        updated_at TIMESTAMP WITH TIME ZONE NOT NULL
-                    )
-                    """);
             s.execute("INSERT INTO public.users (id, username, password, full_name, active, email) VALUES ('u1', 'alice', 'pw', 'Alice', TRUE, 'alice@example.com')");
+            s.execute("INSERT INTO public.user_roles (user_id, role) VALUES ('u1', 'OWNER')");
+            s.execute("INSERT INTO public.owner_appearance (owner_username, theme_id) VALUES ('alice', 'cafe')");
+            s.execute("INSERT INTO public.legal_acceptances (id, username, document, version, accepted_at) VALUES ('la1', 'alice', 'TERMS', 'v1', CURRENT_TIMESTAMP)");
+            s.execute("INSERT INTO public.account_tokens (token_hash, purpose, subject_type, subject_id, email, created_at, expires_at) VALUES ('hash1', 'VERIFY', 'OWNER', 'alice', 'alice@example.com', 1000, 9999)");
+            s.execute("INSERT INTO public.owner_setup_tokens (checkout_id, tenant_id, username, email, user_id, expires_at, completed) VALUES ('chk1', 'bistro', 'alice', 'alice@example.com', 'u1', 9999, TRUE)");
+            s.execute("INSERT INTO public.tenant_locations (id, owner_username, tenant_id, plan, custom_domain) VALUES ('loc1', 'alice', 'bistro', 'RESTAURANT', 'bistro.example')");
+            s.execute("INSERT INTO public.fiscal_issuers (tax_id, tenant_id, first_seen_at) VALUES ('B12345674', 'bistro', CURRENT_TIMESTAMP)");
         }
 
         auditAdapter = new AdminAuditJdbcAdapter(ds);
         jobHistoryAdapter = new JobRunHistoryJdbcAdapter(ds);
         ownerDeletionAdapter = new OwnerDeletionJdbcAdapter(ds);
         pendingSyncAdapter = new PendingSandboxOwnerDeletionJdbcAdapter(ds);
+        queryAdapter = new PlatformAdminQueryJdbcAdapter(ds);
     }
 
     @Test
-    void auditLogRecordsAndFiltersByAdminOwnerAndLocation() {
+    void auditLogRecordsFiltersAndEscapesLikeWildcards() {
         Instant t1 = Instant.parse("2026-11-29T10:00:00Z");
         Instant t2 = Instant.parse("2026-11-29T10:05:00Z");
         auditAdapter.record("brasatech", "TRIAL_EXTEND", "alice", "bistro", "trial", "+14 days", "pilot", t1);
-        auditAdapter.record("ops2", "OWNER_DELETE_REQUEST", "bob", null, "ACTIVE", "PENDING_DELETE", "gdpr", t2);
+        auditAdapter.record("ops_2", "OWNER_DELETE_REQUEST", "bob%test", null, "ACTIVE", "PENDING_DELETE", "gdpr", t2);
 
         List<AdminAuditEntry> all = auditAdapter.listRecent(null, null, null, 200);
         assertThat(all).hasSize(2);
-        assertThat(all.getFirst().adminUsername()).isEqualTo("ops2");
+        assertThat(all.getFirst().adminUsername()).isEqualTo("ops_2");
 
-        assertThat(auditAdapter.listRecent("brasatech", null, null, 200)).hasSize(1);
-        assertThat(auditAdapter.listRecent(null, "alice", null, 200)).hasSize(1);
+        // Wildcard characters % and _ must be escaped literally
+        assertThat(auditAdapter.listRecent(null, "%", null, 200)).hasSize(1);
+        assertThat(auditAdapter.listRecent("_", null, null, 200)).hasSize(1);
         assertThat(auditAdapter.listRecent(null, null, "bistro", 200)).hasSize(1);
     }
 
@@ -132,25 +88,31 @@ class AdminConsoleJdbcAdaptersTest {
     }
 
     @Test
-    void ownerDeletionLifecycleFreesUsernameAndEmailOnErase() throws Exception {
+    void ownerDeletionLifecycleAtomicallyErasesRealTablesAndFreesUsernameAndEmail() throws Exception {
         Instant now = Instant.parse("2026-11-29T10:00:00Z");
         Instant eraseAfter = now.plus(7, ChronoUnit.DAYS);
         assertThat(ownerDeletionAdapter.ownerExists("alice")).isTrue();
 
         ownerDeletionAdapter.scheduleDeletion("alice", "brasatech", "Requested", now, eraseAfter);
-        OptionalAssert: {
-            PendingOwnerDeletion pending = ownerDeletionAdapter.findPending("alice").orElseThrow();
-            assertThat(pending.pending()).isTrue();
-            assertThat(pending.eraseAfter()).isEqualTo(eraseAfter);
-        }
+        PendingOwnerDeletion pending = ownerDeletionAdapter.findPending("alice").orElseThrow();
+        assertThat(pending.pending()).isTrue();
 
+        // Conditional cancel fails once erase_after has elapsed
         Instant afterWindow = eraseAfter.plusSeconds(10);
+        assertThat(ownerDeletionAdapter.cancelDeletion("alice", afterWindow)).isFalse();
+
         assertThat(ownerDeletionAdapter.dueForErase(afterWindow, 10)).hasSize(1);
         assertThat(ownerDeletionAdapter.claimForErase("alice", "tok-1", afterWindow, afterWindow.plusSeconds(900))).isTrue();
+        // Conditional cancel also fails while an active claim is held
+        assertThat(ownerDeletionAdapter.cancelDeletion("alice", now.plusSeconds(10))).isFalse();
         assertThat(ownerDeletionAdapter.claimForErase("alice", "tok-2", afterWindow, afterWindow.plusSeconds(900))).isFalse();
 
-        ownerDeletionAdapter.eraseOwnerAccount("alice");
-        ownerDeletionAdapter.markErased("alice", afterWindow);
+        // Wrong claim token refuses to erase
+        assertThat(ownerDeletionAdapter.eraseClaimedOwnerAccount("alice", "wrong-tok", afterWindow)).isFalse();
+        assertThat(ownerDeletionAdapter.ownerExists("alice")).isTrue();
+
+        // Matching claim token atomically marks erased and deletes users + dependent rows
+        assertThat(ownerDeletionAdapter.eraseClaimedOwnerAccount("alice", "tok-1", afterWindow)).isTrue();
         assertThat(ownerDeletionAdapter.ownerExists("alice")).isFalse();
 
         // Username and email are freed and can be re-registered immediately
@@ -161,18 +123,47 @@ class AdminConsoleJdbcAdaptersTest {
     }
 
     @Test
-    void pendingSandboxOwnerDeletionQueueIsIdempotentAndTracksCount() {
+    void pendingSandboxOwnerDeletionQueueUsesClaimTokenAndMonotonicSeq() {
         Instant now = Instant.parse("2026-11-29T10:00:00Z");
-        pendingSyncAdapter.enqueue("alice", PendingSandboxOwnerDeletionPort.Action.HIDE, now.plus(7, ChronoUnit.DAYS), "down", now, now);
-        pendingSyncAdapter.enqueue("alice", PendingSandboxOwnerDeletionPort.Action.ERASE, null, "still down", now.plusSeconds(5), now.plusSeconds(5));
+        pendingSyncAdapter.enqueue("alice", PendingSandboxOwnerDeletionPort.Action.HIDE, now.plus(7, ChronoUnit.DAYS), 10L, null, now, now);
+        assertThat(pendingSyncAdapter.claim("alice", "claim-hide", now, now.minusSeconds(900))).isTrue();
 
+        // Newer UNDO arrives while HIDE is in flight: increments seq and clears claim_token
+        pendingSyncAdapter.enqueue("alice", PendingSandboxOwnerDeletionPort.Action.UNDO, null, 11L, null, now.plusSeconds(1), now.plusSeconds(1));
+
+        // Stale HIDE finishing must NOT delete the newer UNDO row!
+        assertThat(pendingSyncAdapter.markDone("alice", "claim-hide")).isFalse();
         assertThat(pendingSyncAdapter.countPending()).isEqualTo(1L);
-        List<PendingSandboxOwnerDeletionPort.PendingOwnerSync> due = pendingSyncAdapter.due(now.plusSeconds(10), 10);
-        assertThat(due).hasSize(1);
-        assertThat(due.getFirst().action()).isEqualTo(PendingSandboxOwnerDeletionPort.Action.ERASE);
 
-        assertThat(pendingSyncAdapter.claim("alice", now.plusSeconds(10), now.minusSeconds(900))).isTrue();
-        pendingSyncAdapter.markDone("alice");
+        List<PendingSandboxOwnerDeletionPort.PendingOwnerSync> due = pendingSyncAdapter.due(now.plusSeconds(2), 10);
+        assertThat(due).hasSize(1);
+        assertThat(due.getFirst().action()).isEqualTo(PendingSandboxOwnerDeletionPort.Action.UNDO);
+        assertThat(due.getFirst().seq()).isGreaterThan(10L);
+
+        assertThat(pendingSyncAdapter.claim("alice", "claim-undo", now.plusSeconds(2), now.minusSeconds(900))).isTrue();
+        assertThat(pendingSyncAdapter.markDone("alice", "claim-undo")).isTrue();
         assertThat(pendingSyncAdapter.countPending()).isEqualTo(0L);
+    }
+
+    @Test
+    void queryAdapterProvidesBoundedPagedSearchHomeCountsAndSingleRowMetadata() {
+        PlatformAdminQueryPort.PagedResult<PlatformAdminQueryPort.DirectoryLocationItem> byNif =
+                queryAdapter.searchLocations("B12345674", 1, 25);
+        assertThat(byNif.totalCount()).isEqualTo(1);
+        assertThat(byNif.items().getFirst().tenantId()).isEqualTo("bistro");
+
+        PlatformAdminQueryPort.PagedResult<PlatformAdminQueryPort.DirectoryOwnerItem> byEmail =
+                queryAdapter.searchOwners("alice@example.com", 1, 25);
+        assertThat(byEmail.totalCount()).isEqualTo(1);
+        assertThat(byEmail.items().getFirst().username()).isEqualTo("alice");
+        assertThat(byEmail.items().getFirst().locationCount()).isEqualTo(1);
+
+        PlatformAdminQueryPort.HomeCounts counts = queryAdapter.homeCounts(true, false, Instant.now());
+        assertThat(counts.ownerCount()).isEqualTo(1L);
+        assertThat(counts.totalLocations()).isEqualTo(1L);
+        assertThat(counts.verifactuHolds()).isEqualTo(1L);
+
+        assertThat(queryAdapter.findLocationMetadata("bistro")).isPresent();
+        assertThat(queryAdapter.findLocationMetadata("unknown")).isEmpty();
     }
 }

@@ -61,16 +61,16 @@ public class AdminAuditJdbcAdapter implements AdminAuditPort {
                 """);
         List<Object> params = new ArrayList<>();
         if (adminFilter != null && !adminFilter.isBlank()) {
-            sql.append(" AND LOWER(admin_username) LIKE ?");
-            params.add("%" + adminFilter.strip().toLowerCase(Locale.ROOT) + "%");
+            sql.append(" AND LOWER(admin_username) LIKE ? ESCAPE '\\'");
+            params.add("%" + escapeLike(adminFilter.strip().toLowerCase(Locale.ROOT)) + "%");
         }
         if (ownerFilter != null && !ownerFilter.isBlank()) {
-            sql.append(" AND LOWER(COALESCE(target_owner, '')) LIKE ?");
-            params.add("%" + ownerFilter.strip().toLowerCase(Locale.ROOT) + "%");
+            sql.append(" AND LOWER(COALESCE(target_owner, '')) LIKE ? ESCAPE '\\'");
+            params.add("%" + escapeLike(ownerFilter.strip().toLowerCase(Locale.ROOT)) + "%");
         }
         if (tenantFilter != null && !tenantFilter.isBlank()) {
-            sql.append(" AND LOWER(COALESCE(target_tenant, '')) LIKE ?");
-            params.add("%" + tenantFilter.strip().toLowerCase(Locale.ROOT) + "%");
+            sql.append(" AND LOWER(COALESCE(target_tenant, '')) LIKE ? ESCAPE '\\'");
+            params.add("%" + escapeLike(tenantFilter.strip().toLowerCase(Locale.ROOT)) + "%");
         }
         sql.append(" ORDER BY created_at DESC LIMIT ?");
         params.add(safeLimit);
@@ -94,6 +94,10 @@ public class AdminAuditJdbcAdapter implements AdminAuditPort {
             }
             return rows;
         });
+    }
+
+    private static String escapeLike(String raw) {
+        return raw.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
     }
 
     private static String clip(String value, int maxLen) {
