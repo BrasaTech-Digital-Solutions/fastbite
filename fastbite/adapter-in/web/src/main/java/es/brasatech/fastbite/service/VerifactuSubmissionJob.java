@@ -86,7 +86,8 @@ public class VerifactuSubmissionJob {
             try {
                 own = brasatechInvoices.submitPending();
             } catch (RuntimeException e) {
-                log.warn("Brasatech's own billing records could not be sent: {}", e.getMessage());
+                // The class only: an AEAT or database message may carry invoice or customer details
+                log.warn("Brasatech's own billing records could not be sent ({})", e.getClass().getSimpleName());
             }
         }
         var all = locations.getAllLocations();

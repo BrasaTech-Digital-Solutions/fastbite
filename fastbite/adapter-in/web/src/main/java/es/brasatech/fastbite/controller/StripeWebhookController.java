@@ -381,16 +381,24 @@ public class StripeWebhookController {
         return ResponseEntity.ok("Credit note invoiced");
     }
 
-    /** The part of a credit note refunded to the card: refunds[] (newer API) or refund minus out of band. */
-    static long creditNoteRefund(JsonNode creditNote, long total) {
+    /**
+     * The part of a credit note refunded to the card. Newer API versions list it (refunds[]); older ones
+     * name one refund, whose amount is read from Stripe, so a credit note that also credits the
+     * customer's balance or is settled out of band never counts more than was refunded.
+     */
+    long creditNoteRefund(JsonNode creditNote, long total) throws Exception {
         JsonNode refunds = creditNote.path("refunds");
         if (refunds.isArray()) {
             long sum = 0L;
             for (JsonNode refund : refunds) sum += refund.path("amount_refunded").asLong(0L);
             return Math.min(sum, total);
         }
-        if (!idOf(creditNote.path("refund")).isBlank()) {
-            return Math.max(0L, total - creditNote.path("out_of_band_amount").asLong(0L));
+        JsonNode refund = creditNote.path("refund");
+        if (refund.isObject() && refund.has("amount")) {
+            return Math.min(refund.path("amount").asLong(0L), total);
+        }
+        if (!idOf(refund).isBlank()) {
+            return Math.min(stripeService.creditNoteRefundCents(text(creditNote.path("id"))), total);
         }
         return 0L;
     }

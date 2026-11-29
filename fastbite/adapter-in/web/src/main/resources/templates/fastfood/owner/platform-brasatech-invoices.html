@@ -18,6 +18,7 @@
 <p th:text="#{admin.invoices.intro}">Brasatech’s own VERI*FACTU invoices for every paid FastBite subscription invoice, and their corrective invoices.</p>
 <div th:if="${error}" class="alert error" role="alert" th:text="${error}"></div>
 <div th:if="${notice}" class="alert success" role="status" th:text="${notice}"></div>
+<div th:if="${holdReason != null}" class="alert error" role="alert" th:text="#{${'admin.invoices.hold.' + holdReason}}">Brasatech invoices are on hold.</div>
 <p class="fine" th:if="${testEnvironment}" th:text="#{admin.invoices.aeat.test}">Records are sent to the AEAT test environment (VERIFACTU_PRODUCTION_ENABLED is off).</p>
 <p class="fine" th:text="#{admin.invoices.chain(${chain.total()}, ${chain.accepted()}, ${chain.pending()}, ${chain.refused()})}">Chain: 0 records, 0 accepted, 0 pending, 0 refused.</p>
 

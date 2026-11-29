@@ -593,10 +593,27 @@ class StripeWebhookControllerTest {
         deliver("{\"id\":\"evt_cn\",\"type\":\"credit_note.created\",\"data\":{\"object\":{\"id\":\"cn_1\",\"invoice\":\"in_1\",\"total\":4900,"
                 + "\"refunds\":[{\"refund\":\"re_1\",\"amount_refunded\":3000}]}}}");
         verify(refunds).onCreditNote("in_1", "cn_1", 4900L, 3000L);
+        // Older API versions name one refund: its real amount is read from Stripe, so a mixed credit note
+        // (part card refund, part customer balance) counts only what went back to the card
+        when(stripeService.creditNoteRefundCents("cn_2")).thenReturn(2500L);
         deliver("{\"id\":\"evt_cn2\",\"type\":\"credit_note.created\",\"data\":{\"object\":{\"id\":\"cn_2\",\"invoice\":\"in_2\",\"total\":4900,"
-                + "\"refund\":\"re_2\",\"out_of_band_amount\":900}}}");
-        verify(refunds).onCreditNote("in_2", "cn_2", 4900L, 4000L);
+                + "\"refund\":\"re_2\",\"out_of_band_amount\":0,\"customer_balance_transaction\":\"cbtxn_2\"}}}");
+        verify(refunds).onCreditNote("in_2", "cn_2", 4900L, 2500L);
         deliver("{\"id\":\"evt_cn3\",\"type\":\"credit_note.created\",\"data\":{\"object\":{\"id\":\"cn_3\",\"invoice\":\"in_3\",\"total\":4900}}}");
         verify(refunds).onCreditNote("in_3", "cn_3", 4900L, 0L);
+    }
+
+    @Test
+    @DisplayName("POST /api/webhooks/stripe - J52 a refund Brasatech cannot invoice yet fails the webhook so Stripe retries")
+    void aRefundOfAnInvoiceNotIssuedYetFailsTheWebhookAndReleasesItsClaim() throws Exception {
+        org.mockito.Mockito.doThrow(new es.brasatech.fastbite.application.billing.BrasatechInvoiceService.NotInvoicedYetException("in_9"))
+                .when(refunds).onChargeRefunded("in_9", "ch_9", 4900L);
+        String payload = "{\"id\":\"evt_ref9\",\"type\":\"charge.refunded\",\"data\":{\"object\":{\"id\":\"ch_9\",\"invoice\":\"in_9\",\"amount_refunded\":4900}}}";
+        when(stripeService.constructEvent(any(), org.mockito.ArgumentMatchers.nullable(String.class)))
+                .thenReturn(Event.GSON.fromJson(payload, Event.class));
+        mockMvc.perform(post("/api/webhooks/stripe").contentType(MediaType.APPLICATION_JSON).content(payload))
+                .andExpect(status().isInternalServerError());
+        verify(webhookEvents).release("evt_ref9");
+        verify(webhookEvents, never()).markProcessed(eq("evt_ref9"), any());
     }
 }

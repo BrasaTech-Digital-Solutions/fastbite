@@ -135,6 +135,18 @@ public class StripeService {
         return charge.getInvoice() == null ? "" : charge.getInvoice();
     }
 
+    /** What the refund of a credit note gave back to the card, read from Stripe (0 when it has none). */
+    public long creditNoteRefundCents(String creditNoteId) throws StripeException {
+        requireSecretKey();
+        if (creditNoteId == null || creditNoteId.isBlank()) return 0L;
+        com.stripe.model.CreditNote creditNote = com.stripe.model.CreditNote.retrieve(creditNoteId,
+                java.util.Map.<String, Object>of("expand", java.util.List.of("refund")),
+                com.stripe.net.RequestOptions.builder().setApiKey(secretKey).setConnectTimeout(5000)
+                        .setReadTimeout(15000).setMaxNetworkRetries(0).build());
+        return creditNote.getRefundObject() == null || creditNote.getRefundObject().getAmount() == null ? 0L
+                : creditNote.getRefundObject().getAmount();
+    }
+
     /**
      * Refunds a captured PaymentIntent in full, with a stable idempotency key so retries never
      * double-refund (used when a payment arrives in the race window after a location loses

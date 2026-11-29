@@ -67,6 +67,7 @@ public class PlatformBrasatechInvoicesController {
         model.addAttribute("unmatched", invoices.unmatched());
         model.addAttribute("chain", invoices.summary());
         model.addAttribute("testEnvironment", !invoices.settings().productionEnabled());
+        model.addAttribute("holdReason", invoices.holdReason());
         return "fastfood/owner/platform-brasatech-invoices";
     }
 
