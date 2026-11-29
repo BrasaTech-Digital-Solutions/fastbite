@@ -84,7 +84,8 @@ class SubscriptionServiceTest {
         service.refreshSubscription("subscription");
         service.refreshCheckout("checkout");
         assertThat(account.status()).isEqualTo("past_due");
-        assertThat(service.canTakeOrders("cafe")).isFalse();
+        assertThat(account.pastDueSince()).isNotNull();
+        assertThat(service.canTakeOrders("cafe")).isTrue(); // J65: 3-day grace after a failed renewal
         when(gateway.subscription("subscription")).thenReturn(subscription("active",true));
         service.refreshSubscription("subscription");
         assertThat(service.canTakeOrders("cafe")).isTrue();
@@ -249,22 +250,63 @@ class SubscriptionServiceTest {
         assertThat(all.getFirst().trialEndsAt()).isEqualTo(sharedEnd);
     }
 
-    @Test void paymentFailureMovesToPastDueWhichPausesOrdersUntilStripeConfirmsPayment() {
-        long periodEnd = Instant.now().plus(25, ChronoUnit.DAYS).getEpochSecond();
+    @Test void paymentFailureStartsTheThreeDayGraceAndPayingClearsIt() {
+        java.util.concurrent.atomic.AtomicReference<Instant> now = new java.util.concurrent.atomic.AtomicReference<>(Instant.parse("2026-12-01T10:00:00Z"));
+        java.time.Clock clock = new java.time.Clock() {
+            @Override public java.time.ZoneId getZone() { return java.time.ZoneOffset.UTC; }
+            @Override public java.time.Clock withZone(java.time.ZoneId zone) { return this; }
+            @Override public Instant instant() { return now.get(); }
+        };
+        var timed = new SubscriptionService(port, gateway, new es.brasatech.fastbite.application.platform.PlatformEnvironment("production"), admins, null, clock);
+        long periodEnd = now.get().plus(25, ChronoUnit.DAYS).getEpochSecond();
         account = account.subscribed("customer", "subscription", "active", periodEnd, 0, false);
-        when(gateway.subscription("subscription")).thenReturn(subscription("past_due", true));
+        when(gateway.subscription("subscription")).thenReturn(new SubscriptionGateway.Subscription("subscription", "customer",
+                "cafe", "owner", "billing-key", "past_due", periodEnd, 0, false, true));
 
-        service.refreshSubscription("subscription");
-
+        timed.refreshSubscription("subscription");
+        Instant failedAt = now.get();
         assertThat(account.status()).isEqualTo("past_due");
-        assertThat(account.isPaymentIssue()).isTrue();
-        assertThat(service.canTakeOrders("cafe")).isFalse();
+        assertThat(account.pastDueSince()).isEqualTo(failedAt);
+        assertThat(timed.canTakeOrders("cafe")).isTrue();
+
+        // A later event keeps the first failure date.
+        now.set(failedAt.plus(1, ChronoUnit.DAYS));
+        timed.refreshSubscription("subscription");
+        assertThat(account.pastDueSince()).isEqualTo(failedAt);
+
+        now.set(failedAt.plus(3, ChronoUnit.DAYS));
+        assertThat(timed.canTakeOrders("cafe")).isFalse();
 
         when(gateway.subscription("subscription")).thenReturn(subscription("active", true));
-        service.refreshSubscription("subscription");
-        assertThat(service.canTakeOrders("cafe")).isTrue();
+        timed.refreshSubscription("subscription");
+        assertThat(account.pastDueSince()).isNull();
+        assertThat(timed.canTakeOrders("cafe")).isTrue();
     }
-
+    @Test void pastDueGraceDayBoundaries() {
+        Instant since = Instant.parse("2026-12-01T10:00:00Z");
+        long periodEnd = since.plus(30, ChronoUnit.DAYS).getEpochSecond();
+        BillingAccount pastDue = account.subscribed("customer", "subscription", "past_due", periodEnd, 0, false).withPastDueSince(since);
+        assertThat(pastDue.canTakeOrders(since, true)).as("day 0").isTrue();
+        assertThat(pastDue.canTakeOrders(since.plus(2, ChronoUnit.DAYS), true)).as("day 2").isTrue();
+        assertThat(pastDue.canTakeOrders(since.plus(3, ChronoUnit.DAYS).minusSeconds(1), true)).as("just before day 3").isTrue();
+        assertThat(pastDue.canTakeOrders(since.plus(3, ChronoUnit.DAYS), true)).as("day 3").isFalse();
+        assertThat(pastDue.pastDueGraceEndsAt()).isEqualTo(since.plus(3, ChronoUnit.DAYS));
+        assertThat(pastDue.computePausedSince(since.plus(5, ChronoUnit.DAYS))).isEqualTo(since.plus(3, ChronoUnit.DAYS));
+        // Without a recorded failure date (or for unpaid) orders stay paused, as before J65.
+        assertThat(account.subscribed("customer", "subscription", "past_due", periodEnd, 0, false).canTakeOrders(since, true)).isFalse();
+        assertThat(pastDue.subscribed("customer", "subscription", "unpaid", periodEnd, 0, false).canTakeOrders(since, true)).isFalse();
+    }
+    @Test void outOfOrderAndLateSubscriptionEventsRefetchCurrentState() {
+        long periodEnd = Instant.now().plus(20, ChronoUnit.DAYS).getEpochSecond();
+        account = account.subscribed("customer", "subscription", "active", periodEnd, 0, false);
+        // Stripe's current state is "canceled": the deletion arrives first, the older "updated" afterwards.
+        when(gateway.subscription("subscription")).thenReturn(subscription("canceled", true));
+        service.refreshSubscription("subscription");
+        service.refreshSubscription("subscription");
+        assertThat(account.status()).isEqualTo("canceled");
+        assertThat(account.subscriptionId()).isEqualTo("subscription");
+        assertThat(service.canTakeOrders("cafe")).isFalse();
+    }
     @Test void cancelledSubscriptionCanResubscribeWithTheSameCustomerInANewCheckout() {
         account = account.subscribed("customer", "subscription", "canceled", Instant.now().minusSeconds(60).getEpochSecond(), 0, false);
         when(gateway.subscription("subscription")).thenReturn(subscription("canceled", true));

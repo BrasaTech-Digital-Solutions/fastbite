@@ -208,6 +208,29 @@ class FreeToPaidWebFlowTest {
     }
 
     @Test
+    void pastDueInGraceSaysUntilWhenOrdersStayOpen() throws Exception {
+        long periodEnd = Instant.now().plus(29, ChronoUnit.DAYS).getEpochSecond();
+        BillingAccount pastDue = new BillingAccount("bistro", "alice", "bk1", Instant.now().minus(40, ChronoUnit.DAYS),
+                "past_due", "cus_1", "sub_1", periodEnd, 0, false, null, null, 0, 1).withPastDueSince(Instant.now().minus(1, ChronoUnit.DAYS));
+        when(subscriptions.account("bistro", "alice")).thenReturn(pastDue);
+        when(subscriptions.configured()).thenReturn(true);
+        when(locations.getLocationsByOwner("alice")).thenReturn(List.of(location("bistro")));
+        when(locations.getLocation("bistro")).thenReturn(Optional.of(location("bistro")));
+
+        mockMvc.perform(get("/owner/billing/bistro").session(ownerSession("alice")).locale(Locale.forLanguageTag("es")))
+                .andExpect(status().isOk())
+                .andExpect(content().string(containsString("Pago fallido: los pedidos siguen abiertos hasta el")))
+                .andExpect(content().string(containsString("Pago pendiente · pedidos abiertos hasta el")))
+                .andExpect(content().string(org.hamcrest.Matchers.not(containsString("los pedidos nuevos están pausados"))));
+
+        BillingAccount paused = pastDue.withPastDueSince(Instant.now().minus(3, ChronoUnit.DAYS).minusSeconds(60));
+        when(subscriptions.account("bistro", "alice")).thenReturn(paused);
+        mockMvc.perform(get("/owner/billing/bistro").session(ownerSession("alice")).locale(Locale.forLanguageTag("es")))
+                .andExpect(status().isOk())
+                .andExpect(content().string(containsString("los pedidos nuevos están pausados")));
+    }
+
+    @Test
     void checkoutBeforeOpeningSaysPaidBillingStartsToday() throws Exception {
         BillingAccount notOpened = new BillingAccount("bistro", "alice", "bk1", null,
                 "LOCAL_TRIAL", null, null, 0, 0, false, null, null, 0, 0);

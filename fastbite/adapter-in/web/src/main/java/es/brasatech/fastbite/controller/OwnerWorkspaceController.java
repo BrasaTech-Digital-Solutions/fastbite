@@ -402,12 +402,16 @@ public class OwnerWorkspaceController {
         else if (end != null) key = "trial.ended";
         else key = switch (account.status()) {
             case "active" -> account.cancelAtPeriodEnd() ? "active.canceling" : "active";
-            case "past_due", "unpaid" -> "payment.due";
+            case "past_due" -> account.inPastDueGrace(now) ? "payment.due.grace" : "payment.due";
+            case "unpaid" -> "payment.due";
             case "canceled", "incomplete_expired" -> "canceled";
             case "paused" -> "paused";
             default -> "pending";
         };
-        return messages.getMessage("workspace.billing.status." + key, null, account.displayStatus(), locale);
+        Object[] args = "payment.due.grace".equals(key)
+                ? new Object[]{DateTimeFormatter.ofPattern("dd/MM/yyyy").withZone(ZoneId.of(ordersTimeZone)).format(account.pastDueGraceEndsAt())}
+                : null;
+        return messages.getMessage("workspace.billing.status." + key, args, account.displayStatus(), locale);
     }
 
     @PostMapping("/owner/workspace/{tenant}/setup")

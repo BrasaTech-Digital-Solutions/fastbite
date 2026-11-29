@@ -167,13 +167,15 @@ public class SubscriptionService {
         var session = gateway.checkout(checkoutId);
         if (!session.complete() || session.subscriptionId() == null || session.tenant() == null) return;
         if (billing.find(session.tenant()).isEmpty()) return;
+        // Stripe is read before the row lock: no pooled connection is held during the network call.
+        var subscription = gateway.subscription(session.subscriptionId());
         billing.updateLocked(session.tenant(), account -> {
             if (!checkoutId.equals(account.checkoutId())) {
                 if (account.checkoutId() == null || !account.checkoutId().startsWith("pending:")
                         || !account.billingKey().equals(session.billingKey()) || !String.valueOf(account.attempt()).equals(session.attempt())) return account;
             }
             var linked = account.checkout(session.id(), session.url(), session.expires());
-            return apply(linked, gateway.subscription(session.subscriptionId()));
+            return apply(linked, subscription);
         });
     }
     public void expireCheckout(String checkoutId) {
@@ -189,16 +191,22 @@ public class SubscriptionService {
         refreshSubscriptionReturning(subscriptionId);
     }
     public Optional<BillingAccount> refreshSubscriptionReturning(String subscriptionId) {
-        var first = gateway.subscription(subscriptionId);
-        if (first.tenant() == null || billing.find(first.tenant()).isEmpty()) return Optional.empty();
-        BillingAccount updated = billing.updateLocked(first.tenant(), account -> {
+        // Stripe is read before the row lock (pool of 2): the current subscription, and the open checkout
+        // that may link it. Every event re-reads Stripe's current state, so a late event cannot regress it.
+        var current = gateway.subscription(subscriptionId);
+        if (current.tenant() == null) return Optional.empty();
+        var snapshot = billing.find(current.tenant());
+        if (snapshot.isEmpty()) return Optional.empty();
+        String linkingCheckoutId = snapshot.get().checkoutId();
+        var linking = !subscriptionId.equals(snapshot.get().subscriptionId())
+                && linkingCheckoutId != null && !linkingCheckoutId.startsWith("pending:")
+                ? gateway.checkout(linkingCheckoutId) : null;
+        BillingAccount updated = billing.updateLocked(current.tenant(), account -> {
             if (!subscriptionId.equals(account.subscriptionId())) {
-                if (account.checkoutId() == null || account.checkoutId().startsWith("pending:")) return account;
-                var checkout = gateway.checkout(account.checkoutId());
-                if (!checkout.complete() || !subscriptionId.equals(checkout.subscriptionId())) return account;
+                if (linking == null || !linkingCheckoutId.equals(account.checkoutId())
+                        || !linking.complete() || !subscriptionId.equals(linking.subscriptionId())) return account;
             }
-            // Fetch inside the row lock: delayed events cannot overwrite a newer Stripe state.
-            return apply(account, gateway.subscription(subscriptionId));
+            return apply(account, current);
         });
         return Optional.of(updated);
     }
@@ -235,15 +243,7 @@ public class SubscriptionService {
             throw new IllegalStateException("Billing is temporarily unavailable. Please try again shortly.");
         }
         var updated = gateway.cancelAtPeriodEnd(existing.subscriptionId());
-        if (updated != null) {
-            billing.updateLocked(tenant, account -> account.subscribed(
-                    updated.customerId() != null ? updated.customerId() : account.customerId(),
-                    updated.id() != null ? updated.id() : account.subscriptionId(),
-                    updated.status() != null ? updated.status() : account.status(),
-                    updated.periodEnd() > 0 ? updated.periodEnd() : account.periodEnd(),
-                    updated.trialEnd() > 0 ? updated.trialEnd() : account.stripeTrialEnd(),
-                    updated.cancelAtPeriodEnd()));
-        }
+        storeGatewayState(tenant, updated);
     }
     /**
      * Prevents renewals or trial-end charges while a location is hidden during its undo window
@@ -288,15 +288,7 @@ public class SubscriptionService {
             throw new IllegalStateException("Billing is temporarily unavailable. Please try again shortly.");
         }
         var updated = gateway.resumeAtPeriodEnd(existing.subscriptionId());
-        if (updated != null) {
-            billing.updateLocked(tenant, account -> account.subscribed(
-                    updated.customerId() != null ? updated.customerId() : account.customerId(),
-                    updated.id() != null ? updated.id() : account.subscriptionId(),
-                    updated.status() != null ? updated.status() : account.status(),
-                    updated.periodEnd() > 0 ? updated.periodEnd() : account.periodEnd(),
-                    updated.trialEnd() > 0 ? updated.trialEnd() : account.stripeTrialEnd(),
-                    updated.cancelAtPeriodEnd()));
-        }
+        storeGatewayState(tenant, updated);
     }
     private BillingAccount apply(BillingAccount account, SubscriptionGateway.Subscription sub) {
         if (!account.tenantId().equals(sub.tenant()) || !account.owner().equals(sub.owner())
@@ -304,7 +296,14 @@ public class SubscriptionService {
                 || !STATES.contains(sub.status()) || sub.customerId() == null
                 || (account.customerId() != null && !account.customerId().equals(sub.customerId())))
             throw new IllegalArgumentException("Subscription does not match this restaurant and plan.");
-        return account.subscribed(sub.customerId(), sub.id(), sub.status(), sub.periodEnd(), sub.trialEnd(), sub.cancelAtPeriodEnd());
+        return trackPastDue(account,
+                account.subscribed(sub.customerId(), sub.id(), sub.status(), sub.periodEnd(), sub.trialEnd(), sub.cancelAtPeriodEnd()));
+    }
+    /** J65: remembers when a renewal first failed (past_due); any other state clears it. */
+    private BillingAccount trackPastDue(BillingAccount before, BillingAccount after) {
+        if (!"past_due".equals(after.status())) return after.pastDueSince() == null ? after : after.withPastDueSince(null);
+        Instant since = "past_due".equals(before.status()) && before.pastDueSince() != null ? before.pastDueSince() : clock.instant();
+        return after.withPastDueSince(since);
     }
     private static void requireOwner(BillingAccount account, String owner) {
         if (owner == null || !owner.equals(account.owner())) throw new IllegalArgumentException("You do not own this location.");
@@ -337,13 +336,13 @@ public class SubscriptionService {
     }
     private void storeGatewayState(String tenant, SubscriptionGateway.Subscription updated) {
         if (updated == null) return;
-        billing.updateLocked(tenant, account -> account.subscribed(
+        billing.updateLocked(tenant, account -> trackPastDue(account, account.subscribed(
                 updated.customerId() != null ? updated.customerId() : account.customerId(),
                 updated.id() != null ? updated.id() : account.subscriptionId(),
                 updated.status() != null ? updated.status() : account.status(),
                 updated.periodEnd() > 0 ? updated.periodEnd() : account.periodEnd(),
                 updated.trialEnd() > 0 ? updated.trialEnd() : account.stripeTrialEnd(),
-                updated.cancelAtPeriodEnd()));
+                updated.cancelAtPeriodEnd())));
     }
     public void updateTenantPlan(String tenantId, String owner, String plan) {
         var existing = account(tenantId, owner);

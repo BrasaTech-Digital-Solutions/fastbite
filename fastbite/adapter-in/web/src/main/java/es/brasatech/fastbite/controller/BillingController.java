@@ -60,6 +60,11 @@ public class BillingController {
                     ? subscriptions.findNifTrialForTenant(tenant).orElse(null)
                     : null;
             model.addAttribute("billing", account);
+            if (account.inPastDueGrace(clock.instant())) {
+                // J65: orders stay open until this date, then pause.
+                model.addAttribute("pastDueGraceEndsAt", java.time.format.DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm")
+                        .withZone(java.time.ZoneId.of(ordersTimeZone)).format(account.pastDueGraceEndsAt()));
+            }
             model.addAttribute("billingStatusLabel", OwnerWorkspaceController.localizedBillingStatus(account,
                     pendingNifTrial, LocaleContextHolder.getLocale(), messages, clock, ordersTimeZone));
             if (account.trialEndsAt() != null) {

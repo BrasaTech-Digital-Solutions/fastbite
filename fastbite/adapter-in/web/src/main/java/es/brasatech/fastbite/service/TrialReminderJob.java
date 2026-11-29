@@ -67,8 +67,8 @@ public class TrialReminderJob {
         this(billing, outbox, environment, inProcess, clock, nifTrials, "Europe/Madrid");
     }
 
-    @Scheduled(initialDelayString = "${fastbite.trial.reminder-delay:PT10M}",
-            fixedDelayString = "${fastbite.trial.reminder-delay:PT1H}")
+    @Scheduled(initialDelayString = "${fastbite.trial.reminder-initial-delay:PT10M}",
+            fixedDelayString = "${fastbite.trial.reminder-interval:PT1H}")
     public void checkTrialReminders() {
         if (!inProcess) {
             return;
