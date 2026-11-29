@@ -58,14 +58,9 @@ public class SandboxOwnerDeletionSyncService {
         String cleanOwner = ownerUsername.strip();
         Instant now = clock.instant();
         if (pendingPort == null) {
-            try {
-                sandboxLink.propagateOwnerDeletion(cleanOwner, action, eraseAfter, 0L);
-                return true;
-            } catch (RuntimeException e) {
-                log.warn("Could not propagate owner deletion {} for {} to sandbox: {}",
-                        action, cleanOwner, e.getMessage());
-                return false;
-            }
+            log.warn("Cannot propagate owner deletion {} for {} to sandbox: pending sync queue is unavailable",
+                    action, cleanOwner);
+            return false;
         }
         // Always route through the queue + DB-assigned seq + claim token so concurrent updates are never lost.
         long storedSeq = pendingPort.enqueue(cleanOwner, action, eraseAfter, null, now, now);

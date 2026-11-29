@@ -277,6 +277,18 @@ class OwnerDeletionServiceTest {
     }
 
     @Test
+    void propagateWithoutPendingQueueSkipsDispatchAndReturnsFalse() {
+        PlatformEnvironment prod = new PlatformEnvironment("production");
+        PlatformLink linkedProd = new PlatformLink(prod, "https://sandbox.example", "", "0123456789abcdef0123456789abcdef", false);
+        SandboxOwnerDeletionSyncService noQueueSync =
+                new SandboxOwnerDeletionSyncService(prod, linkedProd, sandboxLink, null, clock);
+
+        assertThat(noQueueSync.propagate("alice", PendingSandboxOwnerDeletionPort.Action.HIDE, NOW.plus(7, ChronoUnit.DAYS)))
+                .isFalse();
+        verify(sandboxLink, never()).propagateOwnerDeletion(any(), any(), any(), anyLong());
+    }
+
+    @Test
     void tenantSignupServiceBlocksAdditionalLocationWhileOwnerDeletionPending() {
         TenantSignupService signupService = new TenantSignupService(
                 mock(TenantProvisionerPort.class),
