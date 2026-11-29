@@ -131,6 +131,7 @@ public class TenantRegistrationJdbcAdapter implements TenantRegistrationPort {
                         fullName.strip(), username);
             }
             if (hasLang) {
+                // public.users.account_language is VARCHAR(2) (V29__Account_security.sql), storing FastBite's 2-letter locale (en/es/pt).
                 String cleanLang = language.strip().toLowerCase(Locale.ROOT);
                 if (cleanLang.length() > 2) {
                     cleanLang = cleanLang.substring(0, 2);

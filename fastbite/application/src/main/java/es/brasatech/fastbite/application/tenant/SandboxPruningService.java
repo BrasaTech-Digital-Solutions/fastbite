@@ -477,7 +477,11 @@ public class SandboxPruningService {
             return false;
         } finally {
             heartbeat.cancel(false);
-            store.releaseWake(clean, wakeToken);
+            try {
+                store.releaseWake(clean, wakeToken);
+            } catch (RuntimeException e) {
+                log.warn("Could not release sync wake lock for '{}': {}", clean, e.getMessage());
+            }
             if (tempBundle != null) {
                 try {
                     Files.deleteIfExists(tempBundle);

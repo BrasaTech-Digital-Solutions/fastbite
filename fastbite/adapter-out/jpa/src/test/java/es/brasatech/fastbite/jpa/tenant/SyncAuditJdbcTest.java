@@ -105,4 +105,43 @@ class SyncAuditJdbcTest {
         sess.markDone("ana");
         assertThat(sess.due(t0.plusSeconds(1000), 10)).isEmpty();
     }
+
+    @Test
+    void claimSyncWakeEnforcesLiveLeaseExpiryReleaseActiveClaimAndSleepingState() throws Exception {
+        JdbcDataSource ds = freshDb("claim_sync_wake");
+        Instant t0 = Instant.parse("2026-07-01T12:00:00Z");
+        try (Connection c = ds.getConnection();
+             PreparedStatement ps = c.prepareStatement(
+                     "INSERT INTO public.tenant_locations (id, owner_username, tenant_id, plan) "
+                             + "VALUES ('loc1', 'ana', 'bistro', 'FREE')")) {
+            ps.executeUpdate();
+        }
+
+        SandboxPruningJdbcAdapter pruning = new SandboxPruningJdbcAdapter(ds);
+        pruning.recordLogin("bistro", t0.minusSeconds(60));
+
+        // 1. First claim succeeds; second claim fails while lease is live
+        assertThat(pruning.claimSyncWake("bistro", "wake-1", t0, t0.plusSeconds(180))).isTrue();
+        assertThat(pruning.claimSyncWake("bistro", "wake-2", t0.plusSeconds(10), t0.plusSeconds(190))).isFalse();
+
+        // 2. Claim succeeds after lease expiry
+        assertThat(pruning.claimSyncWake("bistro", "wake-2", t0.plusSeconds(180), t0.plusSeconds(360))).isTrue();
+
+        // 3. Claim succeeds immediately after releaseWake
+        pruning.releaseWake("bistro", "wake-2");
+        assertThat(pruning.claimSyncWake("bistro", "wake-3", t0.plusSeconds(181), t0.plusSeconds(361))).isTrue();
+        pruning.releaseWake("bistro", "wake-3");
+
+        // 4. Row with an active pruning claim_token cannot be claimed for sync wake
+        Instant tClaim = t0.plusSeconds(400);
+        List<String> claimed = pruning.claimBatch("prune-1", tClaim, tClaim.plusSeconds(300), tClaim.minusSeconds(60), 10);
+        assertThat(claimed).containsExactly("bistro");
+        assertThat(pruning.claimSyncWake("bistro", "wake-4", tClaim.plusSeconds(5), tClaim.plusSeconds(185))).isFalse();
+
+        // 5. Sleeping row (dropped_at set) cannot be claimed via claimSyncWake
+        assertThat(pruning.markLiveDropped("bistro", t0.minusSeconds(60), tClaim.plusSeconds(10),
+                tClaim.plusSeconds(10), tClaim.plusSeconds(10), "prune-1")).isTrue();
+        pruning.releaseClaim("bistro", "prune-1");
+        assertThat(pruning.claimSyncWake("bistro", "wake-5", tClaim.plusSeconds(20), tClaim.plusSeconds(200))).isFalse();
+    }
 }

@@ -221,6 +221,60 @@ class SyncAuditWebTest {
     }
 
     @Test
+    void productionSetupHashChecksModeSignatureVersionLocationAndOwnership() {
+        PlatformLink linkedProd = new PlatformLink(PROD, "https://sandbox.example", "", SECRET, false);
+        PlatformLink standaloneProd = new PlatformLink(PROD, "", "", "", true);
+        PlatformLink linkedSandbox = new PlatformLink(SANDBOX, "https://prod.example", "", SECRET, false);
+        TenantLocationService locations = mock(TenantLocationService.class);
+        TenantBackupRestorePort backups = mock(TenantBackupRestorePort.class);
+
+        when(locations.getLocation("bistro")).thenReturn(Optional.of(loc("1", "ana", "bistro")));
+        when(locations.getLocation("missing")).thenReturn(Optional.empty());
+        when(locations.isOwnerOf("ana", "bistro")).thenReturn(true);
+        when(locations.isOwnerOf("bob", "bistro")).thenReturn(false);
+        when(backups.computeProductionBundleHash("bistro")).thenReturn("hash-abc");
+
+        LinkController prodController = new LinkController(
+                PROD, linkedProd, mock(LinkedLocationService.class),
+                mock(PasswordEncoder.class), JSON, VERSION, locations, mock(ProductService.class),
+                backups, null, null, null, null, null, null, FIXED_CLOCK, "Europe/Madrid");
+        LinkController standaloneController = new LinkController(
+                PROD, standaloneProd, mock(LinkedLocationService.class),
+                mock(PasswordEncoder.class), JSON, VERSION, locations, mock(ProductService.class),
+                backups, null, null, null, null, null, null, FIXED_CLOCK, "Europe/Madrid");
+        LinkController sandboxController = new LinkController(
+                SANDBOX, linkedSandbox, mock(LinkedLocationService.class),
+                mock(PasswordEncoder.class), JSON, VERSION, locations, mock(ProductService.class),
+                backups, null, null, null, null, null, null, FIXED_CLOCK, "Europe/Madrid");
+
+        byte[] anaBody = "{\"tenantId\":\"bistro\",\"ownerUsername\":\"ana\"}".getBytes(StandardCharsets.UTF_8);
+        String anaSig = LinkSignature.header(SECRET, T0, anaBody);
+        // 1. unsigned -> 401
+        assertThat(prodController.productionSetupHash(anaBody, null, VERSION).getStatusCode())
+                .isEqualTo(HttpStatus.UNAUTHORIZED);
+        // 2. wrong version -> 409
+        assertThat(prodController.productionSetupHash(anaBody, anaSig, "0.0.0").getStatusCode())
+                .isEqualTo(HttpStatus.CONFLICT);
+        // 3. not linked production -> 404 (standalone production & linked sandbox)
+        assertThat(standaloneController.productionSetupHash(anaBody, anaSig, VERSION).getStatusCode())
+                .isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(sandboxController.productionSetupHash(anaBody, anaSig, VERSION).getStatusCode())
+                .isEqualTo(HttpStatus.NOT_FOUND);
+        // 4. unknown location -> 404
+        byte[] missingBody = "{\"tenantId\":\"missing\",\"ownerUsername\":\"ana\"}".getBytes(StandardCharsets.UTF_8);
+        assertThat(prodController.productionSetupHash(missingBody, LinkSignature.header(SECRET, T0, missingBody), VERSION)
+                .getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        // 5. other owner -> 403
+        byte[] bobBody = "{\"tenantId\":\"bistro\",\"ownerUsername\":\"bob\"}".getBytes(StandardCharsets.UTF_8);
+        assertThat(prodController.productionSetupHash(bobBody, LinkSignature.header(SECRET, T0, bobBody), VERSION)
+                .getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        // 6. valid signed request -> 200 with bundleHash
+        var ok = prodController.productionSetupHash(anaBody, anaSig, VERSION);
+        assertThat(ok.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(ok.getBody()).containsEntry("bundleHash", "hash-abc");
+    }
+
+    @Test
     void stripeWebhookIgnoresSubscriptionEventsInSandboxAndPasswordRecoveryGuardsLinkedSandbox() throws Exception {
         StripeService stripeService = mock(StripeService.class);
         SubscriptionService subscriptions = mock(SubscriptionService.class);
