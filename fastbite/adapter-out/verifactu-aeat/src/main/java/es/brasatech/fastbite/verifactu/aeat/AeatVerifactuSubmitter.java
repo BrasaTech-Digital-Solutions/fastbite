@@ -238,13 +238,14 @@ public class AeatVerifactuSubmitter implements VerifactuSubmitter {
     private boolean allowed(Submission submission, boolean production, VerifactuSystem system) {
         VerifactuRecord record = submission.record();
         String nif = record.issuerNif();
+        // The producer's own invoices first: in either environment no issuers list or authorisation applies
+        if (system != null && system.producersOwnInvoices() && nif != null && nif.equals(system.producerNif())) {
+            return true;
+        }
         if (!production) {
             return issuers.isEmpty() || issuers.contains(nif);
         }
         if (issuers.contains(nif)) {
-            return true;
-        }
-        if (system != null && system.producersOwnInvoices() && nif != null && nif.equals(system.producerNif())) {
             return true;
         }
         Instant issuedAt = issuedAt(submission);

@@ -217,6 +217,9 @@ fastbite:
       issuer-address: ${BRASATECH_ADDRESS:}
       series-prefix: FB
       corrective-prefix: FBR
+      # J71: while production-enabled is off (AEAT test environment) invoices use these series instead
+      test-series-prefix: FBT
+      test-corrective-prefix: FBRT
       description: Suscripción FastBite - plan Restaurante
       operation-description: Suscripción al software de restauración FastBite
       # Used when Stripe has no tax data: the amount paid is read as VAT included at this rate

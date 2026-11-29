@@ -132,24 +132,35 @@ public class BrasatechInvoiceJdbcAdapter implements BrasatechInvoiceStore {
         requireTransaction();
         BrasatechInvoice.Party to = invoice.recipient();
         BrasatechInvoice.Correction corrects = invoice.corrects();
-        try {
-            jdbc.update("INSERT INTO public.brasatech_invoices (" + COLUMNS + ", created_at) VALUES "
-                            + "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    invoice.id(), invoice.sourceId(), invoice.stripeInvoiceId(), invoice.invoiceType(), invoice.series(),
-                    invoice.number(), invoice.fullNumber(), Timestamp.valueOf(invoice.issuedAt().toLocalDateTime()),
-                    invoice.issuedAt().getOffset().getId(), invoice.tenantId(), invoice.ownerUsername(),
-                    invoice.issuer().nif(), invoice.issuer().name(), invoice.issuer().address(),
-                    to == null ? null : to.nif(), to == null ? null : to.name(), to == null ? null : to.address(),
-                    cut(invoice.simplifiedReason(), 200), cut(invoice.description(), 200), date(invoice.periodStart()),
-                    date(invoice.periodEnd()), invoice.baseCents(), invoice.vatCents(), invoice.totalCents(),
-                    invoice.vatRate(), invoice.vatAssumed(), invoice.currency(),
-                    corrects == null ? null : corrects.invoiceId(), corrects == null ? null : corrects.fullNumber(),
-                    corrects == null ? null : date(corrects.issuedOn()), corrects == null ? null : corrects.invoiceType(),
-                    corrects == null ? null : cut(corrects.reason(), 200), invoice.testEnvironment(),
-                    Timestamp.from(createdAt));
-        } catch (DuplicateKeyException duplicate) {
-            throw new AlreadyIssuedException(invoice.sourceId());
-        }
+        // A savepoint keeps the transaction usable after a duplicate key (PostgreSQL aborts it otherwise),
+        // so the duplicate can be told apart: the same Stripe source again, or a real numbering fault
+        jdbc.execute((org.springframework.jdbc.core.ConnectionCallback<Void>) connection -> {
+            java.sql.Savepoint savepoint = connection.setSavepoint();
+            try {
+                jdbc.update("INSERT INTO public.brasatech_invoices (" + COLUMNS + ", created_at) VALUES "
+                                + "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        invoice.id(), invoice.sourceId(), invoice.stripeInvoiceId(), invoice.invoiceType(), invoice.series(),
+                        invoice.number(), invoice.fullNumber(), Timestamp.valueOf(invoice.issuedAt().toLocalDateTime()),
+                        invoice.issuedAt().getOffset().getId(), invoice.tenantId(), invoice.ownerUsername(),
+                        invoice.issuer().nif(), invoice.issuer().name(), invoice.issuer().address(),
+                        to == null ? null : to.nif(), to == null ? null : to.name(), to == null ? null : to.address(),
+                        cut(invoice.simplifiedReason(), 200), cut(invoice.description(), 200), date(invoice.periodStart()),
+                        date(invoice.periodEnd()), invoice.baseCents(), invoice.vatCents(), invoice.totalCents(),
+                        invoice.vatRate(), invoice.vatAssumed(), invoice.currency(),
+                        corrects == null ? null : corrects.invoiceId(), corrects == null ? null : corrects.fullNumber(),
+                        corrects == null ? null : date(corrects.issuedOn()), corrects == null ? null : corrects.invoiceType(),
+                        corrects == null ? null : cut(corrects.reason(), 200), invoice.testEnvironment(),
+                        Timestamp.from(createdAt));
+                connection.releaseSavepoint(savepoint);
+            } catch (DuplicateKeyException duplicate) {
+                connection.rollback(savepoint);
+                if (findBySource(invoice.sourceId()).isPresent()) {
+                    throw new AlreadyIssuedException(invoice.sourceId());
+                }
+                throw duplicate;
+            }
+            return null;
+        });
     }
 
     @Override
@@ -256,6 +267,35 @@ public class BrasatechInvoiceJdbcAdapter implements BrasatechInvoiceStore {
         return jdbc.update("UPDATE public.stripe_unmatched_invoices SET assigned_tenant_id = ?, assigned_by = ?, "
                         + "assigned_at = ?, brasatech_invoice_id = ? WHERE invoice_id = ? AND assigned_at IS NULL",
                 tenantId, admin, Timestamp.from(at), invoiceId, stripeInvoiceId) == 1;
+    }
+
+    @Override
+    public boolean addPendingCorrection(String stripeInvoiceId, PendingCorrection change, Instant at) {
+        requireTransaction();
+        Integer seen = jdbc.queryForObject("SELECT COUNT(*) FROM public.brasatech_pending_corrections WHERE source_id = ?",
+                Integer.class, change.sourceId());
+        if (seen != null && seen > 0) {
+            return false;
+        }
+        jdbc.update("INSERT INTO public.brasatech_pending_corrections (source_id, stripe_invoice_id, kind, total_cents, "
+                        + "refund_cents, created_at) VALUES (?, ?, ?, ?, ?, ?)", change.sourceId(), stripeInvoiceId,
+                change.kind(), change.totalCents(), change.refundCents(), Timestamp.from(at));
+        return true;
+    }
+
+    @Override
+    public List<PendingCorrection> pendingCorrections(String stripeInvoiceId) {
+        return jdbc.query("SELECT source_id, kind, total_cents, refund_cents FROM public.brasatech_pending_corrections "
+                        + "WHERE stripe_invoice_id = ? AND applied_at IS NULL ORDER BY created_at, id",
+                (rs, n) -> new PendingCorrection(rs.getString(1), rs.getString(2), rs.getLong(3), rs.getLong(4)),
+                stripeInvoiceId);
+    }
+
+    @Override
+    public void markPendingApplied(String sourceId, Instant at) {
+        requireTransaction();
+        jdbc.update("UPDATE public.brasatech_pending_corrections SET applied_at = ? WHERE source_id = ?",
+                Timestamp.from(at), sourceId);
     }
 
     @Override

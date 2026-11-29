@@ -2,7 +2,6 @@ package es.brasatech.fastbite.application.billing;
 
 import es.brasatech.fastbite.application.fiscal.FiscalProfileService;
 import es.brasatech.fastbite.application.fiscal.FiscalTicketRepository;
-import es.brasatech.fastbite.application.mail.AccountMailOutboxService;
 import es.brasatech.fastbite.application.platform.PlatformEnvironment;
 import es.brasatech.fastbite.application.tenant.SubscriptionInvoicePaidPort;
 import es.brasatech.fastbite.application.tenant.TenantLocationService;
@@ -46,7 +45,6 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Consumer;
-import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
@@ -71,6 +69,10 @@ public class BrasatechInvoiceService implements SubscriptionInvoicePaidPort, es.
     static final String INSTALLATION = "brasatech";
     public static final String REASON_NO_LOCATION = "NO_LOCATION";
     public static final String REASON_FISCAL_DATA = "FISCAL_DATA_REQUIRED";
+    /** J71: a live Stripe key while records still go to the AEAT test environment: nothing is issued. */
+    public static final String HOLD_LIVE_KEY = "LIVE_KEY_TEST_AEAT";
+    /** Brasatech's own details (NIF, legal name, address) are incomplete: nothing is issued. */
+    public static final String HOLD_ISSUER = "ISSUER_INCOMPLETE";
 
     private static final Logger log = LoggerFactory.getLogger(BrasatechInvoiceService.class);
 
@@ -82,8 +84,8 @@ public class BrasatechInvoiceService implements SubscriptionInvoicePaidPort, es.
     private final VerifactuService engine;
     private final VerifactuSubmitter submitter;
     private final Clock clock;
+    private final String holdReason;
     private ObjectProvider<BrasatechInvoicePdfRenderer> pdfRenderer;
-    private ObjectProvider<AccountMailOutboxService> mailOutbox;
 
     @Autowired
     public BrasatechInvoiceService(BrasatechInvoiceStore store, FiscalProfileService fiscalProfiles,
@@ -100,12 +102,17 @@ public class BrasatechInvoiceService implements SubscriptionInvoicePaidPort, es.
             @Value("${fastbite.brasatech.invoices.default-vat-rate:21}") BigDecimal defaultVatRate,
             @Value("${fastbite.brasatech.invoices.simplified-limit-cents:40000}") long simplifiedLimitCents,
             @Value("${fastbite.brasatech.invoices.time-zone:Europe/Madrid}") String zone,
-            @Value("${fastbite.verifactu.aeat.production-enabled:false}") boolean productionEnabled) {
+            @Value("${fastbite.verifactu.aeat.production-enabled:false}") boolean productionEnabled,
+            @Value("${fastbite.brasatech.invoices.test-series-prefix:FBT}") String testSeriesPrefix,
+            @Value("${fastbite.brasatech.invoices.test-corrective-prefix:FBRT}") String testCorrectivePrefix,
+            @Value("${stripe.secret.key:}") String stripeSecretKey) {
         this(store, fiscalProfiles, locations, environment, submitter, system, clock, new BrasatechInvoiceSettings(
                 clean(issuerNif), clean(issuerName),
                 issuerAddress == null || issuerAddress.isBlank() ? clean(legalAddress) : clean(issuerAddress),
                 seriesPrefix, correctivePrefix, description, operationDescription, defaultVatRate,
-                simplifiedLimitCents, ZoneId.of(zone), productionEnabled));
+                simplifiedLimitCents, ZoneId.of(zone), productionEnabled, testSeriesPrefix, testCorrectivePrefix,
+                // Only the prefix is looked at; the key is not kept
+                stripeSecretKey != null && (stripeSecretKey.startsWith("sk_live_") || stripeSecretKey.startsWith("rk_live_"))));
     }
 
     public BrasatechInvoiceService(BrasatechInvoiceStore store, FiscalProfileService fiscalProfiles,
@@ -118,6 +125,19 @@ public class BrasatechInvoiceService implements SubscriptionInvoicePaidPort, es.
         this.submitter = Objects.requireNonNull(submitter, "submitter");
         this.clock = clock == null ? Clock.systemUTC() : clock;
         this.settings = Objects.requireNonNull(settings, "settings");
+        String producerNif = clean(system.producerNif());
+        if (producerNif != null && settings.issuerNif() != null && !producerNif.equals(settings.issuerNif())) {
+            // Its own invoices are sent with the producer's certificate, in the producer's name
+            throw new IllegalStateException("fastbite.brasatech.invoices.issuer-nif must be the VERI*FACTU producer NIF "
+                    + "(VERIFACTU_PRODUCER_NIF)");
+        }
+        this.holdReason = environment.production() ? holdReason(settings) : null;
+        if (holdReason != null) {
+            log.warn("Brasatech invoices are on hold ({}): paid Stripe invoices are kept for an admin until it is fixed. {}",
+                    holdReason, HOLD_LIVE_KEY.equals(holdReason)
+                            ? "STRIPE_SECRET_KEY is a live key while VERIFACTU_PRODUCTION_ENABLED is off."
+                            : "Set Brasatech's NIF, legal name and address (BRASATECH_ADDRESS).");
+        }
         // The same software and producer, describing Brasatech's own operation
         VerifactuSystem own = system.forProducersOwnInvoices(settings.operationDescription());
         this.engine = new VerifactuService(store.records(), new InvoiceTickets(), submitter, own,
@@ -129,13 +149,24 @@ public class BrasatechInvoiceService implements SubscriptionInvoicePaidPort, es.
         this.pdfRenderer = pdfRenderer;
     }
 
-    @Autowired(required = false)
-    public void setMailOutbox(ObjectProvider<AccountMailOutboxService> mailOutbox) {
-        this.mailOutbox = mailOutbox;
-    }
-
     public BrasatechInvoiceSettings settings() {
         return settings;
+    }
+
+    /** Why no invoice can be issued now (shown in the admin console), or null. */
+    public String holdReason() {
+        return holdReason;
+    }
+
+    private static String holdReason(BrasatechInvoiceSettings settings) {
+        if (settings.liveStripeKey() && !settings.productionEnabled()) {
+            return HOLD_LIVE_KEY;
+        }
+        if (clean(settings.issuerNif()) == null || clean(settings.issuerName()) == null
+                || clean(settings.issuerAddress()) == null) {
+            return HOLD_ISSUER;
+        }
+        return null;
     }
 
     // ----- invoices -----
@@ -162,12 +193,18 @@ public class BrasatechInvoiceService implements SubscriptionInvoicePaidPort, es.
      *         not be issued and was kept for an admin
      */
     Optional<BrasatechInvoice> issue(SubscriptionInvoicePaidEvent event, Consumer<BrasatechInvoice> inTransaction) {
+        if (holdReason != null) {
+            log.warn("Stripe invoice {} kept for an admin: Brasatech invoices are on hold ({})", event.invoiceId(), holdReason);
+            store.keepUnmatched(event, holdReason, clock.instant());
+            return Optional.empty();
+        }
         if (!"eur".equalsIgnoreCase(event.currency())) {
             log.warn("Stripe invoice {} is in {}, not EUR: kept for an admin", event.invoiceId(), event.currency());
             store.keepUnmatched(event, "CURRENCY", clock.instant());
             return Optional.empty();
         }
-        // Read before the transaction: the location's schema is another connection
+        // Read before the transaction (the location's schema is another connection). A failure to read it
+        // fails the call before any number is taken, so Stripe delivers the event again.
         Recipient recipient = recipientOf(event.tenantId());
         BrasatechVat.Amounts amounts = BrasatechVat.fromStripe(event.totalCents(), event.taxCents(),
                 settings.defaultVatRate());
@@ -184,9 +221,10 @@ public class BrasatechInvoiceService implements SubscriptionInvoicePaidPort, es.
         }
         Instant now = clock.instant();
         OffsetDateTime issuedAt = now.atZone(settings.zone()).toOffsetDateTime().truncatedTo(ChronoUnit.SECONDS);
+        boolean test = !settings.productionEnabled();
         try {
             BrasatechInvoice issued = store.transactions().execute(status -> {
-                String series = settings.series(issuedAt.getYear());
+                String series = settings.series(issuedAt.getYear(), test);
                 int number = store.nextNumber(series);
                 BrasatechInvoice invoice = new BrasatechInvoice(UUID.randomUUID().toString(), event.invoiceId(),
                         event.invoiceId(), type, series, number, BrasatechInvoiceSettings.fullNumber(series, number),
@@ -194,8 +232,7 @@ public class BrasatechInvoiceService implements SubscriptionInvoicePaidPort, es.
                         recipient.complete() ? recipient.party() : null,
                         recipient.complete() ? null : recipient.missing(), description(event),
                         date(event.periodStart()), date(event.periodEnd()), amounts.baseCents(), amounts.vatCents(),
-                        amounts.totalCents(), amounts.rate(), amounts.assumed(), "EUR", null,
-                        !settings.productionEnabled());
+                        amounts.totalCents(), amounts.rate(), amounts.assumed(), "EUR", null, test);
                 store.insert(invoice, now);
                 engine.record(ticket(invoice));
                 store.enqueueMail(invoice, now);
@@ -206,7 +243,7 @@ public class BrasatechInvoiceService implements SubscriptionInvoicePaidPort, es.
             });
             log.info("Brasatech issued {} ({}) for Stripe invoice {} of {}: {} €", issued.fullNumber(),
                     issued.invoiceType(), event.invoiceId(), event.tenantId(), issued.total());
-            deliverNow(issued);
+            // Its PDF is rendered and emailed by the outbox job, never in this (webhook) request
             return Optional.of(issued);
         } catch (BrasatechInvoiceStore.AlreadyIssuedException duplicate) {
             // Another delivery issued it at the same moment; this one was rolled back with its number
@@ -236,11 +273,9 @@ public class BrasatechInvoiceService implements SubscriptionInvoicePaidPort, es.
         if (!environment.production() || blank(stripeInvoiceId) || amountRefundedCents <= 0) {
             return Optional.empty();
         }
-        String source = "refund:" + Objects.toString(chargeId, "") + ":" + amountRefundedCents;
-        return correct(stripeInvoiceId, source, "Devolución del cobro", state -> state.chargeRefundedCents() >= amountRefundedCents
-                ? state
-                : new BrasatechInvoiceStore.RefundState(state.invoice(), amountRefundedCents,
-                        state.creditNoteRefundCents(), state.creditNoteTotalCents()));
+        String source = refundSource(chargeId, amountRefundedCents);
+        return correct(stripeInvoiceId, new BrasatechInvoiceStore.PendingCorrection(source,
+                BrasatechInvoiceStore.PendingCorrection.CHARGE, amountRefundedCents, amountRefundedCents));
     }
 
     /**
@@ -254,85 +289,117 @@ public class BrasatechInvoiceService implements SubscriptionInvoicePaidPort, es.
         if (!environment.production() || blank(stripeInvoiceId) || blank(creditNoteId) || totalCents <= 0) {
             return Optional.empty();
         }
-        Instant now = clock.instant();
-        return correct(stripeInvoiceId, creditNoteId, "Nota de crédito", state -> {
-            if (!store.addCreditNote(creditNoteId, state.invoice().id(), totalCents, Math.max(0, refundCents), now)) {
-                return null;
-            }
-            return new BrasatechInvoiceStore.RefundState(state.invoice(), state.chargeRefundedCents(),
-                    state.creditNoteRefundCents() + Math.max(0, Math.min(refundCents, totalCents)),
-                    state.creditNoteTotalCents() + totalCents);
-        });
+        return correct(stripeInvoiceId, new BrasatechInvoiceStore.PendingCorrection(creditNoteId,
+                BrasatechInvoiceStore.PendingCorrection.CREDIT_NOTE, totalCents, Math.max(0, Math.min(refundCents, totalCents))));
+    }
+
+    static String refundSource(String chargeId, long amountRefundedCents) {
+        return "refund:" + Objects.toString(chargeId, "") + ":" + amountRefundedCents;
     }
 
     /**
      * Brings an invoice's corrective invoices up to what Stripe has refunded and credited on it. The
      * two events of one refund with a credit note (charge.refunded and credit_note.created) can come
      * in either order: what was refunded through a credit note is counted once.
+     *
+     * <p>When Brasatech has not invoiced the Stripe invoice yet: if it waits for an admin (unmatched),
+     * the refund or credit note is kept with it and corrected right after the admin assigns it;
+     * otherwise this fails, so Stripe delivers the event again (invoice.paid may not be handled yet).
      */
-    private Optional<BrasatechInvoice> correct(String stripeInvoiceId, String sourceId, String reason,
-            Function<BrasatechInvoiceStore.RefundState, BrasatechInvoiceStore.RefundState> update) {
-        if (store.findBySource(sourceId).isPresent()) {
+    private Optional<BrasatechInvoice> correct(String stripeInvoiceId, BrasatechInvoiceStore.PendingCorrection change) {
+        if (store.findBySource(change.sourceId()).isPresent()) {
             return Optional.empty();
         }
         Instant now = clock.instant();
-        OffsetDateTime issuedAt = now.atZone(settings.zone()).toOffsetDateTime().truncatedTo(ChronoUnit.SECONDS);
         try {
             BrasatechInvoice corrective = store.transactions().execute(status -> {
                 var locked = store.lockForCorrection(stripeInvoiceId);
                 if (locked.isEmpty()) {
-                    log.warn("Refund or credit note {} for Stripe invoice {}: Brasatech has no invoice for it",
-                            sourceId, stripeInvoiceId);
+                    var waiting = store.findUnmatched(stripeInvoiceId).filter(unmatched -> !unmatched.assigned());
+                    if (waiting.isEmpty()) {
+                        throw new NotInvoicedYetException(stripeInvoiceId);
+                    }
+                    if (store.addPendingCorrection(stripeInvoiceId, change, now)) {
+                        log.info("Refund or credit note {} of Stripe invoice {} kept until an admin assigns the invoice",
+                                change.sourceId(), stripeInvoiceId);
+                    }
                     return null;
                 }
-                BrasatechInvoiceStore.RefundState state = update.apply(locked.get());
-                if (state == null) {
-                    return null;
-                }
-                store.saveRefundState(state);
-                BrasatechInvoice original = state.invoice();
-                List<BrasatechInvoice> earlier = store.correctionsOf(original.id());
-                long corrected = -earlier.stream().mapToLong(BrasatechInvoice::totalCents).sum();
-                long delta = state.correctedTarget() - corrected;
-                if (delta <= 0) {
-                    return null;
-                }
-                BrasatechVat.Amounts amounts;
-                if (corrected + delta == original.totalCents()) {
-                    // The last correction gives back exactly what is left, so the invoice comes to 0
-                    long baseLeft = original.baseCents() + earlier.stream().mapToLong(BrasatechInvoice::baseCents).sum();
-                    long vatLeft = original.vatCents() + earlier.stream().mapToLong(BrasatechInvoice::vatCents).sum();
-                    amounts = new BrasatechVat.Amounts(-baseLeft, -vatLeft, -delta, original.vatRate(), original.vatAssumed());
-                } else {
-                    amounts = BrasatechVat.correction(delta, original.baseCents(), original.vatCents(),
-                            original.vatRate(), original.vatAssumed());
-                }
-                String series = settings.correctiveSeries(issuedAt.getYear());
-                int number = store.nextNumber(series);
-                String type = original.simplified() ? BrasatechInvoice.CORRECTS_SIMPLIFIED : BrasatechInvoice.CORRECTS_FULL;
-                BrasatechInvoice invoice = new BrasatechInvoice(UUID.randomUUID().toString(), sourceId,
-                        original.stripeInvoiceId(), type, series, number,
-                        BrasatechInvoiceSettings.fullNumber(series, number), issuedAt, original.tenantId(),
-                        original.ownerUsername(), issuer(), original.recipient(), original.simplifiedReason(),
-                        original.description(), original.periodStart(), original.periodEnd(), amounts.baseCents(),
-                        amounts.vatCents(), amounts.totalCents(), amounts.rate(), amounts.assumed(), original.currency(),
-                        new BrasatechInvoice.Correction(original.id(), original.fullNumber(), original.issuedOn(),
-                                original.invoiceType(), reason),
-                        !settings.productionEnabled());
-                store.insert(invoice, now);
-                engine.record(ticket(invoice));
-                store.enqueueMail(invoice, now);
-                return invoice;
+                return correctLocked(locked.get(), change, now);
             });
             if (corrective == null) {
                 return Optional.empty();
             }
             log.info("Brasatech issued corrective invoice {} for {} ({} €)", corrective.fullNumber(),
                     corrective.corrects().fullNumber(), corrective.total());
-            deliverNow(corrective);
             return Optional.of(corrective);
         } catch (BrasatechInvoiceStore.AlreadyIssuedException duplicate) {
             return Optional.empty();
+        }
+    }
+
+    /** Applies one refund or credit note to an invoice locked by this transaction; the corrective invoice, or null. */
+    private BrasatechInvoice correctLocked(BrasatechInvoiceStore.RefundState locked,
+            BrasatechInvoiceStore.PendingCorrection change, Instant now) {
+        BrasatechInvoiceStore.RefundState state;
+        String reason;
+        if (BrasatechInvoiceStore.PendingCorrection.CHARGE.equals(change.kind())) {
+            reason = "Devolución del cobro";
+            state = locked.chargeRefundedCents() >= change.totalCents() ? locked
+                    : new BrasatechInvoiceStore.RefundState(locked.invoice(), change.totalCents(),
+                            locked.creditNoteRefundCents(), locked.creditNoteTotalCents());
+        } else {
+            reason = "Nota de crédito";
+            if (!store.addCreditNote(change.sourceId(), locked.invoice().id(), change.totalCents(), change.refundCents(), now)) {
+                return null;
+            }
+            state = new BrasatechInvoiceStore.RefundState(locked.invoice(), locked.chargeRefundedCents(),
+                    locked.creditNoteRefundCents() + change.refundCents(),
+                    locked.creditNoteTotalCents() + change.totalCents());
+        }
+        store.saveRefundState(state);
+        BrasatechInvoice original = state.invoice();
+        List<BrasatechInvoice> earlier = store.correctionsOf(original.id());
+        long corrected = -earlier.stream().mapToLong(BrasatechInvoice::totalCents).sum();
+        long delta = state.correctedTarget() - corrected;
+        if (delta <= 0) {
+            return null;
+        }
+        BrasatechVat.Amounts amounts;
+        if (corrected + delta == original.totalCents()) {
+            // The last correction gives back exactly what is left, so the invoice comes to 0
+            long baseLeft = original.baseCents() + earlier.stream().mapToLong(BrasatechInvoice::baseCents).sum();
+            long vatLeft = original.vatCents() + earlier.stream().mapToLong(BrasatechInvoice::vatCents).sum();
+            amounts = new BrasatechVat.Amounts(-baseLeft, -vatLeft, -delta, original.vatRate(), original.vatAssumed());
+        } else {
+            amounts = BrasatechVat.correction(delta, original.baseCents(), original.vatCents(),
+                    original.vatRate(), original.vatAssumed());
+        }
+        OffsetDateTime issuedAt = now.atZone(settings.zone()).toOffsetDateTime().truncatedTo(ChronoUnit.SECONDS);
+        // J71: a corrective invoice stays in its original's environment and series family
+        boolean test = original.testEnvironment();
+        String series = settings.correctiveSeries(issuedAt.getYear(), test);
+        int number = store.nextNumber(series);
+        String type = original.simplified() ? BrasatechInvoice.CORRECTS_SIMPLIFIED : BrasatechInvoice.CORRECTS_FULL;
+        BrasatechInvoice invoice = new BrasatechInvoice(UUID.randomUUID().toString(), change.sourceId(),
+                original.stripeInvoiceId(), type, series, number,
+                BrasatechInvoiceSettings.fullNumber(series, number), issuedAt, original.tenantId(),
+                original.ownerUsername(), issuer(), original.recipient(), original.simplifiedReason(),
+                original.description(), original.periodStart(), original.periodEnd(), amounts.baseCents(),
+                amounts.vatCents(), amounts.totalCents(), amounts.rate(), amounts.assumed(), original.currency(),
+                new BrasatechInvoice.Correction(original.id(), original.fullNumber(), original.issuedOn(),
+                        original.invoiceType(), reason),
+                test);
+        store.insert(invoice, now);
+        engine.record(ticket(invoice));
+        store.enqueueMail(invoice, now);
+        return invoice;
+    }
+
+    /** Brasatech has no invoice for a refunded Stripe invoice and no admin is waiting on it: Stripe retries. */
+    public static final class NotInvoicedYetException extends IllegalStateException {
+        public NotInvoicedYetException(String stripeInvoiceId) {
+            super("Brasatech has not invoiced Stripe invoice " + stripeInvoiceId + " yet; retry later");
         }
     }
 
@@ -364,8 +431,19 @@ public class BrasatechInvoiceService implements SubscriptionInvoicePaidPort, es.
             return existing.get();
         }
         return issue(event, invoice -> {
-            if (!store.markUnmatchedAssigned(stripeInvoiceId, location.tenantId(), admin, invoice.id(), clock.instant())) {
+            Instant now = clock.instant();
+            if (!store.markUnmatchedAssigned(stripeInvoiceId, location.tenantId(), admin, invoice.id(), now)) {
                 throw new IllegalStateException("This invoice was assigned already");
+            }
+            // Refunds and credit notes that came while it waited are corrected in the same transaction
+            for (BrasatechInvoiceStore.PendingCorrection change : store.pendingCorrections(stripeInvoiceId)) {
+                BrasatechInvoice corrective = correctLocked(store.lockForCorrection(stripeInvoiceId).orElseThrow(),
+                        change, now);
+                store.markPendingApplied(change.sourceId(), now);
+                if (corrective != null) {
+                    log.info("Brasatech issued corrective invoice {} for {} on assignment", corrective.fullNumber(),
+                            invoice.fullNumber());
+                }
             }
         }).orElseThrow(() -> new IllegalStateException("The invoice still cannot be issued: complete the location's "
                 + "fiscal details first"));
@@ -466,19 +544,6 @@ public class BrasatechInvoiceService implements SubscriptionInvoicePaidPort, es.
 
     // ----- helpers -----
 
-    private void deliverNow(BrasatechInvoice invoice) {
-        AccountMailOutboxService outbox = mailOutbox == null ? null : mailOutbox.getIfAvailable();
-        if (outbox == null) {
-            return;
-        }
-        try {
-            outbox.runForSubject(invoice.id());
-        } catch (RuntimeException e) {
-            // The outbox keeps it: the jobs send it on their next run
-            log.warn("Invoice email of {} not sent yet ({})", invoice.fullNumber(), e.getClass().getSimpleName());
-        }
-    }
-
     private BrasatechInvoice.Party issuer() {
         return new BrasatechInvoice.Party(settings.issuerNif(), settings.issuerName(), settings.issuerAddress());
     }
@@ -504,15 +569,10 @@ public class BrasatechInvoiceService implements SubscriptionInvoicePaidPort, es.
     }
 
     Recipient recipientOf(String tenantId) {
-        FiscalProfile profile;
-        try {
-            profile = tenantId == null || fiscalProfiles == null ? FiscalProfile.EMPTY
-                    : inTenant(tenantId, fiscalProfiles::get);
-        } catch (RuntimeException e) {
-            log.warn("Fiscal details of {} could not be read ({}); a simplified invoice is issued", tenantId,
-                    e.getClass().getSimpleName());
-            return new Recipient(null, "fiscal details unavailable");
-        }
+        // A read that fails (pool timeout, database down) is not "incomplete": it propagates, nothing is
+        // issued, and Stripe delivers the event again
+        FiscalProfile profile = tenantId == null || tenantId.isBlank() || fiscalProfiles == null ? FiscalProfile.EMPTY
+                : inTenant(tenantId, fiscalProfiles::get);
         if (profile == null) {
             profile = FiscalProfile.EMPTY;
         }

@@ -179,6 +179,18 @@ class AeatVerifactuSubmitterTest {
     }
 
     @Test
+    void brasatechsOwnRecordsReachTheTestEnvironmentWhateverTheIssuersList() {
+        var first = AeatFixtures.chain().get(0);
+        answer = AeatResponseTest.answer("Correcto", "60", AeatResponseTest.line(first.record().invoiceNumber(), "Correcto", null, null));
+
+        var sent = submitter(false, Set.of("12345678Z")).submit(SYSTEM.forProducersOwnInvoices("Suscripción FastBite"),
+                AeatFixtures.INSTALLATION, List.of(first), false);
+
+        assertThat(sent).hasSize(1);
+        assertThat(paths).containsExactly("/test");
+    }
+
+    @Test
     void productionStillAllowsExplicitIssuersOverrideWithoutDatabaseAuthorisation() {
         var first = AeatFixtures.chain().get(0);
         answer = AeatResponseTest.answer("Correcto", "60", AeatResponseTest.line(first.record().invoiceNumber(), "Correcto", null, null));

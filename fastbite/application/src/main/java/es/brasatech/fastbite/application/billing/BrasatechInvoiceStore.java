@@ -86,6 +86,32 @@ public interface BrasatechInvoiceStore {
     /** Keeps a paid invoice that could not be issued (such as one above the simplified limit), once. */
     void keepUnmatched(SubscriptionInvoicePaidEvent event, String reason, Instant at);
 
+    /**
+     * Keeps a refund or credit note of a Stripe invoice that waits for an admin, once per source id,
+     * in a transaction. It is corrected when the admin assigns the invoice.
+     *
+     * @return false when it was kept before
+     */
+    boolean addPendingCorrection(String stripeInvoiceId, PendingCorrection change, Instant at);
+
+    /** The refunds and credit notes kept for a Stripe invoice and not applied yet, oldest first. */
+    List<PendingCorrection> pendingCorrections(String stripeInvoiceId);
+
+    /** Marks a kept refund or credit note as applied, in a transaction. */
+    void markPendingApplied(String sourceId, Instant at);
+
+    /**
+     * A refund or credit note of a Stripe invoice.
+     *
+     * @param sourceId    the credit note id, or the refund key {@code refund:<charge>:<amount_refunded>}
+     * @param totalCents  CHARGE: everything refunded on the charge so far; CREDIT_NOTE: the credit note's total
+     * @param refundCents CREDIT_NOTE: the part refunded to the card
+     */
+    record PendingCorrection(String sourceId, String kind, long totalCents, long refundCents) {
+        public static final String CHARGE = "CHARGE";
+        public static final String CREDIT_NOTE = "CREDIT_NOTE";
+    }
+
     /** An invoice in a list, with the AEAT's answer to its latest VERI*FACTU record. */
     record Listed(BrasatechInvoice invoice, VerifactuStatus status, String error) {
 
