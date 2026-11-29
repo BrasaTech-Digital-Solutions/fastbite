@@ -49,6 +49,7 @@ public class UserDetailsServiceImpl implements UserDetailsService {
 
     @Override
     public UserDetails loadUserByUsername(String username) throws UsernameNotFoundException {
+        String lookup = username == null ? "" : username.trim();
         String tenantId = TenantContext.getCurrentTenant();
         if (tenantId != null && sandboxPruning != null && sandboxPruning.isSleeping(tenantId)) {
             SandboxPruningService.WakeResult wake = inPlatformSchema(() -> sandboxPruning.ensureAwake(tenantId, null));
@@ -57,30 +58,30 @@ public class UserDetailsServiceImpl implements UserDetailsService {
                 throw new UsernameNotFoundException("Sandbox is waking up: " + tenantId);
             }
         }
-        Optional<UserDto> platformUser = inPlatformSchema(() -> userService.findByUsername(username));
+        Optional<UserDto> platformUser = inPlatformSchema(() -> userService.findByUsername(lookup));
         // Preserve existing restaurant usernames, including legacy names containing @.
         if (platformUser.isEmpty() && tenantId != null) {
-            Optional<UserDto> staff = userService.findByUsername(username);
+            Optional<UserDto> staff = userService.findByUsername(lookup);
             if (staff.isPresent()) return toUserDetails(staff.get(), tenantId);
         }
         if (platformUser.isEmpty()) {
-            platformUser = inPlatformSchema(() -> userService.findByVerifiedEmail(username));
+            platformUser = inPlatformSchema(() -> userService.findByVerifiedEmail(lookup));
         }
 
         if (tenantId == null || platformUser.filter(u -> tenantLocationService.isOwnerOf(u.username(), tenantId)).isPresent()) {
-            log.debug("Signing in platform account {}", username);
+            log.debug("Signing in platform account {}", lookup);
             if (ownersEnterThroughProduction && platformUser.filter(UserDto::isOwner).isPresent()) {
-                log.info("Refused password sign-in of owner {}: this sandbox is entered through production", username);
+                log.info("Refused password sign-in of owner {}: this sandbox is entered through production", lookup);
                 throw new UsernameNotFoundException("Owners enter the sandbox through production");
             }
             return platformUser.map(u -> toUserDetails(u, null))
-                    .orElseThrow(() -> new UsernameNotFoundException("User not found: " + username));
+                    .orElseThrow(() -> new UsernameNotFoundException("User not found: " + lookup));
         }
 
-        log.debug("Signing in staff account {} of tenant {}", username, tenantId);
-        return userService.findByUsername(username)
+        log.debug("Signing in staff account {} of tenant {}", lookup, tenantId);
+        return userService.findByUsername(lookup)
                 .map(u -> toUserDetails(u, tenantId))
-                .orElseThrow(() -> new UsernameNotFoundException("User not found: " + username));
+                .orElseThrow(() -> new UsernameNotFoundException("User not found: " + lookup));
     }
 
     private <T> T inPlatformSchema(Supplier<T> query) {

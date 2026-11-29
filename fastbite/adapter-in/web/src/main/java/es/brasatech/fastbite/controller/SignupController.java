@@ -91,13 +91,15 @@ public class SignupController {
     }
     @PostMapping("/signup/check-email/resend")
     public String resend(HttpServletRequest request) {
-        HttpSession session = signupSession(request);
+        HttpSession session = request.getSession(false);
+        if (session == null || session.getAttribute(SIGNUP_ID) == null) return "redirect:/signup";
         if (Boolean.TRUE.equals(session.getAttribute(SIGNUP_REAL))) signup.resend((String) session.getAttribute(SIGNUP_ID));
         return "redirect:/signup/check-email?sent";
     }
     @PostMapping("/signup/check-email/change")
     public String changeEmail(@RequestParam String email, HttpServletRequest request, Model model) {
-        HttpSession session = signupSession(request);
+        HttpSession session = request.getSession(false);
+        if (session == null || session.getAttribute(SIGNUP_ID) == null) return "redirect:/signup";
         String id = (String) session.getAttribute(SIGNUP_ID);
         try {
             String normalized = signup.normalizeEmail(email);
@@ -113,10 +115,5 @@ public class SignupController {
             model.addAttribute("error", RejectionMessages.resolve(invalid, messages));
             return "fastfood/checkEmail";
         }
-    }
-    private static HttpSession signupSession(HttpServletRequest request) {
-        HttpSession session = request.getSession(false);
-        if (session == null || session.getAttribute(SIGNUP_ID) == null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
-        return session;
     }
 }

@@ -403,7 +403,7 @@ public class PlatformAdminQueryJdbcAdapter implements PlatformAdminQueryPort {
                         SELECT COUNT(*) FROM public.tenant_locations tl
                         JOIN public.tenant_billing tb ON tb.tenant_id = tl.tenant_id
                         WHERE tl.pending_delete_at IS NULL AND tb.closed_at IS NULL
-                          AND tb.status <> 'active' AND tb.trial_started_at IS NOT NULL
+                          AND tb.status IN ('LOCAL_TRIAL', 'trialing') AND tb.trial_started_at IS NOT NULL
                         """);
                 Instant trialStartMin = now.minus(SubscriptionPlan.TRIAL_DAYS, ChronoUnit.DAYS);
                 Instant trialStartMax = now.plus(7, ChronoUnit.DAYS).minus(SubscriptionPlan.TRIAL_DAYS, ChronoUnit.DAYS);
@@ -412,7 +412,7 @@ public class PlatformAdminQueryJdbcAdapter implements PlatformAdminQueryPort {
                         SELECT COUNT(*) FROM public.tenant_locations tl
                         JOIN public.tenant_billing tb ON tb.tenant_id = tl.tenant_id
                         WHERE tl.pending_delete_at IS NULL AND tb.closed_at IS NULL
-                          AND tb.status <> 'active'
+                          AND tb.status IN ('LOCAL_TRIAL', 'trialing')
                           AND tb.trial_started_at > ? AND tb.trial_started_at <= ?
                         """,
                         Timestamp.from(trialStartMin), Timestamp.from(trialStartMax));

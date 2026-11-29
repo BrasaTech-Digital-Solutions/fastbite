@@ -42,9 +42,20 @@ public class BillingController {
     }
     @es.brasatech.fastbite.config.ProductionOnly
     @GetMapping("/owner/billing/{tenant}")
-    public String show(@PathVariable String tenant, Principal owner, Model model) {
+    public String show(@PathVariable String tenant,
+            @RequestParam(name = "checkout", required = false) String checkoutParam,
+            Principal owner, Model model) {
         try {
             var account = subscriptions.account(tenant, owner.getName());
+            if ("returned".equals(checkoutParam) && subscriptions.configured()
+                    && account.checkoutId() != null && !account.checkoutId().startsWith("pending:")) {
+                try {
+                    subscriptions.refreshCheckout(account.checkoutId());
+                    account = subscriptions.account(tenant, owner.getName());
+                } catch (RuntimeException ignored) {
+                    // Best-effort sync on return; webhook or manual Refresh status will confirm.
+                }
+            }
             var pendingNifTrial = account.trialNotStarted()
                     ? subscriptions.findNifTrialForTenant(tenant).orElse(null)
                     : null;
@@ -77,6 +88,11 @@ public class BillingController {
                 case "checkout" -> "redirect:" + subscriptions.checkout(tenant, owner.getName());
                 case "portal" -> "redirect:" + subscriptions.portal(tenant, owner.getName());
                 case "refresh" -> { subscriptions.refresh(tenant, owner.getName()); yield "redirect:/owner/billing/" + tenant; }
+                case "resume" -> {
+                    subscriptions.resumeSubscription(tenant, owner.getName());
+                    flash.addFlashAttribute("notice", workspaceMessage("workspace.billing.resumed"));
+                    yield "redirect:/owner/billing/" + tenant;
+                }
                 default -> throw new IllegalArgumentException("Unknown billing action.");
             };
         } catch (IllegalArgumentException | IllegalStateException e) {
@@ -94,6 +110,9 @@ public class BillingController {
             case "Your subscription is being confirmed. Refresh billing shortly." -> "workspace.billing.error.confirming";
             case "This checkout needs a billing review. Contact support before trying again." -> "workspace.billing.error.review";
             case "This location is closed and its contract has ended." -> "workspace.billing.error.closed";
+            case "Cancel your active subscription before switching to the Free plan." -> "workspace.billing.error.cancel_first";
+            case "No scheduled cancellation to resume." -> "workspace.billing.error.no_resume";
+            case "Billing is temporarily unavailable. Please try again shortly." -> "workspace.billing.error.unavailable";
             default -> "workspace.flash.failed";
         };
     }
@@ -113,7 +132,7 @@ public class BillingController {
             subscriptions.updateTenantPlan(tenant, owner != null ? owner.getName() : null, plan);
             flash.addFlashAttribute("notice", workspaceMessage("workspace.flash.plan.saved", tenant, plan));
         } catch (IllegalArgumentException e) {
-            flash.addFlashAttribute("error", workspaceMessage("workspace.flash.failed"));
+            flash.addFlashAttribute("error", workspaceMessage(billingErrorKey(e)));
         }
         return "redirect:/owner/billing/" + tenant;
     }

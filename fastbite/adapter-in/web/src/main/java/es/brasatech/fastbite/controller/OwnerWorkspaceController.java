@@ -183,7 +183,13 @@ public class OwnerWorkspaceController {
                 if (area.equals("billing")) {
                     try {
                         var account = subscriptions.account(loc.tenantId(), owner.getName());
-                        if (account != null) locationBilling.put(loc.tenantId(), localizedBillingStatus(account, locale, messages, clock, ordersTimeZone));
+                        if (account != null) {
+                            var pendingNifTrial = account.trialNotStarted()
+                                    ? subscriptions.findNifTrialForTenant(loc.tenantId()).orElse(null)
+                                    : null;
+                            locationBilling.put(loc.tenantId(),
+                                    localizedBillingStatus(account, pendingNifTrial, locale, messages, clock, ordersTimeZone));
+                        }
                     } catch (IllegalArgumentException e) {
                         log.warn("Billing status unavailable for location {}", loc.tenantId());
                     }
@@ -370,6 +376,12 @@ public class OwnerWorkspaceController {
         if (end != null && end.isAfter(now)) {
             String date = DateTimeFormatter.ofPattern("dd/MM/yyyy").withZone(ZoneId.of(ordersTimeZone)).format(end);
             long daysLeft = SubscriptionService.remainingTrialDays(end, now);
+            if ("trialing".equals(account.status())) {
+                // A plan bought during the trial: the card is saved and the first charge is at the trial end.
+                String key = account.cancelAtPeriodEnd() ? "workspace.billing.trial.subscribed.canceling" : "workspace.billing.trial.subscribed.days";
+                return messages.getMessage(key, new Object[]{date, daysLeft},
+                        "Restaurant plan active · free until " + date + " (" + daysLeft + " days left), first charge on " + date, locale);
+            }
             return messages.getMessage("workspace.billing.trial.until.days", new Object[]{date, daysLeft},
                     "Free trial until " + date + " (" + daysLeft + " days left)", locale);
         }
@@ -389,7 +401,7 @@ public class OwnerWorkspaceController {
         else if (account.trialNotStarted()) key = "trial.pending";
         else if (end != null) key = "trial.ended";
         else key = switch (account.status()) {
-            case "active" -> "active";
+            case "active" -> account.cancelAtPeriodEnd() ? "active.canceling" : "active";
             case "past_due", "unpaid" -> "payment.due";
             case "canceled", "incomplete_expired" -> "canceled";
             case "paused" -> "paused";

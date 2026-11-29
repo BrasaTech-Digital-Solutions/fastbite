@@ -18,7 +18,12 @@
 <div th:if="${error}" class="alert error" role="alert" th:text="${error}">
 </div>
 <div th:if="${notice}" class="alert success" role="status" th:text="${notice}"></div>
-<div th:if="${param.checkout != null}" class="alert success" role="status" th:text="#{workspace.billing.checkout.return}">Back from checkout? Use “Refresh status” to check Stripe’s confirmation. Returning here does not itself activate a subscription.</div>
+<div th:if="${param.checkout != null && #strings.equals(param.checkout[0], 'returned') && billing.hasActiveSubscription()}" class="alert success" role="status" th:text="#{workspace.billing.checkout.confirmed}">Payment confirmed. Your Restaurant plan is active.</div>
+<div th:if="${param.checkout != null && #strings.equals(param.checkout[0], 'returned') && !billing.hasActiveSubscription()}" class="alert success" role="status" th:text="#{workspace.billing.checkout.return}">Back from checkout? Use “Refresh status” to check Stripe’s confirmation. Returning here does not itself activate a subscription.</div>
+<div th:if="${param.checkout != null && #strings.equals(param.checkout[0], 'canceled')}" class="alert" role="status" th:text="#{workspace.billing.checkout.canceled}">Checkout was canceled. No charge was made — you can start a new checkout whenever you are ready.</div>
+<div th:if="${!billing.closed && billing.paymentIssue}" class="alert error" role="alert" th:text="#{workspace.billing.banner.payment_due}">Payment failed — new orders are paused. Update your payment method in “Manage payments &amp; cancellation” to resume immediately.</div>
+<div th:if="${!billing.closed && billing.status == 'LOCAL_TRIAL' && trialRemainingDays != null && trialRemainingDays == 0}" class="alert error" role="alert" th:text="#{workspace.billing.banner.trial_ended}">Your free trial has ended and new orders are paused. Activate Restaurant to resume taking orders immediately.</div>
+<div th:if="${!billing.closed && billing.hasActiveSubscription() && billing.cancelAtPeriodEnd}" class="alert" role="status" th:text="#{workspace.billing.banner.canceling}">Your subscription is set to cancel at the end of the current period. You can resume it at any time before then.</div>
 <section class="billing-card">
 <h2 th:text="${billing.tenantId}" class="ws-title-large">Restaurant</h2>
 <p th:if="${billing.status == 'FREE' || billing.status == 'free'}" th:text="#{workspace.rebuild.more.55}">Free Plan · 0€/month · online payments stay on, with a 2.5% platform fee on every order paid online</p>
@@ -28,13 +33,13 @@
 <dt th:text="#{workspace.rebuild.more.56}">Billing status</dt>
 <dd th:text="${billingStatusLabel}">Free trial</dd>
 </div>
-<div th:if="${billing.status != 'FREE' && billing.status != 'free'}">
+<div th:if="${billing.status == 'LOCAL_TRIAL' || billing.status == 'trialing'}">
 <dt th:text="#{workspace.rebuild.more.57}">Free trial ends (UTC)</dt>
 <dd th:if="${billing.trialEndsAt() != null}" th:text="${#temporals.format(billing.trialEndsAt(), 'd MMMM yyyy, HH:mm', 'UTC')}"></dd>
 <dd th:if="${billing.trialEndsAt() == null && pendingNifTrialEndsAt != null}" th:text="${#temporals.format(pendingNifTrialEndsAt, 'd MMMM yyyy, HH:mm', 'UTC')}"></dd>
 <dd th:if="${billing.trialEndsAt() == null && pendingNifTrialEndsAt == null}" th:text="#{workspace.billing.status.trial.pending}"></dd>
 </div>
-<div th:if="${billing.status != 'FREE' && billing.status != 'free' && trialRemainingDays != null}">
+<div th:if="${(billing.status == 'LOCAL_TRIAL' || billing.status == 'trialing') && trialRemainingDays != null}">
 <dt th:text="#{workspace.billing.trial.days.label}">Trial days remaining</dt>
 <dd th:if="${trialRemainingDays > 0}" th:text="#{workspace.billing.trial.days.value(${trialRemainingDays})}">14 days</dd>
 <dd th:if="${trialRemainingDays == 0}" th:text="#{workspace.billing.trial.nif.ended}">Free trial ended</dd>
@@ -54,6 +59,9 @@
 <form th:if="${billing.subscriptionId == null || billing.status == 'canceled' || billing.status == 'incomplete_expired'}" th:action="@{/owner/billing/{tenant}/checkout(tenant=${billing.tenantId})}" method="post">
 <button class="button" th:disabled="${!billingConfigured}" th:text="#{workspace.billing.activate(${monthlyPrice})}">Activate Restaurant</button>
 </form>
+<form th:if="${billing.hasActiveSubscription() && billing.cancelAtPeriodEnd}" th:action="@{/owner/billing/{tenant}/resume(tenant=${billing.tenantId})}" method="post">
+<button class="button" th:disabled="${!billingConfigured}" th:text="#{workspace.billing.resume}">Resume subscription</button>
+</form>
 <form th:if="${billing.customerId != null}" th:action="@{/owner/billing/{tenant}/portal(tenant=${billing.tenantId})}" method="post">
 <button class="button secondary" th:disabled="${!billingConfigured}" th:text="#{workspace.rebuild.more.62}">Manage payments & cancellation ↗</button>
 </form>
@@ -61,10 +69,11 @@
 <button class="button secondary" th:disabled="${!billingConfigured}" th:text="#{workspace.rebuild.more.63}">Refresh status</button>
 </form>
 </div>
-<p class="form-note" th:text="#{workspace.rebuild.more.64}">Activating a subscription starts paid billing immediately and ends your free trial. Stripe shows your total, applicable taxes and any approved promotion before you confirm. Payment-processing fees for customer orders are separate.</p>
+<p class="form-note" th:if="${billing.trialNotStarted() && (billing.subscriptionId == null || billing.status == 'canceled' || billing.status == 'incomplete_expired')}" th:text="#{workspace.billing.trial.notstarted.checkout}">Your free trial starts when this location opens. If you activate Restaurant now, paid billing starts today.</p>
+<p class="form-note" th:text="#{workspace.rebuild.more.64}">Activating a subscription keeps any remaining free trial over 48 hours and starts paid billing when it ends. Stripe shows your total, applicable taxes and any approved promotion before you confirm. Payment-processing fees for customer orders are separate.</p>
 </th:block>
 </section>
-<details class="ws-mt-large panel disclosure" th:unless="${billing.closed}"><summary th:text="#{workspace.rebuild.more.65}">Change plan</summary>
+<details class="ws-mt-large panel disclosure" th:unless="${billing.closed || billing.hasActiveSubscription()}"><summary th:text="#{workspace.rebuild.more.65}">Change plan</summary>
 <form class="ws-plan-form compact-form" th:action="@{/owner/billing/{tenant}/override-plan(tenant=${billing.tenantId})}" method="post">
 <label for="select-plan" th:text="#{workspace.rebuild.more.66}">Switch location plan</label>
 <select id="select-plan" name="plan">
