@@ -25,11 +25,14 @@ public interface PendingSandboxOwnerDeletionPort {
             String lastError) {
     }
 
-    void enqueue(
+    /**
+     * Upserts the latest desired action for {@code ownerUsername} and atomically assigns a strictly
+     * monotonic database-backed sequence number, returning the exact {@code seq} stored in the database.
+     */
+    long enqueue(
             String ownerUsername,
             Action action,
             Instant eraseAfter,
-            long seq,
             String lastError,
             Instant now,
             Instant nextAttemptAt);

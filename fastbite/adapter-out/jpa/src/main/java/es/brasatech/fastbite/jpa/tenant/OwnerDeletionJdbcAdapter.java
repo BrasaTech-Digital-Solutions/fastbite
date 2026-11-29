@@ -278,20 +278,39 @@ public class OwnerDeletionJdbcAdapter implements OwnerDeletionPort {
      */
     private static void deleteOwnerRowsInTransaction(Connection c, String ownerUsername) throws SQLException {
         String userId = null;
-        try (var q = statement(c, "SELECT id FROM public.users WHERE username = ?", ownerUsername);
+        String email = null;
+        try (var q = statement(c, "SELECT id, email FROM public.users WHERE username = ?", ownerUsername);
              var r = q.executeQuery()) {
             if (r.next()) {
                 userId = r.getString(1);
+                email = r.getString(2);
             }
         }
         // Always clean up sessions and username-keyed rows even if user row was already removed.
         update(c, "DELETE FROM public.spring_session WHERE principal_name = ?", ownerUsername);
         if (userId != null) {
-            update(c, "DELETE FROM public.account_tokens WHERE subject_id = ? OR subject_id = ?", ownerUsername, userId);
+            update(c,
+                    """
+                    DELETE FROM public.account_tokens
+                    WHERE subject_id = ? OR subject_id = ?
+                       OR subject_id IN (SELECT checkout_id FROM public.owner_setup_tokens WHERE user_id = ? OR username = ?)
+                    """,
+                    ownerUsername, userId, userId, ownerUsername);
             update(c, "DELETE FROM public.owner_setup_tokens WHERE user_id = ? OR username = ?", userId, ownerUsername);
         } else {
-            update(c, "DELETE FROM public.account_tokens WHERE subject_id = ?", ownerUsername);
+            update(c,
+                    """
+                    DELETE FROM public.account_tokens
+                    WHERE subject_id = ?
+                       OR subject_id IN (SELECT checkout_id FROM public.owner_setup_tokens WHERE username = ?)
+                    """,
+                    ownerUsername, ownerUsername);
             update(c, "DELETE FROM public.owner_setup_tokens WHERE username = ?", ownerUsername);
+        }
+        if (email != null && !email.isBlank()) {
+            update(c, "DELETE FROM public.account_email_limits WHERE subject_key = ? OR subject_key = ?", ownerUsername, email);
+        } else {
+            update(c, "DELETE FROM public.account_email_limits WHERE subject_key = ?", ownerUsername);
         }
         update(c, "DELETE FROM public.owner_appearance WHERE owner_username = ?", ownerUsername);
         update(c, "DELETE FROM public.legal_acceptances WHERE username = ?", ownerUsername);

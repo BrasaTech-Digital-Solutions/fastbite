@@ -4,7 +4,12 @@ import es.brasatech.fastbite.application.tenant.AdminExceptionService;
 import es.brasatech.fastbite.application.tenant.AdminExceptionStore;
 import es.brasatech.fastbite.application.tenant.LocationLifecycleService;
 import es.brasatech.fastbite.application.tenant.TenantDeletionPort;
+import es.brasatech.fastbite.application.tenant.TenantLifecyclePort;
 import es.brasatech.fastbite.application.tenant.TenantLocationService;
+import es.brasatech.fastbite.application.tenant.TenantProvisionerPort;
+import es.brasatech.fastbite.application.tenant.TenantRegistrationPort;
+import es.brasatech.fastbite.application.tenant.TenantSignupService;
+import es.brasatech.fastbite.domain.exception.LocalizedRejection;
 import es.brasatech.fastbite.domain.tenant.AdminException;
 import es.brasatech.fastbite.domain.tenant.AdminExceptionTargetType;
 import es.brasatech.fastbite.domain.tenant.AdminExceptionType;
@@ -27,6 +32,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -270,6 +276,21 @@ class OwnerDeletionServiceTest {
         verify(sandboxLink, times(3)).propagateOwnerDeletion(eq("alice"), eq(PendingSandboxOwnerDeletionPort.Action.ERASE), eq(null), anyLong());
     }
 
+    @Test
+    void tenantSignupServiceBlocksAdditionalLocationWhileOwnerDeletionPending() {
+        TenantSignupService signupService = new TenantSignupService(
+                mock(TenantProvisionerPort.class),
+                mock(TenantRegistrationPort.class),
+                mock(TenantLifecyclePort.class));
+        signupService.setOwnerDeletionPort(ownerDeletionPort);
+        when(ownerDeletionPort.findPending("alice")).thenReturn(Optional.of(
+                new PendingOwnerDeletion("alice", "brasatech", "reason", NOW, NOW.plus(7, ChronoUnit.DAYS), null)));
+
+        assertThatThrownBy(() -> signupService.registerAdditionalLocation("newcafe", "alice", "RESTAURANT"))
+                .isInstanceOf(LocalizedRejection.class)
+                .satisfies(e -> assertThat(((LocalizedRejection) e).key()).isEqualTo("admin.owner.delete.pending_block"));
+    }
+
     private static final class InMemoryAdminExceptionStore implements AdminExceptionStore {
         private final List<AdminException> items = new ArrayList<>();
 
@@ -319,10 +340,11 @@ class OwnerDeletionServiceTest {
         private final Map<String, Row> rows = new LinkedHashMap<>();
 
         @Override
-        public void enqueue(String ownerUsername, Action action, Instant eraseAfter, long seq, String lastError, Instant now, Instant nextAttemptAt) {
+        public long enqueue(String ownerUsername, Action action, Instant eraseAfter, String lastError, Instant now, Instant nextAttemptAt) {
             Row existing = rows.get(ownerUsername);
-            long nextSeq = existing == null ? seq : Math.max(existing.sync().seq() + 1L, seq);
+            long nextSeq = existing == null ? 1L : existing.sync().seq() + 1L;
             rows.put(ownerUsername, new Row(new PendingOwnerSync(ownerUsername, action, eraseAfter, nextSeq, 0, nextAttemptAt, lastError), null));
+            return nextSeq;
         }
 
         @Override

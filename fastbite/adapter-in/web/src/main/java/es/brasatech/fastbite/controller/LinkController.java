@@ -887,12 +887,13 @@ public class LinkController {
             switch (action) {
                 case HIDE -> {
                     if (ownerDeletionPort != null && seq > 0L) {
-                        long lastUndoSeq = ownerDeletionPort.findSandboxUndoWatermark(ownerUsername);
-                        if (lastUndoSeq > 0L && seq < lastUndoSeq) {
-                            log.info("Ignoring stale HIDE (seq={}) for {} older than last UNDO (seq={})",
-                                    seq, ownerUsername, lastUndoSeq);
+                        long lastSeq = ownerDeletionPort.findSandboxUndoWatermark(ownerUsername);
+                        if (lastSeq > 0L && seq < lastSeq) {
+                            log.info("Ignoring stale HIDE (seq={}) for {} older than last watermark (seq={})",
+                                    seq, ownerUsername, lastSeq);
                             return ResponseEntity.ok(Map.of("status", "ignored_stale_hide"));
                         }
+                        ownerDeletionPort.recordSandboxUndoWatermark(ownerUsername, seq, now);
                     }
                     Instant eraseAfter = now.plus(7, ChronoUnit.DAYS);
                     if (eraseAfterRaw != null && !eraseAfterRaw.isBlank()) {
@@ -918,6 +919,12 @@ public class LinkController {
                 }
                 case UNDO -> {
                     if (ownerDeletionPort != null && seq > 0L) {
+                        long lastSeq = ownerDeletionPort.findSandboxUndoWatermark(ownerUsername);
+                        if (lastSeq > 0L && seq < lastSeq) {
+                            log.info("Ignoring stale UNDO (seq={}) for {} older than last watermark (seq={})",
+                                    seq, ownerUsername, lastSeq);
+                            return ResponseEntity.ok(Map.of("status", "ignored_stale_undo"));
+                        }
                         ownerDeletionPort.recordSandboxUndoWatermark(ownerUsername, seq, now);
                     }
                     for (TenantLocation loc : tenantLocationService.getLocationsByOwner(ownerUsername)) {

@@ -11,15 +11,14 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Propagates owner-account deletion lifecycle actions (HIDE, UNDO, ERASE) from production to a
  * linked sandbox over the signed link.
  * <p>
- * Every live dispatch goes through the durable queue with a monotonic sequence number and a unique
- * {@code claimToken} so concurrent updates (e.g. HIDE -> UNDO) are never lost and stale HIDE calls
- * cannot overwrite a newer UNDO on the sandbox.
+ * Every live dispatch goes through the durable queue with a database-generated monotonic sequence
+ * number and a unique {@code claimToken} so concurrent updates (e.g. HIDE -> UNDO) are never lost
+ * and stale messages cannot overwrite newer state on the sandbox.
  */
 @Service
 public class SandboxOwnerDeletionSyncService {
@@ -33,7 +32,6 @@ public class SandboxOwnerDeletionSyncService {
     private final SandboxLinkPort sandboxLink;
     private final PendingSandboxOwnerDeletionPort pendingPort;
     private final Clock clock;
-    private final AtomicLong seqGenerator = new AtomicLong(0L);
 
     @Autowired
     public SandboxOwnerDeletionSyncService(
@@ -59,10 +57,9 @@ public class SandboxOwnerDeletionSyncService {
         }
         String cleanOwner = ownerUsername.strip();
         Instant now = clock.instant();
-        long seq = nextSeq(now);
         if (pendingPort == null) {
             try {
-                sandboxLink.propagateOwnerDeletion(cleanOwner, action, eraseAfter, seq);
+                sandboxLink.propagateOwnerDeletion(cleanOwner, action, eraseAfter, 0L);
                 return true;
             } catch (RuntimeException e) {
                 log.warn("Could not propagate owner deletion {} for {} to sandbox: {}",
@@ -70,14 +67,14 @@ public class SandboxOwnerDeletionSyncService {
                 return false;
             }
         }
-        // Always route through the queue + claim token so concurrent state changes are never lost.
-        pendingPort.enqueue(cleanOwner, action, eraseAfter, seq, null, now, now);
+        // Always route through the queue + DB-assigned seq + claim token so concurrent updates are never lost.
+        long storedSeq = pendingPort.enqueue(cleanOwner, action, eraseAfter, null, now, now);
         String claimToken = UUID.randomUUID().toString();
         if (!pendingPort.claim(cleanOwner, claimToken, now, now.minus(CLAIM_LEASE))) {
             return false;
         }
         try {
-            sandboxLink.propagateOwnerDeletion(cleanOwner, action, eraseAfter, seq);
+            sandboxLink.propagateOwnerDeletion(cleanOwner, action, eraseAfter, storedSeq);
             pendingPort.markDone(cleanOwner, claimToken);
             return true;
         } catch (RuntimeException e) {
@@ -122,11 +119,6 @@ public class SandboxOwnerDeletionSyncService {
             }
         }
         return delivered;
-    }
-
-    private long nextSeq(Instant now) {
-        long candidate = Math.max(1L, now.toEpochMilli());
-        return seqGenerator.updateAndGet(prev -> Math.max(prev + 1L, candidate));
     }
 
     static Duration backoff(int attempts) {

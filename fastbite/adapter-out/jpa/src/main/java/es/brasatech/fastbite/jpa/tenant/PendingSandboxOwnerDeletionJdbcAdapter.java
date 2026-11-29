@@ -25,11 +25,10 @@ public class PendingSandboxOwnerDeletionJdbcAdapter implements PendingSandboxOwn
     }
 
     @Override
-    public void enqueue(
+    public long enqueue(
             String ownerUsername,
             Action action,
             Instant eraseAfter,
-            long seq,
             String lastError,
             Instant now,
             Instant nextAttemptAt) {
@@ -37,27 +36,31 @@ public class PendingSandboxOwnerDeletionJdbcAdapter implements PendingSandboxOwn
         Timestamp nowTs = Timestamp.from(now);
         Timestamp nextTs = Timestamp.from(nextAttemptAt);
         Timestamp eraseTs = eraseAfter == null ? null : Timestamp.from(eraseAfter);
-        transaction(source, c -> {
+        return transaction(source, c -> {
             boolean isPostgres = c.getMetaData().getDatabaseProductName()
                     .toLowerCase(Locale.ROOT).contains("postgres");
             if (isPostgres) {
-                update(c,
+                try (var q = statement(c,
                         """
                         INSERT INTO public.pending_sandbox_owner_deletions
                             (owner_username, action, erase_after, seq, attempts, next_attempt_at, claimed_at, claim_token, last_error, created_at, updated_at)
-                        VALUES (?, ?, ?, ?, 0, ?, NULL, NULL, ?, ?, ?)
+                        VALUES (?, ?, ?, 1, 0, ?, NULL, NULL, ?, ?, ?)
                         ON CONFLICT (owner_username) DO UPDATE SET
                             action = EXCLUDED.action,
                             erase_after = EXCLUDED.erase_after,
-                            seq = GREATEST(public.pending_sandbox_owner_deletions.seq + 1, EXCLUDED.seq),
+                            seq = public.pending_sandbox_owner_deletions.seq + 1,
                             attempts = 0,
                             next_attempt_at = EXCLUDED.next_attempt_at,
                             claimed_at = NULL,
                             claim_token = NULL,
                             last_error = EXCLUDED.last_error,
                             updated_at = EXCLUDED.updated_at
+                        RETURNING seq
                         """,
-                        ownerUsername, action.name(), eraseTs, seq, nextTs, clipped, nowTs, nowTs);
+                        ownerUsername, action.name(), eraseTs, nextTs, clipped, nowTs, nowTs);
+                     var r = q.executeQuery()) {
+                    return r.next() ? r.getLong(1) : 1L;
+                }
             } else {
                 long currentSeq = 0L;
                 boolean exists = false;
@@ -68,8 +71,8 @@ public class PendingSandboxOwnerDeletionJdbcAdapter implements PendingSandboxOwn
                         currentSeq = r.getLong(1);
                     }
                 }
+                long nextSeq = currentSeq + 1L;
                 if (exists) {
-                    long nextSeq = Math.max(currentSeq + 1L, seq);
                     update(c,
                             """
                             UPDATE public.pending_sandbox_owner_deletions
@@ -85,10 +88,10 @@ public class PendingSandboxOwnerDeletionJdbcAdapter implements PendingSandboxOwn
                                 (owner_username, action, erase_after, seq, attempts, next_attempt_at, claimed_at, claim_token, last_error, created_at, updated_at)
                             VALUES (?, ?, ?, ?, 0, ?, NULL, NULL, ?, ?, ?)
                             """,
-                            ownerUsername, action.name(), eraseTs, seq, nextTs, clipped, nowTs, nowTs);
+                            ownerUsername, action.name(), eraseTs, nextSeq, nextTs, clipped, nowTs, nowTs);
                 }
+                return nextSeq;
             }
-            return null;
         });
     }
 

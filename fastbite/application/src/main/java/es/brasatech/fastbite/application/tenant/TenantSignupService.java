@@ -1,6 +1,8 @@
 package es.brasatech.fastbite.application.tenant;
 
+import es.brasatech.fastbite.application.platform.OwnerDeletionPort;
 import es.brasatech.fastbite.domain.exception.LocalizedRejection;
+import es.brasatech.fastbite.domain.tenant.PendingOwnerDeletion;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
@@ -94,6 +96,13 @@ public class TenantSignupService {
         listener.locationCreated(tenant, username, plan);
     }
 
+    private OwnerDeletionPort ownerDeletionPort;
+
+    @Autowired(required = false)
+    public void setOwnerDeletionPort(OwnerDeletionPort ownerDeletionPort) {
+        this.ownerDeletionPort = ownerDeletionPort;
+    }
+
     public void registerAdditionalLocation(String tenantId, String ownerUsername, String plan) {
         registerAdditionalLocation(tenantId, ownerUsername, plan, "location:" + TenantRegistrationRules.tenantId(tenantId));
     }
@@ -102,6 +111,10 @@ public class TenantSignupService {
         String tenant = TenantRegistrationRules.tenantId(tenantId);
         TenantRegistrationRules.owner(ownerUsername);
         TenantRegistrationRules.plan(plan);
+        if (ownerDeletionPort != null
+                && ownerDeletionPort.findPending(ownerUsername).filter(PendingOwnerDeletion::pending).isPresent()) {
+            throw new LocalizedRejection("admin.owner.delete.pending_block", "Hay una eliminación de cuenta pendiente");
+        }
         checkNameHold(tenant, ownerUsername);
         registration.requireActiveOwner(ownerUsername);
         lifecycle.register(tenant, operationId, ownerUsername, TenantLifecyclePort.State.ACTIVE, () -> {
