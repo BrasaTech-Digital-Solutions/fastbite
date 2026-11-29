@@ -43,7 +43,9 @@ public class StripeBillingGateway implements SubscriptionGateway {
     @Override public boolean configured() { return !key.isBlank() && !priceId.isBlank(); }
     private RequestOptions options(String idempotencyKey) {
         if (!configured()) throw new IllegalArgumentException("Subscription checkout is not available yet. Your trial remains available.");
-        return RequestOptions.builder().setApiKey(key).setIdempotencyKey(idempotencyKey).setConnectTimeout(5000).setReadTimeout(15000).build();
+        return RequestOptions.builder().setApiKey(key).setIdempotencyKey(idempotencyKey).setConnectTimeout(5000).setReadTimeout(15000)
+                // No silent retries: a webhook request must not hold one of the two pooled connections for minutes.
+                .setMaxNetworkRetries(0).build();
     }
     @Override public Checkout createCheckout(BillingAccount account, String idempotencyKey) {
         try {

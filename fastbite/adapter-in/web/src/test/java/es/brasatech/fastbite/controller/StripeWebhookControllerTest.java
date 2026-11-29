@@ -76,7 +76,7 @@ class StripeWebhookControllerTest {
 
     @org.junit.jupiter.api.BeforeEach
     void allowEventsByDefault() {
-        when(webhookEvents.tryClaim(anyString(), anyString(), any())).thenReturn(true);
+        when(webhookEvents.tryClaim(anyString(), anyString(), any())).thenReturn(StripeWebhookEventPort.Claim.CLAIMED);
     }
 
     @Autowired
@@ -292,7 +292,7 @@ class StripeWebhookControllerTest {
         when(stripeService.constructEvent(any(), org.mockito.ArgumentMatchers.nullable(String.class)))
                 .thenReturn(Event.GSON.fromJson(payload, Event.class));
         when(webhookEvents.tryClaim(eq("evt_dup_999"), eq("customer.subscription.updated"), any()))
-                .thenReturn(true, false);
+                .thenReturn(StripeWebhookEventPort.Claim.CLAIMED, StripeWebhookEventPort.Claim.DONE);
 
         mockMvc.perform(post("/api/webhooks/stripe").contentType(MediaType.APPLICATION_JSON).content(payload))
                 .andExpect(status().isOk());
@@ -313,15 +313,19 @@ class StripeWebhookControllerTest {
     }
 
     @Test
-    @DisplayName("POST /api/webhooks/stripe - events arriving out of order or late each re-read Stripe's current subscription")
-    void outOfOrderAndLateSubscriptionEventsRefetchCurrentState() throws Exception {
-        // The deletion arrives first, the older update afterwards: neither payload's state is applied.
-        deliver("{\"id\":\"evt_order_2\",\"type\":\"customer.subscription.deleted\",\"data\":{\"object\":{\"id\":\"sub_order\",\"status\":\"canceled\"}}}");
-        deliver("{\"id\":\"evt_order_1\",\"type\":\"customer.subscription.updated\",\"data\":{\"object\":{\"id\":\"sub_order\",\"status\":\"active\"}}}");
+    @DisplayName("POST /api/webhooks/stripe - a copy arriving while the first delivery runs gets 503 so Stripe retries")
+    void inFlightDuplicateGets503AndChangesNothing() throws Exception {
+        String payload = "{\"id\":\"evt_busy\",\"type\":\"customer.subscription.updated\",\"data\":{\"object\":{\"id\":\"sub_busy\"}}}";
+        when(stripeService.constructEvent(any(), org.mockito.ArgumentMatchers.nullable(String.class)))
+                .thenReturn(Event.GSON.fromJson(payload, Event.class));
+        when(webhookEvents.tryClaim(eq("evt_busy"), anyString(), any())).thenReturn(StripeWebhookEventPort.Claim.IN_FLIGHT);
 
-        verify(subscriptions, org.mockito.Mockito.times(2)).refreshSubscription("sub_order");
-        verify(webhookEvents).markProcessed(eq("evt_order_1"), any());
-        verify(webhookEvents).markProcessed(eq("evt_order_2"), any());
+        mockMvc.perform(post("/api/webhooks/stripe").contentType(MediaType.APPLICATION_JSON).content(payload))
+                .andExpect(status().isServiceUnavailable());
+
+        verify(subscriptions, never()).refreshSubscription(anyString());
+        verify(webhookEvents, never()).markProcessed(anyString(), any());
+        verify(webhookEvents, never()).release(anyString());
     }
 
     @Test
@@ -365,12 +369,26 @@ class StripeWebhookControllerTest {
 
     @Test
     @DisplayName("POST /api/webhooks/stripe - an invoice of a subscription not linked to the location is not handed over")
-    void invoiceOfUnlinkedSubscriptionIsNotHandedOver() throws Exception {
+    void invoiceOfAnOlderSubscriptionIsHandedOverByItsMetadataTenant() throws Exception {
         BillingAccount other = new BillingAccount("bistro", "alice", "bk1", Instant.now(), "active",
                 "cus_paid_1", "sub_current", 1767052800L, 0L, false, null, null, 0L, 2);
         when(subscriptions.refreshSubscriptionReturning("sub_old")).thenReturn(Optional.of(other));
-        deliver("{\"id\":\"evt_old_inv\",\"type\":\"invoice.paid\",\"data\":{\"object\":{\"id\":\"in_old\",\"subscription\":\"sub_old\",\"amount_paid\":5929}}}");
+        deliver("{\"id\":\"evt_old_inv\",\"type\":\"invoice.paid\",\"data\":{\"object\":{\"id\":\"in_old\",\"subscription\":\"sub_old\",\"amount_paid\":5929,\"currency\":\"eur\"}}}");
+        ArgumentCaptor<SubscriptionInvoicePaidEvent> captor = ArgumentCaptor.forClass(SubscriptionInvoicePaidEvent.class);
+        verify(invoicePaidPort).onInvoicePaid(captor.capture());
+        assertThat(captor.getValue().tenantId()).isEqualTo("bistro");
+        assertThat(captor.getValue().subscriptionId()).isEqualTo("sub_old");
+        verify(webhookEvents, never()).recordUnmatchedInvoice(anyString(), anyString(), org.mockito.ArgumentMatchers.anyLong(), anyString(), anyString(), any());
+    }
+
+    @Test
+    @DisplayName("POST /api/webhooks/stripe - a paid invoice that matches no location is kept for reconciliation")
+    void paidInvoiceMatchingNoLocationIsKeptForReconciliation() throws Exception {
+        when(subscriptions.refreshSubscriptionReturning("sub_orphan")).thenReturn(Optional.empty());
+        deliver("{\"id\":\"evt_orphan\",\"type\":\"invoice.paid\",\"data\":{\"object\":{\"id\":\"in_orphan\",\"subscription\":\"sub_orphan\",\"amount_paid\":5929,\"currency\":\"eur\",\"customer_email\":\"someone@example.test\"}}}");
+        verify(webhookEvents).recordUnmatchedInvoice(eq("in_orphan"), eq("sub_orphan"), eq(5929L), eq("eur"), eq("evt_orphan"), any());
         verify(invoicePaidPort, never()).onInvoicePaid(any());
+        verify(webhookEvents).markProcessed(eq("evt_orphan"), any());
     }
 
     @Test
@@ -458,7 +476,9 @@ class StripeWebhookControllerTest {
         mockMvc.perform(post("/api/webhooks/stripe").contentType(MediaType.APPLICATION_JSON).content(payload))
                 .andExpect(status().isOk());
 
-        verify(subscriptions).refreshSubscription("sub_paid_1");
+        // invoice.paid already re-reads the subscription: no second Stripe call and row lock.
+        verify(subscriptions, never()).refreshSubscription(anyString());
+        verify(subscriptions, never()).refreshSubscriptionReturning(anyString());
         verify(invoicePaidPort, never()).onInvoicePaid(any());
     }
 
@@ -470,16 +490,29 @@ class StripeWebhookControllerTest {
               "id": "evt_exp_1",
               "object": "event",
               "type": "checkout.session.expired",
-              "data": { "object": { "id": "cs_abandoned_1" } }
+              "data": { "object": { "id": "cs_abandoned_1", "mode": "subscription" } }
             }
             """;
         when(stripeService.constructEvent(any(), org.mockito.ArgumentMatchers.nullable(String.class)))
                 .thenReturn(Event.GSON.fromJson(payload, Event.class));
+        when(subscriptions.configured()).thenReturn(true);
 
         mockMvc.perform(post("/api/webhooks/stripe").contentType(MediaType.APPLICATION_JSON).content(payload))
                 .andExpect(status().isOk());
 
         verify(subscriptions).expireCheckout("cs_abandoned_1");
+    }
+
+    @Test
+    @DisplayName("POST /api/webhooks/stripe - expired diner-order, connected-account or unconfigured checkouts are ignored with 200")
+    void expiredCheckoutsThatAreNotPlatformSubscriptionsAreIgnored() throws Exception {
+        when(subscriptions.configured()).thenReturn(true);
+        deliver("{\"id\":\"evt_exp_pay\",\"type\":\"checkout.session.expired\",\"data\":{\"object\":{\"id\":\"cs_order\",\"mode\":\"payment\"}}}");
+        deliver("{\"id\":\"evt_exp_nomode\",\"type\":\"checkout.session.expired\",\"data\":{\"object\":{\"id\":\"cs_nomode\"}}}");
+        deliver("{\"id\":\"evt_exp_conn\",\"account\":\"acct_restaurant\",\"type\":\"checkout.session.expired\",\"data\":{\"object\":{\"id\":\"cs_conn\",\"mode\":\"subscription\"}}}");
+        when(subscriptions.configured()).thenReturn(false);
+        deliver("{\"id\":\"evt_exp_unconf\",\"type\":\"checkout.session.expired\",\"data\":{\"object\":{\"id\":\"cs_unconf\",\"mode\":\"subscription\"}}}");
+        verify(subscriptions, never()).expireCheckout(anyString());
     }
 
     @Test

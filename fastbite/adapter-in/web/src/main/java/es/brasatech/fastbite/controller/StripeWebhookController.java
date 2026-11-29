@@ -115,11 +115,18 @@ public class StripeWebhookController {
             String eventId = event != null && event.getId() != null ? event.getId() : root.path("id").asText("");
             // Idempotent by Stripe event id: a redelivered event is acknowledged without being handled again.
             if (webhookEvents != null && !eventId.isBlank()) {
-                if (!webhookEvents.tryClaim(eventId, eventType, clock.instant())) {
-                    log.info("Ignoring duplicate Stripe webhook event {} ({})", eventId, eventType);
-                    return ResponseEntity.ok("Duplicate event ignored");
+                switch (webhookEvents.tryClaim(eventId, eventType, clock.instant())) {
+                    case DONE -> {
+                        log.info("Ignoring duplicate Stripe webhook event {} ({})", eventId, eventType);
+                        return ResponseEntity.ok("Duplicate event ignored");
+                    }
+                    case IN_FLIGHT -> {
+                        // The first delivery may still fail: acknowledging this copy could lose the event.
+                        log.info("Stripe webhook event {} ({}) is being handled; asking Stripe to retry", eventId, eventType);
+                        return ResponseEntity.status(503).body("Event in progress; retry later");
+                    }
+                    case CLAIMED -> claimedEventId = eventId;
                 }
-                claimedEventId = eventId;
             }
             ResponseEntity<String> response = dispatch(event, root, eventType, eventId);
             if (claimedEventId != null) {
@@ -180,9 +187,11 @@ public class StripeWebhookController {
             subscriptions.refreshSubscription(id);
             return ResponseEntity.ok("Subscription synchronized");
         }
-        if ("invoice.paid".equals(eventType)
-                || "invoice.payment_succeeded".equals(eventType)
-                || "invoice.payment_failed".equals(eventType)) {
+        if ("invoice.payment_succeeded".equals(eventType)) {
+            // invoice.paid is sent for the same invoice and already re-reads the subscription.
+            return ResponseEntity.ok("Handled by invoice.paid");
+        }
+        if ("invoice.paid".equals(eventType) || "invoice.payment_failed".equals(eventType)) {
             if (environment != null && environment.sandbox()) {
                 return ResponseEntity.ok("Invoice webhook ignored in sandbox");
             }
@@ -198,7 +207,8 @@ public class StripeWebhookController {
             // The subscription is read back from Stripe, so late or out-of-order events cannot regress it.
             if ("invoice.paid".equals(eventType)) {
                 Optional<BillingAccount> updatedAccount = subscriptions.refreshSubscriptionReturning(id);
-                updatedAccount.ifPresent(account -> handOverPaidInvoice(eventId, id, invoice, account));
+                if (updatedAccount.isPresent()) handOverPaidInvoice(eventId, id, invoice, updatedAccount.get());
+                else keepUnmatchedInvoice(eventId, id, invoice);
             } else {
                 subscriptions.refreshSubscription(id);
             }
@@ -208,7 +218,13 @@ public class StripeWebhookController {
             if (environment != null && environment.sandbox()) {
                 return ResponseEntity.ok("Subscription webhook ignored in sandbox");
             }
-            String sessionId = root.path("data").path("object").path("id").asText("");
+            JsonNode expired = root.path("data").path("object");
+            // Abandoned diner-order checkouts (payment mode, often on connected accounts) are not ours to clear.
+            if (!"subscription".equals(expired.path("mode").asText("")) || connectedAccountEvent(root)
+                    || !subscriptions.configured()) {
+                return ResponseEntity.ok("Expired checkout ignored");
+            }
+            String sessionId = expired.path("id").asText("");
             if (!sessionId.isBlank()) {
                 subscriptions.expireCheckout(sessionId);
             }
@@ -323,11 +339,15 @@ public class StripeWebhookController {
 
     /**
      * Hands a paid platform invoice to {@link SubscriptionInvoicePaidPort} (Brasatech's own invoicing, J52).
-     * Only invoices of a subscription linked to the location, with an amount above zero, are handed over.
+     * The location is the tenant of the subscription's metadata, even when that subscription is no longer the
+     * one linked to the location (for example the last invoice of a cancelled one). Invoices of 0 € are skipped.
      * A failure in the port fails the webhook, so Stripe retries it: the port must be idempotent by invoice id.
      */
     private void handOverPaidInvoice(String eventId, String subscriptionId, JsonNode invoice, BillingAccount account) {
-        if (!subscriptionId.equals(account.subscriptionId())) return;
+        if (!subscriptionId.equals(account.subscriptionId())) {
+            log.info("Paid invoice {} belongs to subscription {} of {}, not the one linked now; handed over by its metadata tenant",
+                    invoice.path("id").asText(""), subscriptionId, account.tenantId());
+        }
         SubscriptionInvoicePaidEvent paid = toInvoicePaidEvent(eventId, subscriptionId, invoice, account);
         if (paid.amountPaidCents() <= 0) {
             log.info("Paid subscription invoice {} of {} has no amount; not handed over", paid.invoiceId(), paid.tenantId());
@@ -339,6 +359,18 @@ public class StripeWebhookController {
             return;
         }
         invoicePaidPort.onInvoicePaid(paid);
+    }
+
+    /** A paid invoice of a subscription whose metadata names no known location: kept for reconciliation (J52). */
+    private void keepUnmatchedInvoice(String eventId, String subscriptionId, JsonNode invoice) {
+        long amount = invoice.path("amount_paid").asLong(0L);
+        if (amount <= 0) return;
+        String invoiceId = invoice.path("id").asText("");
+        String currency = invoice.path("currency").asText("");
+        log.warn("Paid subscription invoice {} ({} {}) matches no location; kept for reconciliation", invoiceId, amount, currency);
+        if (webhookEvents != null) {
+            webhookEvents.recordUnmatchedInvoice(invoiceId, subscriptionId, amount, currency, eventId, clock.instant());
+        }
     }
 
     private SubscriptionInvoicePaidEvent toInvoicePaidEvent(

@@ -17,3 +17,18 @@ ALTER TABLE public.tenant_billing
 
 ALTER TABLE public.tenant_billing
     ADD COLUMN IF NOT EXISTS trial_reminder_1d_sent_at TIMESTAMP WITH TIME ZONE;
+
+-- J65: when a renewal payment failed (past_due). Orders stay open for a 3-day grace period from it.
+ALTER TABLE public.tenant_billing
+    ADD COLUMN IF NOT EXISTS past_due_since TIMESTAMP WITH TIME ZONE;
+
+-- Paid platform invoices that could not be matched to a location (no tenant in the subscription
+-- metadata, or an unknown tenant). Kept for reconciliation by Brasatech's invoicing (J52).
+CREATE TABLE IF NOT EXISTS public.stripe_unmatched_invoices (
+    invoice_id VARCHAR(128) PRIMARY KEY,
+    subscription_id VARCHAR(128),
+    amount_paid_cents BIGINT NOT NULL,
+    currency VARCHAR(8),
+    stripe_event_id VARCHAR(128),
+    received_at TIMESTAMP WITH TIME ZONE NOT NULL
+);

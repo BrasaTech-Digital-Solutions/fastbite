@@ -117,7 +117,9 @@ public class StripeService {
     /** The checkout session as Stripe has it now: the trusted source for whether and how much was paid. */
     public Session retrieveSession(String sessionId) throws StripeException {
         requireSecretKey();
-        return Session.retrieve(sessionId);
+        // Called from the webhook: bounded time and no silent retries (Stripe retries the event instead).
+        return Session.retrieve(sessionId, (java.util.Map<String, Object>) null, com.stripe.net.RequestOptions.builder()
+                .setApiKey(secretKey).setConnectTimeout(5000).setReadTimeout(15000).setMaxNetworkRetries(0).build());
     }
 
     /**

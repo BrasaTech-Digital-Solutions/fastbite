@@ -15,15 +15,19 @@ public interface StripeWebhookEventPort {
     /** How long processed event ids are kept. Stripe stops retrying after three days. */
     Duration RETENTION = Duration.ofDays(30);
 
-    /**
-     * Claims {@code eventId} for processing.
-     *
-     * @return {@code true} if this delivery may handle the event: it is new, or an earlier claim was
-     *         never completed and is older than {@link #STALE_CLAIM}; {@code false} for a duplicate.
-     */
-    boolean tryClaim(String eventId, String eventType, Instant receivedAt);
+    /** Outcome of {@link #tryClaim}. */
+    enum Claim {
+        /** This delivery handles the event (new, or a stale unfinished claim taken over). */
+        CLAIMED,
+        /** The event was already handled: acknowledge it. */
+        DONE,
+        /** Another delivery is handling it right now: ask Stripe to retry later, it may still fail. */
+        IN_FLIGHT
+    }
 
-    /** Marks a claimed event as handled; later deliveries of it are duplicates. */
+    Claim tryClaim(String eventId, String eventType, Instant receivedAt);
+
+    /** Marks a claimed event as handled; later deliveries of it are {@link Claim#DONE}. */
     void markProcessed(String eventId, Instant processedAt);
 
     /** Releases a claimed {@code eventId} when processing failed, so Stripe's retry is processed. */
@@ -31,4 +35,11 @@ public interface StripeWebhookEventPort {
 
     /** Deletes event ids received before {@code cutoff}. */
     int purgeOlderThan(Instant cutoff);
+
+    /**
+     * Keeps a paid platform invoice that matches no location, for reconciliation by J52.
+     * Idempotent by invoice id.
+     */
+    void recordUnmatchedInvoice(String invoiceId, String subscriptionId, long amountPaidCents, String currency,
+            String stripeEventId, Instant receivedAt);
 }
