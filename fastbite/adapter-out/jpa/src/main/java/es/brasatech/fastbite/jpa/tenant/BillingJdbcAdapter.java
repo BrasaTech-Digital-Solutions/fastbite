@@ -19,6 +19,15 @@ public class BillingJdbcAdapter implements BillingPort {
     @Override public Optional<BillingAccount> find(String tenant) {
         return transaction(source, c -> read(c, tenant));
     }
+    @Override public Optional<String> findTenantBySubscription(String subscriptionId) {
+        if (subscriptionId == null || subscriptionId.isBlank()) return Optional.empty();
+        return transaction(source, c -> {
+            try (var q = statement(c, "SELECT tenant_id FROM public.tenant_billing WHERE subscription_id = ?", subscriptionId);
+                    var r = q.executeQuery()) {
+                return r.next() ? Optional.of(r.getString(1)) : Optional.<String>empty();
+            }
+        });
+    }
     @Override public java.util.List<BillingAccount> findAll() {
         return transaction(source, c -> {
             var list = new java.util.ArrayList<BillingAccount>();

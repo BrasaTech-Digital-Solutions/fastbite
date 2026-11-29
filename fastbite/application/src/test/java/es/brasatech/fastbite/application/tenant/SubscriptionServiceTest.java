@@ -349,4 +349,62 @@ class SubscriptionServiceTest {
         assertThat(service.portal("cafe", "owner")).isEqualTo("https://billing.stripe.com/session");
         verify(gateway).portal("customer", "cafe");
     }
+
+    @Test void aRefreshWhoseStripeReadWentStaleWhileAnotherOneWroteReadsStripeAgain() {
+        long periodEnd = Instant.now().plus(30, ChronoUnit.DAYS).getEpochSecond();
+        account = account.subscribed("customer", "subscription", "trialing", periodEnd, 0, false);
+        when(port.findTenantBySubscription("subscription")).thenReturn(Optional.of("cafe"));
+        java.util.concurrent.atomic.AtomicInteger reads = new java.util.concurrent.atomic.AtomicInteger();
+        when(gateway.subscription("subscription")).thenAnswer(call -> {
+            if (reads.incrementAndGet() == 1) {
+                // While this read is in flight, a concurrent refresh stores Stripe's newer state ...
+                account = account.subscribed("customer", "subscription", "active", periodEnd, 0, true);
+                // ... and this read is the older one
+                return subscription("trialing", true);
+            }
+            return new SubscriptionGateway.Subscription("subscription", "customer", "cafe", "owner", "billing-key",
+                    "active", periodEnd, 0, true, true);
+        });
+
+        service.refreshSubscription("subscription");
+
+        assertThat(reads.get()).isEqualTo(2);
+        assertThat(account.status()).isEqualTo("active");
+        assertThat(account.cancelAtPeriodEnd()).isTrue();
+    }
+
+    @Test void aRowThatKeepsChangingFailsTheRefreshAfterThreeReadsSoStripeRetriesIt() {
+        long periodEnd = Instant.now().plus(30, ChronoUnit.DAYS).getEpochSecond();
+        account = account.subscribed("customer", "subscription", "trialing", periodEnd, 0, false);
+        when(port.findTenantBySubscription("subscription")).thenReturn(Optional.of("cafe"));
+        java.util.concurrent.atomic.AtomicInteger reads = new java.util.concurrent.atomic.AtomicInteger();
+        when(gateway.subscription("subscription")).thenAnswer(call -> {
+            account = account.subscribed("customer", "subscription", "active", periodEnd + reads.incrementAndGet(), 0, false);
+            return subscription("trialing", true);
+        });
+
+        assertThatThrownBy(() -> service.refreshSubscription("subscription")).isInstanceOf(IllegalStateException.class);
+        assertThat(reads.get()).isEqualTo(SubscriptionService.STALE_RETRIES);
+        assertThat(account.status()).isEqualTo("active");
+    }
+
+    @Test void aCheckoutRefreshAlsoRereadsStripeWhenTheRowChangedMeanwhile() {
+        when(gateway.checkout("checkout")).thenReturn(checkout(true));
+        java.util.concurrent.atomic.AtomicInteger reads = new java.util.concurrent.atomic.AtomicInteger();
+        account = account.checkout("checkout", null, 0);
+        when(gateway.subscription("subscription")).thenAnswer(call -> {
+            if (reads.incrementAndGet() == 1) {
+                account = account.subscribed("customer", "subscription", "active", 0, 0, true);
+                return subscription("trialing", true);
+            }
+            return new SubscriptionGateway.Subscription("subscription", "customer", "cafe", "owner", "billing-key",
+                    "active", Instant.now().plus(30, ChronoUnit.DAYS).getEpochSecond(), 0, true, true);
+        });
+
+        service.refreshCheckout("checkout");
+
+        assertThat(reads.get()).isEqualTo(2);
+        assertThat(account.status()).isEqualTo("active");
+        assertThat(account.cancelAtPeriodEnd()).isTrue();
+    }
 }

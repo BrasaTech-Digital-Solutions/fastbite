@@ -163,20 +163,43 @@ public class SubscriptionService {
         if (account.customerId() == null) throw new IllegalArgumentException("Activate a subscription before managing billing.");
         return gateway.portal(account.customerId(), tenant);
     }
+    /** How many times a refresh reads Stripe again when the billing row changed meanwhile. */
+    static final int STALE_RETRIES = 3;
+
     public void refreshCheckout(String checkoutId) {
         var session = gateway.checkout(checkoutId);
         if (!session.complete() || session.subscriptionId() == null || session.tenant() == null) return;
-        if (billing.find(session.tenant()).isEmpty()) return;
-        // Stripe is read before the row lock: no pooled connection is held during the network call.
-        var subscription = gateway.subscription(session.subscriptionId());
-        billing.updateLocked(session.tenant(), account -> {
-            if (!checkoutId.equals(account.checkoutId())) {
-                if (account.checkoutId() == null || !account.checkoutId().startsWith("pending:")
-                        || !account.billingKey().equals(session.billingKey()) || !String.valueOf(account.attempt()).equals(session.attempt())) return account;
-            }
-            var linked = account.checkout(session.id(), session.url(), session.expires());
-            return apply(linked, subscription);
-        });
+        for (int retry = 0; ; retry++) {
+            // Snapshot before the Stripe read: a refresh that wrote meanwhile makes this read stale (see below).
+            var snapshot = billing.find(session.tenant());
+            if (snapshot.isEmpty()) return;
+            // Stripe is read before the row lock: no pooled connection is held during the network call.
+            var subscription = gateway.subscription(session.subscriptionId());
+            var stale = new java.util.concurrent.atomic.AtomicBoolean();
+            billing.updateLocked(session.tenant(), account -> {
+                if (!account.equals(snapshot.get())) { stale.set(true); return account; }
+                if (!checkoutId.equals(account.checkoutId())) {
+                    if (account.checkoutId() == null || !account.checkoutId().startsWith("pending:")
+                            || !account.billingKey().equals(session.billingKey()) || !String.valueOf(account.attempt()).equals(session.attempt())) return account;
+                }
+                var linked = account.checkout(session.id(), session.url(), session.expires());
+                return apply(linked, subscription);
+            });
+            if (!stale.get()) return;
+            staleRetry(retry, session.tenant());
+        }
+    }
+    /**
+     * Two refreshes of one subscription can run at once (a webhook and the owner's Refresh, or two
+     * instances). Each reads Stripe before taking the row lock, so the slower one could overwrite a newer
+     * state with its older read. The row is snapshotted before the Stripe read; if it changed by the time
+     * the lock is held, the refresh reads Stripe again, at most {@link #STALE_RETRIES} times, then fails so
+     * the webhook is retried by Stripe.
+     */
+    private static void staleRetry(int retry, String tenant) {
+        if (retry + 1 >= STALE_RETRIES) {
+            throw new IllegalStateException("Billing of " + tenant + " kept changing during the refresh; retry later.");
+        }
     }
     public void expireCheckout(String checkoutId) {
         if (checkoutId == null || checkoutId.isBlank()) return;
@@ -192,23 +215,38 @@ public class SubscriptionService {
     }
     public Optional<BillingAccount> refreshSubscriptionReturning(String subscriptionId) {
         // Stripe is read before the row lock (pool of 2): the current subscription, and the open checkout
-        // that may link it. Every event re-reads Stripe's current state, so a late event cannot regress it.
-        var current = gateway.subscription(subscriptionId);
-        if (current.tenant() == null) return Optional.empty();
-        var snapshot = billing.find(current.tenant());
-        if (snapshot.isEmpty()) return Optional.empty();
-        String linkingCheckoutId = snapshot.get().checkoutId();
-        var linking = !subscriptionId.equals(snapshot.get().subscriptionId())
-                && linkingCheckoutId != null && !linkingCheckoutId.startsWith("pending:")
-                ? gateway.checkout(linkingCheckoutId) : null;
-        BillingAccount updated = billing.updateLocked(current.tenant(), account -> {
-            if (!subscriptionId.equals(account.subscriptionId())) {
-                if (linking == null || !linkingCheckoutId.equals(account.checkoutId())
-                        || !linking.complete() || !subscriptionId.equals(linking.subscriptionId())) return account;
+        // that may link it. Every event re-reads Stripe's current state, so a late event cannot regress it,
+        // and the row is snapshotted before those reads so a concurrent refresh cannot be overwritten.
+        String tenant = billing.findTenantBySubscription(subscriptionId).orElse(null);
+        for (int retry = 0; ; ) {
+            var snapshot = tenant == null ? Optional.<BillingAccount>empty() : billing.find(tenant);
+            var current = gateway.subscription(subscriptionId);
+            if (current.tenant() == null) return Optional.empty();
+            if (!current.tenant().equals(tenant)) {
+                // First event of a subscription not linked yet: its location is known only now, so the
+                // snapshot is taken and Stripe read again
+                tenant = current.tenant();
+                if (billing.find(tenant).isEmpty()) return Optional.empty();
+                continue;
             }
-            return apply(account, current);
-        });
-        return Optional.of(updated);
+            if (snapshot.isEmpty()) return Optional.empty();
+            String linkingCheckoutId = snapshot.get().checkoutId();
+            var linking = !subscriptionId.equals(snapshot.get().subscriptionId())
+                    && linkingCheckoutId != null && !linkingCheckoutId.startsWith("pending:")
+                    ? gateway.checkout(linkingCheckoutId) : null;
+            var stale = new java.util.concurrent.atomic.AtomicBoolean();
+            BillingAccount before = snapshot.get();
+            BillingAccount updated = billing.updateLocked(tenant, account -> {
+                if (!account.equals(before)) { stale.set(true); return account; }
+                if (!subscriptionId.equals(account.subscriptionId())) {
+                    if (linking == null || !linkingCheckoutId.equals(account.checkoutId())
+                            || !linking.complete() || !subscriptionId.equals(linking.subscriptionId())) return account;
+                }
+                return apply(account, current);
+            });
+            if (!stale.get()) return Optional.of(updated);
+            staleRetry(retry++, tenant);
+        }
     }
     public void refresh(String tenant, String owner) {
         var account = account(tenant, owner);
