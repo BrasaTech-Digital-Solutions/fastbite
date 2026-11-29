@@ -226,10 +226,15 @@ PYCODE
 }
 
 echo "== [0/6] Host header & redirect isolation"
+# The long-lived demo location of the main local stack (read only). A fresh stack has none: its checks are skipped.
+DEMO="${FASTBITE_CHECK_DEMO_TENANT:-cake}"
+DEMO_PRESENT=0
+[ "$(curl -s -o /dev/null -w '%{http_code}' "$S/$DEMO/menu")" = "200" ] && DEMO_PRESENT=1
+[ "$DEMO_PRESENT" -eq 1 ] || echo "SKIP demo location $DEMO checks: it does not exist on this stack"
 check_redirect "$P/owner/console" "$P" "/login"
-check_redirect "$P/cake/counter" "$P" "/cake/login"
+[ "$DEMO_PRESENT" -eq 1 ] && check_redirect "$P/$DEMO/counter" "$P" "/$DEMO/login"
 check_redirect "$S/owner/console" "$S" "/login"
-check_redirect "$S/cake/counter" "$S" "/cake/login"
+[ "$DEMO_PRESENT" -eq 1 ] && check_redirect "$S/$DEMO/counter" "$S" "/$DEMO/login"
 
 echo "== [1/6] Setting up $T: signup in production, cafe concept, cash payment in sandbox"
 SIGNUP_HTML=$(curl -s -c "$J" -b "$J" "$P/signup")
@@ -680,7 +685,9 @@ else
 fi
 
 echo "== [3/6] Guest surfaces & Legal pages"
-for path in "/$T/menu" "/$T/allergens" "/cake/menu" "/cake/allergens" "/verifactu/declaracion-responsable"; do
+DEMO_PATHS=()
+[ "$DEMO_PRESENT" -eq 1 ] && DEMO_PATHS=("/$DEMO/menu" "/$DEMO/allergens")
+for path in "/$T/menu" "/$T/allergens" "${DEMO_PATHS[@]}" "/verifactu/declaracion-responsable"; do
   check "$G" "$S$path"
 done
 for lang in es en pt; do
@@ -1437,7 +1444,7 @@ for url in "$P/nosuchplace$T/menu" "$S/nosuchplace$T/counter" "$P/$T/menu/no-suc
 done
 
 # The public schema holds only platform tables (V23); restaurant data lives in tenant_* schemas.
-PLATFORM_TABLES="account_email_limits account_email_outbox account_tokens digital_sign_webhook_events fiscal_issuers flyway_schema_history group_quote_requests guest_action_limits guest_action_lock legal_acceptances location_appearance location_promotion_lease location_promotions owner_appearance owner_onboarding owner_setup_tokens pending_registrations sandbox_provisioning sandbox_sign_in signup_reservation_lock spring_session spring_session_attributes tenant_billing tenant_lifecycle tenant_locations user_roles users verifactu_authorizations"
+PLATFORM_TABLES="account_email_limits account_email_outbox account_tokens admin_audit_log admin_exceptions brasatech_invoice_credit_notes brasatech_invoice_series brasatech_invoices brasatech_pending_corrections brasatech_verifactu_chain brasatech_verifactu_installations brasatech_verifactu_records digital_sign_webhook_events fiscal_issuers flyway_schema_history group_quote_requests guest_action_limits guest_action_lock job_last_runs legal_acceptances location_appearance location_name_holds location_promotion_lease location_promotions nif_trials owner_appearance owner_onboarding owner_setup_tokens pending_owner_deletions pending_registrations pending_sandbox_deletions pending_sandbox_exception_syncs pending_sandbox_owner_deletions pending_sandbox_session_invalidations sandbox_owner_deletion_watermarks sandbox_provisioning sandbox_pruning_settings sandbox_pruning_settings_audit sandbox_pruning_state sandbox_sign_in signup_reservation_lock spring_session spring_session_attributes stripe_unmatched_invoices stripe_webhook_events tenant_billing tenant_lifecycle tenant_locations user_roles users verifactu_authorizations"
 for db in fastbite_production fastbite_sandbox; do
   PUBLIC_TABLES=$($DC exec -T postgres psql -U fastbite -d "$db" -tAc "select string_agg(table_name, ' ' order by table_name) from information_schema.tables where table_schema = 'public'" 2>/dev/null | tr -d '\r')
   if [ "$PUBLIC_TABLES" = "$PLATFORM_TABLES" ]; then
