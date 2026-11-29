@@ -2,6 +2,7 @@ package es.brasatech.fastbite.controller;
 
 import es.brasatech.fastbite.application.office.PasswordRecoveryService;
 import es.brasatech.fastbite.application.platform.PlatformLink;
+import es.brasatech.fastbite.application.platform.SandboxSessionInvalidationService;
 import es.brasatech.fastbite.application.tenant.PasswordPolicy;
 import es.brasatech.fastbite.domain.tenant.TenantContext;
 import es.brasatech.fastbite.security.AccountSessionInvalidator;
@@ -22,15 +23,23 @@ public class PasswordRecoveryController {
     private final PasswordEncoder encoder;
     private final AccountSessionInvalidator sessions;
     private final PlatformLink link;
+    private final SandboxSessionInvalidationService sandboxSessionInvalidation;
 
     @Autowired
     public PasswordRecoveryController(PasswordRecoveryService recovery, PasswordEncoder encoder,
-            AccountSessionInvalidator sessions, @Autowired(required = false) PlatformLink link) {
-        this.recovery = recovery; this.encoder = encoder; this.sessions = sessions; this.link = link;
+            AccountSessionInvalidator sessions, @Autowired(required = false) PlatformLink link,
+            @Autowired(required = false) SandboxSessionInvalidationService sandboxSessionInvalidation) {
+        this.recovery = recovery; this.encoder = encoder; this.sessions = sessions;
+        this.link = link; this.sandboxSessionInvalidation = sandboxSessionInvalidation;
+    }
+
+    public PasswordRecoveryController(PasswordRecoveryService recovery, PasswordEncoder encoder,
+            AccountSessionInvalidator sessions, PlatformLink link) {
+        this(recovery, encoder, sessions, link, null);
     }
 
     public PasswordRecoveryController(PasswordRecoveryService recovery, PasswordEncoder encoder, AccountSessionInvalidator sessions) {
-        this(recovery, encoder, sessions, null);
+        this(recovery, encoder, sessions, null, null);
     }
 
     @GetMapping("/forgot-password") public String forgot(Model model) {
@@ -62,6 +71,9 @@ public class PasswordRecoveryController {
         var account = recovery.reset(token, encoder.encode(password));
         if (account.isEmpty()) return invalid(model, response);
         sessions.invalidate(account.get().username(), account.get().tenantId(), null);
+        if (account.get().tenantId() == null && sandboxSessionInvalidation != null) {
+            sandboxSessionInvalidation.invalidateNowOrEnqueue(account.get().username());
+        }
         return account.get().tenantId() == null ? "redirect:/login?reset" : "redirect:/login?reset&tenantId=" + account.get().tenantId();
     }
     private static String invalid(Model model, HttpServletResponse response) {

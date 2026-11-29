@@ -20,6 +20,7 @@ import es.brasatech.fastbite.domain.tenant.AdminExceptionType;
 import es.brasatech.fastbite.domain.tenant.TenantContext;
 import es.brasatech.fastbite.domain.tenant.TenantLocation;
 import es.brasatech.fastbite.domain.tenant.TenantProvisioningInProgressException;
+import es.brasatech.fastbite.security.AccountSessionInvalidator;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -76,6 +77,7 @@ public class LinkController {
     private final AdminExceptionService adminExceptionService;
     private final TenantRegistrationPort registrationPort;
     private final SandboxPruningService sandboxPruningService;
+    private final AccountSessionInvalidator sessionInvalidator;
     private final Clock clock;
     private final ZoneId ordersTimeZone;
 
@@ -90,6 +92,7 @@ public class LinkController {
             @Autowired(required = false) AdminExceptionService adminExceptionService,
             @Autowired(required = false) TenantRegistrationPort registrationPort,
             @Autowired(required = false) SandboxPruningService sandboxPruningService,
+            @Autowired(required = false) AccountSessionInvalidator sessionInvalidator,
             @Autowired(required = false) Clock clock,
             @Value("${fastbite.orders.time-zone:Europe/Madrid}") String ordersTimeZone) {
         this.environment = environment;
@@ -107,8 +110,26 @@ public class LinkController {
         this.adminExceptionService = adminExceptionService;
         this.registrationPort = registrationPort;
         this.sandboxPruningService = sandboxPruningService;
+        this.sessionInvalidator = sessionInvalidator;
         this.clock = clock == null ? Clock.systemUTC() : clock;
         this.ordersTimeZone = ZoneId.of(ordersTimeZone == null || ordersTimeZone.isBlank() ? "Europe/Madrid" : ordersTimeZone);
+    }
+
+    public LinkController(PlatformEnvironment environment, PlatformLink link, LinkedLocationService locations,
+            PasswordEncoder passwords, ObjectMapper json, String version,
+            TenantLocationService tenantLocationService, ProductService productService,
+            TenantBackupRestorePort backupRestorePort,
+            TenantDeletionPort deletionPort,
+            TenantRoutingResolver routingResolver,
+            AdminExceptionStore adminExceptionStore,
+            AdminExceptionService adminExceptionService,
+            TenantRegistrationPort registrationPort,
+            SandboxPruningService sandboxPruningService,
+            Clock clock,
+            String ordersTimeZone) {
+        this(environment, link, locations, passwords, json, version, tenantLocationService, productService,
+                backupRestorePort, deletionPort, routingResolver, adminExceptionStore, adminExceptionService,
+                registrationPort, sandboxPruningService, null, clock, ordersTimeZone);
     }
 
     public LinkController(PlatformEnvironment environment, PlatformLink link, LinkedLocationService locations,
@@ -241,6 +262,37 @@ public class LinkController {
         return ResponseEntity.ok(Map.of("status", "synced"));
     }
 
+    /**
+     * Sandbox-only idempotent endpoint called by production when an owner changes or resets their
+     * password (J61), signing the owner out of any active sandbox sessions.
+     */
+    @PostMapping("/internal/link/invalidate-owner-sessions")
+    public ResponseEntity<Map<String, String>> invalidateOwnerSessions(@RequestBody(required = false) byte[] content,
+            @RequestHeader(value = "X-FastBite-Signature", required = false) String signature,
+            @RequestHeader(value = "X-FastBite-Version", required = false) String senderVersion) {
+        if (!environment.sandbox() || !link.linked()) {
+            return ResponseEntity.notFound().build();
+        }
+        if (content == null || content.length == 0 || !LinkSignature.verify(link.secret(), signature, content, clock.instant())) {
+            log.warn("Refused an invalidate-owner-sessions link call without a valid signature");
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("message", "Not signed by production"));
+        }
+        if (!version.equals(senderVersion)) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("message",
+                    "The sandbox runs FastBite " + version + ", production " + senderVersion));
+        }
+        JsonNode body = json.readTree(content);
+        String ownerUsername = text(body, "ownerUsername");
+        if (ownerUsername == null || ownerUsername.isBlank()) {
+            return ResponseEntity.badRequest().body(Map.of("message", "ownerUsername is required"));
+        }
+        if (sessionInvalidator != null) {
+            sessionInvalidator.invalidate(ownerUsername.strip(), null, null);
+        }
+        log.info("Invalidated sandbox sessions for owner {} via production link", ownerUsername.strip());
+        return ResponseEntity.ok(Map.of("status", "invalidated"));
+    }
+
     @PostMapping("/internal/link/production-bundle")
     public ResponseEntity<?> bundle(@RequestBody(required = false) byte[] content,
             @RequestHeader(value = "X-FastBite-Signature", required = false) String signature,
@@ -335,6 +387,43 @@ public class LinkController {
         response.setHeader(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"setup-" + tenantId + ".zip\"");
         backupRestorePort.exportProductionBundle(tenantId, response.getOutputStream());
         return null;
+    }
+
+    /**
+     * Production-only lightweight endpoint returning the deterministic SHA-256 hash of production's
+     * current setup bundle so a clean sandbox entry skips downloading the ZIP when unchanged.
+     */
+    @PostMapping("/internal/link/production-setup-hash")
+    public ResponseEntity<Map<String, String>> productionSetupHash(@RequestBody(required = false) byte[] content,
+            @RequestHeader(value = "X-FastBite-Signature", required = false) String signature,
+            @RequestHeader(value = "X-FastBite-Version", required = false) String senderVersion) {
+        if (!environment.production() || !link.linked()) {
+            return ResponseEntity.notFound().build();
+        }
+        if (content == null || content.length == 0 || !LinkSignature.verify(link.secret(), signature, content, clock.instant())) {
+            log.warn("Refused a production-setup-hash link call without a valid signature");
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("message", "Not signed by sandbox"));
+        }
+        if (!version.equals(senderVersion)) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("message",
+                    "Production runs FastBite " + version + ", sandbox " + senderVersion));
+        }
+        JsonNode body = json.readTree(content);
+        String tenantId = text(body, "tenantId");
+        String ownerUsername = text(body, "ownerUsername");
+        if (tenantId == null || tenantId.isBlank() || ownerUsername == null || ownerUsername.isBlank()) {
+            return ResponseEntity.badRequest().body(Map.of("message", "tenantId and ownerUsername are required"));
+        }
+        if (tenantLocationService.getLocation(tenantId).isEmpty()) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                    .body(Map.of("message", "Location " + tenantId + " not found in production"));
+        }
+        if (!tenantLocationService.isOwnerOf(ownerUsername, tenantId)) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                    .body(Map.of("message", "User " + ownerUsername + " does not own location " + tenantId));
+        }
+        String bundleHash = backupRestorePort.computeProductionBundleHash(tenantId);
+        return ResponseEntity.ok(Map.of("bundleHash", bundleHash == null ? "" : bundleHash));
     }
 
     /**

@@ -117,6 +117,14 @@ public interface SandboxPruningStore {
         return false;
     }
 
+    /**
+     * Multi-instance DB lease for an awake clean-sandbox sync from production: claims {@code wake_token}
+     * only when the location is awake and no active pruning claim or wake lease holds the row.
+     */
+    default boolean claimSyncWake(String tenantId, String wakeToken, Instant now, Instant expiresAt) {
+        return false;
+    }
+
     /** Renews an active wake lease conditionally on {@code wakeToken}; returns {@code false} if lost. */
     default boolean renewWake(String tenantId, String wakeToken, Instant newExpiresAt) {
         return false;

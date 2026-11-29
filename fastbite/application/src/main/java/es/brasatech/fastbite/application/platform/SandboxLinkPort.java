@@ -5,6 +5,7 @@ import es.brasatech.fastbite.domain.tenant.AdminException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.time.Instant;
+import java.util.Optional;
 import java.util.UUID;
 
 /** Production's calls to its sandbox. */
@@ -65,7 +66,7 @@ public interface SandboxLinkPort {
                 new ProductionLocationStatus(false, false, false, false, false, null, false, false);
     }
 
-    enum Reason { UNREACHABLE, OTHER_VERSION, NOTHING_TO_PROMOTE, TOO_LARGE, TIMED_OUT, REFUSED }
+    enum Reason { UNREACHABLE, OTHER_VERSION, NOTHING_TO_PROMOTE, TOO_LARGE, TIMED_OUT, REFUSED, LOCATION_ABSENT }
 
     /** The sandbox could not take it now: it is down, on another version during a release, or refused it. */
     class Unavailable extends RuntimeException {
@@ -211,6 +212,22 @@ public interface SandboxLinkPort {
      */
     default InputStream streamProductionSetupBundle(String tenantId, String ownerUsername, long maxBytes) {
         throw new Unavailable(Reason.UNREACHABLE, "Production setup bundle streaming over link is not supported");
+    }
+
+    /**
+     * Lightweight read-only query asking production for its current setup bundle SHA-256 hash so
+     * a clean sandbox entry can skip downloading and importing the ZIP when nothing changed.
+     */
+    default Optional<String> fetchProductionSetupBundleHash(String tenantId, String ownerUsername) {
+        return Optional.empty();
+    }
+
+    /**
+     * Best-effort / retried owner-level call telling the linked sandbox to sign out all active
+     * sessions for the given owner after a production password change or reset (J61).
+     */
+    default void invalidateSandboxOwnerSessions(String ownerUsername) {
+        throw new Unavailable(Reason.UNREACHABLE, "Sandbox owner session invalidation over link is not supported");
     }
 
     /**

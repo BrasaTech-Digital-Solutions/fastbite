@@ -22,6 +22,7 @@ import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -36,8 +37,10 @@ public class HttpSandboxLink implements SandboxLinkPort {
     public static final String VERSION = "X-FastBite-Version";
     static final String LOCATIONS = "/internal/link/locations";
     static final String OWNER_PROFILE = "/internal/link/owner-profile";
+    static final String INVALIDATE_OWNER_SESSIONS = "/internal/link/invalidate-owner-sessions";
     static final String PRODUCTION_BUNDLE = "/internal/link/production-bundle";
     static final String PRODUCTION_SETUP_BUNDLE = "/internal/link/production-setup-bundle";
+    static final String PRODUCTION_SETUP_HASH = "/internal/link/production-setup-hash";
     static final String PROMOTION_RECORDED = "/internal/link/promotion-recorded";
     static final String LOCATION_STATUS = "/internal/link/location-status";
     static final String DELETE_LOCATION = "/internal/link/delete-location";
@@ -126,6 +129,41 @@ public class HttpSandboxLink implements SandboxLinkPort {
     @Override
     public InputStream streamProductionSetupBundle(String tenantId, String ownerUsername, long maxBytes) {
         return streamSignedBundle(PRODUCTION_SETUP_BUNDLE, tenantId, ownerUsername, maxBytes);
+    }
+
+    @Override
+    public Optional<String> fetchProductionSetupBundleHash(String tenantId, String ownerUsername) {
+        if (!link.linked() || tenantId == null || tenantId.isBlank() || ownerUsername == null || ownerUsername.isBlank()) {
+            return Optional.empty();
+        }
+        var body = json.createObjectNode()
+                .put("tenantId", tenantId)
+                .put("ownerUsername", ownerUsername);
+        String responseBody = postSignedJsonForBody(
+                PRODUCTION_SETUP_HASH, json.writeValueAsBytes(body), "fetching production setup bundle hash");
+        if (responseBody == null || responseBody.isBlank()) {
+            return Optional.empty();
+        }
+        try {
+            var tree = json.readTree(responseBody);
+            if (tree != null && tree.hasNonNull("bundleHash")) {
+                String hash = tree.get("bundleHash").asString();
+                if (hash != null && !hash.isBlank()) {
+                    return Optional.of(hash.strip());
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return Optional.empty();
+    }
+
+    @Override
+    public void invalidateSandboxOwnerSessions(String ownerUsername) {
+        if (!link.linked() || ownerUsername == null || ownerUsername.isBlank()) {
+            throw new Unavailable(Reason.UNREACHABLE, "No sandbox is linked");
+        }
+        var body = json.createObjectNode().put("ownerUsername", ownerUsername);
+        postSignedJson(INVALIDATE_OWNER_SESSIONS, json.writeValueAsBytes(body), "invalidating sandbox owner sessions");
     }
 
     @Override
@@ -428,7 +466,11 @@ public class HttpSandboxLink implements SandboxLinkPort {
         }
         if (response.statusCode() / 100 != 2) {
             String reason = response.body() == null ? "" : response.body();
-            throw new Unavailable(response.statusCode() == 409 ? Reason.OTHER_VERSION : Reason.UNREACHABLE,
+            Reason mapped = Reason.UNREACHABLE;
+            if (response.statusCode() == 409) {
+                mapped = reason.contains("location_absent") ? Reason.LOCATION_ABSENT : Reason.OTHER_VERSION;
+            }
+            throw new Unavailable(mapped,
                     "The sandbox answered " + response.statusCode() + ": "
                             + reason.substring(0, Math.min(300, reason.length())));
         }

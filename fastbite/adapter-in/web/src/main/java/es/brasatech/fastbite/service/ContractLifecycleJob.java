@@ -301,7 +301,7 @@ public class ContractLifecycleJob {
                     routingResolver.evictCache(customDomain);
                 }
                 if (sandboxDeletionSync != null) {
-                    sandboxDeletionSync.deleteNowOrEnqueue(tenantId, d.owner());
+                    sandboxDeletionSync.enqueueDelete(tenantId, d.owner());
                 }
                 actions.incrementAndGet();
                 log.info("ContractLifecycleJob: deleted non-fiscal data and closed location {}", tenantId);

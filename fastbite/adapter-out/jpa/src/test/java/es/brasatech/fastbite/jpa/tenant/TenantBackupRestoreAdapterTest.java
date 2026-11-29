@@ -360,6 +360,22 @@ class TenantBackupRestoreAdapterTest {
         FiscalProfileEntity after = transactionTemplate.execute(s -> entityManager.find(FiscalProfileEntity.class, FiscalProfileEntity.ID));
         assertNotNull(after);
         assertEquals("B12345678", after.getTaxId());
+
+        // Also when incoming bundle has NO fiscal profile (null), opened production keeps its fiscal profile & sets locked
+        TenantContext.setCurrentTenant(sandbox);
+        transactionTemplate.execute(s -> {
+            entityManager.createNativeQuery("DELETE FROM fiscal_profile").executeUpdate();
+            return null;
+        });
+        ByteArrayOutputStream nullProfileBundle = new ByteArrayOutputStream();
+        backupRestoreAdapter.exportProductionBundle(sandbox, nullProfileBundle);
+
+        TenantContext.setCurrentTenant(production);
+        var nullResult = backupRestoreAdapter.importProductionBundle(production, new ByteArrayInputStream(nullProfileBundle.toByteArray()));
+        assertTrue(nullResult.fiscalProfileLocked());
+        FiscalProfileEntity afterNull = transactionTemplate.execute(s -> entityManager.find(FiscalProfileEntity.class, FiscalProfileEntity.ID));
+        assertNotNull(afterNull);
+        assertEquals("B12345678", afterNull.getTaxId());
     }
 
     @Test

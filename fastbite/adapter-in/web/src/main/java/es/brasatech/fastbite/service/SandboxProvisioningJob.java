@@ -7,6 +7,8 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
+import java.time.Instant;
+
 /** Sends production's new locations to the sandbox, and again those it could not take yet. */
 @Component
 @Slf4j
@@ -36,11 +38,15 @@ public class SandboxProvisioningJob {
     }
 
     public int run() {
+        return run(null);
+    }
+
+    public int run(Instant deadline) {
         if (!provisioning.active()) {
             return 0;
         }
         try {
-            return provisioning.sendDue();
+            return provisioning.sendDue(deadline);
         } catch (RuntimeException e) {
             log.warn("Locations could not be sent to the sandbox: {}", e.getMessage());
             return 0;

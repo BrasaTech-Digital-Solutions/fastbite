@@ -26,6 +26,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.ByteArrayInputStream;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -77,6 +78,13 @@ class SyncAuditApplicationTest {
         linkedLocationService.receive(new SandboxLinkPort.LinkedLocation(
                 "bistro", "ana", "Ana", "RESTAURANT", "ana@example.test", T0, "es"), "hash");
         verify(registration).syncOwnerContact("ana", "Ana", "ana@example.test", T0, "es");
+
+        // Best-effort: a syncOwnerContact failure MUST NOT fail sandbox provisioning
+        doThrow(new RuntimeException("unique violation")).when(registration)
+                .syncOwnerContact(eq("ana"), any(), any(), any(), any());
+        when(locations.getLocation("bistro")).thenReturn(Optional.of(loc("1", "ana", "bistro")));
+        linkedLocationService.receive(new SandboxLinkPort.LinkedLocation(
+                "bistro", "ana", "Ana", "RESTAURANT", "ana@example.test", T0, "es"), "hash");
 
         OwnerEmailPort ownerEmails = mock(OwnerEmailPort.class);
         PendingSignupService pendingSignup = mock(PendingSignupService.class);
@@ -188,22 +196,92 @@ class SyncAuditApplicationTest {
         assertThat(summary.skippedExempt()).isEqualTo(1);
         verify(deletionPort, never()).dropTenantDataKeepMapping(anyString());
 
-        // syncFromProductionIfClean: syncs when sandbox matches last_promoted_bundle_hash, skips when dirty
+        // syncFromProductionIfClean: syncs when hash differs under wake lease, skips when unchanged, concurrent entries -> 1 import
         SandboxPruningState cleanState = new SandboxPruningState(
                 "cleanloc", T0, null, null, null, null, null, null,
                 null, null, null, null, null, T0, "hash-v1", null, null, null, null, null, null, false, null, null, null, null, null);
         when(store.findState("cleanloc")).thenReturn(Optional.of(cleanState));
-        when(backupPort.computeProductionBundleHash("cleanloc")).thenReturn("hash-v1", "hash-v2");
+        when(store.claimSyncWake(eq("cleanloc"), anyString(), any(), any())).thenReturn(true, false, true);
+        when(store.renewWake(eq("cleanloc"), anyString(), any())).thenReturn(true);
+        when(backupPort.computeProductionBundleHash("cleanloc")).thenReturn("hash-v1");
+        when(backupPort.computeProductionBundleHash(any(InputStream.class))).thenReturn("hash-v2");
+        when(sandboxLink.fetchProductionSetupBundleHash("cleanloc", "ana"))
+                .thenReturn(Optional.of("hash-v2"), Optional.of("hash-v1"));
         when(sandboxLink.streamProductionSetupBundle(eq("cleanloc"), eq("ana"), anyLong()))
                 .thenReturn(new ByteArrayInputStream("zip-bytes".getBytes(StandardCharsets.UTF_8)));
 
+        // First entry with changed production hash -> imports once
         assertThat(svc.syncFromProductionIfClean("cleanloc", "ana")).isTrue();
         verify(backupPort).importProductionBundle(eq("cleanloc"), any());
         verify(store).recordPromotedBundleHash("cleanloc", "hash-v2");
 
-        // Dirty sandbox (unpromoted edits) must NOT be auto-overwritten
-        when(backupPort.computeProductionBundleHash("cleanloc")).thenReturn("dirty-hash");
+        // Concurrent entry while wake lease is held (claimSyncWake returns false) -> NO second import
         assertThat(svc.syncFromProductionIfClean("cleanloc", "ana")).isFalse();
+
+        // Second entry with NO production change (remote hash matches lastPromotedBundleHash) -> NO download/import
+        assertThat(svc.syncFromProductionIfClean("cleanloc", "ana")).isFalse();
+        verify(sandboxLink).streamProductionSetupBundle(eq("cleanloc"), eq("ana"), anyLong());
+
+        // J62: sandbox-only non-owner staff counts as unpromoted changes -> not auto-overwritten, archived instead of dropped
+        when(deletionPort.hasNonOwnerStaff("cleanloc")).thenReturn(true);
+        assertThat(svc.syncFromProductionIfClean("cleanloc", "ana")).isFalse();
+    }
+
+    @Test
+    void exceptionSyncRetriesLocationAbsentOnlyWhileProvisioningIsPending() {
+        PlatformLink link = new PlatformLink(PROD, "https://sandbox.example", "", "s".repeat(32), false);
+        SandboxLinkPort sandboxLink = mock(SandboxLinkPort.class);
+        PendingSandboxExceptionSyncPort pending = mock(PendingSandboxExceptionSyncPort.class);
+        AdminExceptionStore store = mock(AdminExceptionStore.class);
+        SandboxProvisioningPort provisioningQueue = mock(SandboxProvisioningPort.class);
+
+        AdminException ex = new AdminException(UUID.randomUUID(), AdminExceptionType.LEGAL_HOLD,
+                AdminExceptionTargetType.LOCATION, "bistro", null, "Hold", "admin", T0, null, null, null);
+        doThrow(new SandboxLinkPort.Unavailable(SandboxLinkPort.Reason.LOCATION_ABSENT, "409 location_absent"))
+                .when(sandboxLink).mirrorExceptionCreate(ex);
+
+        SandboxExceptionSyncService sync = new SandboxExceptionSyncService(
+                link, sandboxLink, pending, store, provisioningQueue, FIXED_CLOCK);
+
+        // When provisioning is PENDING -> enqueues retry
+        when(provisioningQueue.find("bistro")).thenReturn(Optional.of(
+                new SandboxProvisioningPort.Entry("bistro", "ana", "Ana", "RESTAURANT",
+                        SandboxProvisioningPort.State.PENDING, 0, null, T0)));
+        assertThat(sync.mirrorCreateNowOrEnqueue(ex)).isFalse();
+        verify(pending).enqueue(eq(ex.id()), eq(PendingSandboxExceptionSyncPort.Action.UPSERT), anyString(), eq(T0), any());
+
+        // When provisioning is DONE / absent -> marks done (no endless retry)
+        when(provisioningQueue.find("bistro")).thenReturn(Optional.empty());
+        assertThat(sync.mirrorCreateNowOrEnqueue(ex)).isFalse();
+        verify(pending).markDone(ex.id());
+    }
+
+    @Test
+    void sandboxSessionInvalidationNoOpInStandaloneAndRetriesInLinkedProduction() {
+        SandboxLinkPort sandboxLink = mock(SandboxLinkPort.class);
+        PendingSandboxSessionInvalidationPort pending = mock(PendingSandboxSessionInvalidationPort.class);
+
+        // Standalone: never calls sandbox
+        PlatformLink standalone = new PlatformLink(PROD, "", "", "", true);
+        SandboxSessionInvalidationService standaloneSvc = new SandboxSessionInvalidationService(
+                standalone, sandboxLink, pending, FIXED_CLOCK);
+        assertThat(standaloneSvc.invalidateNowOrEnqueue("ana")).isFalse();
+        verify(sandboxLink, never()).invalidateSandboxOwnerSessions(anyString());
+
+        // Linked production: failure queues retry, retry succeeds
+        PlatformLink linked = new PlatformLink(PROD, "https://sandbox.example", "", "s".repeat(32), false);
+        SandboxSessionInvalidationService linkedSvc = new SandboxSessionInvalidationService(
+                linked, sandboxLink, pending, FIXED_CLOCK);
+        doThrow(new SandboxLinkPort.Unavailable("down")).doNothing()
+                .when(sandboxLink).invalidateSandboxOwnerSessions("ana");
+        assertThat(linkedSvc.invalidateNowOrEnqueue("ana")).isFalse();
+        verify(pending).enqueue(eq("ana"), anyString(), eq(T0), any());
+
+        when(pending.due(eq(T0), anyInt())).thenReturn(List.of(
+                new PendingSandboxSessionInvalidationPort.PendingInvalidation("ana", 1, T0, "down")));
+        when(pending.claim(eq("ana"), eq(T0), any())).thenReturn(true);
+        assertThat(linkedSvc.sendDue(T0.plus(4, ChronoUnit.MINUTES))).isEqualTo(1);
+        verify(pending).markDone("ana");
     }
 
     @Test

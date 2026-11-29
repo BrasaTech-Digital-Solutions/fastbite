@@ -34,6 +34,7 @@ public class SandboxExceptionSyncService {
     private final SandboxLinkPort sandboxLink;
     private final PendingSandboxExceptionSyncPort pending;
     private final AdminExceptionStore store;
+    private final SandboxProvisioningPort provisioningQueue;
     private final Clock clock;
 
     @Autowired
@@ -42,12 +43,23 @@ public class SandboxExceptionSyncService {
             SandboxLinkPort sandboxLink,
             PendingSandboxExceptionSyncPort pending,
             AdminExceptionStore store,
+            @Autowired(required = false) SandboxProvisioningPort provisioningQueue,
             Clock clock) {
         this.link = Objects.requireNonNull(link, "link");
         this.sandboxLink = Objects.requireNonNull(sandboxLink, "sandboxLink");
         this.pending = Objects.requireNonNull(pending, "pending");
         this.store = Objects.requireNonNull(store, "store");
+        this.provisioningQueue = provisioningQueue;
         this.clock = Objects.requireNonNull(clock, "clock");
+    }
+
+    public SandboxExceptionSyncService(
+            PlatformLink link,
+            SandboxLinkPort sandboxLink,
+            PendingSandboxExceptionSyncPort pending,
+            AdminExceptionStore store,
+            Clock clock) {
+        this(link, sandboxLink, pending, store, null, clock);
     }
 
     public boolean mirrorCreateNowOrEnqueue(AdminException exception) {
@@ -66,6 +78,12 @@ public class SandboxExceptionSyncService {
                     exception.id(), exception.type(), exception.targetType(), exception.targetId());
             return true;
         } catch (RuntimeException e) {
+            if (shouldDropAbsentLocation(exception, e)) {
+                pending.markDone(exception.id());
+                log.info("Not retrying mirrored LOCATION exception {} for absent sandbox location {} (provisioning not pending)",
+                        exception.id(), exception.targetId());
+                return false;
+            }
             log.warn("Could not mirror admin exception {} to sandbox immediately; queued for retry: {}",
                     exception.id(), e.getMessage());
             pending.enqueue(exception.id(), PendingSandboxExceptionSyncPort.Action.UPSERT,
@@ -100,13 +118,23 @@ public class SandboxExceptionSyncService {
     }
 
     public int sendDue() {
+        return sendDue(null);
+    }
+
+    public int sendDue(Instant deadline) {
         if (!link.linkedProduction()) {
             return 0;
         }
         Instant now = clock.instant();
+        if (deadline != null && !now.isBefore(deadline)) {
+            return 0;
+        }
         List<PendingSandboxExceptionSyncPort.PendingSync> due = pending.due(now, BATCH_SIZE);
         int completed = 0;
         for (PendingSandboxExceptionSyncPort.PendingSync item : due) {
+            if (deadline != null && !clock.instant().isBefore(deadline)) {
+                break;
+            }
             UUID id = item.exceptionId();
             if (!pending.claim(id, now, now.minus(CLAIM_LEASE))) {
                 continue;
@@ -128,6 +156,12 @@ public class SandboxExceptionSyncService {
                 completed++;
                 log.info("Retry succeeded: sandbox {} for admin exception {}", item.action(), id);
             } catch (RuntimeException e) {
+                if (shouldDropAbsentLocation(exception, e)) {
+                    pending.markDone(id);
+                    log.info("Stopped retrying mirrored LOCATION exception {} for absent sandbox location {} (provisioning not pending)",
+                            id, exception.targetId());
+                    continue;
+                }
                 int nextAttempts = item.attempts() + 1;
                 Instant nextAt = now.plus(backoff(item.attempts()));
                 pending.reschedule(id, nextAttempts, nextAt, e.getMessage(), now);
@@ -136,6 +170,20 @@ public class SandboxExceptionSyncService {
             }
         }
         return completed;
+    }
+
+    private boolean shouldDropAbsentLocation(AdminException exception, RuntimeException error) {
+        if (exception == null || exception.targetType() != AdminExceptionTargetType.LOCATION) {
+            return false;
+        }
+        if (!(error instanceof SandboxLinkPort.Unavailable u)
+                || u.reason() != SandboxLinkPort.Reason.LOCATION_ABSENT) {
+            return false;
+        }
+        return provisioningQueue == null
+                || provisioningQueue.find(exception.targetId())
+                        .filter(e -> e.state() == SandboxProvisioningPort.State.PENDING)
+                        .isEmpty();
     }
 
     static Duration backoff(int attemptsBefore) {

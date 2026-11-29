@@ -90,9 +90,12 @@ class SyncAuditWebTest {
                 mock(TenantBackupRestorePort.class), deletionPort, mock(TenantRoutingResolver.class),
                 exceptionStore, null, registrationPort, pruningService, FIXED_CLOCK, "Europe/Madrid");
 
-        // 1. POST /internal/link/owner-profile syncs owner contact
+        // 1. POST /internal/link/owner-profile syncs owner contact, refuses unsigned (401) and version mismatch (409)
         byte[] profileBody = ("{\"ownerUsername\":\"ana\",\"fullName\":\"Ana\",\"email\":\"ana@example.test\","
                 + "\"emailVerifiedAt\":\"" + T0 + "\",\"language\":\"es\"}").getBytes(StandardCharsets.UTF_8);
+        assertThat(controller.ownerProfile(profileBody, null, VERSION).getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(controller.ownerProfile(profileBody, LinkSignature.header(SECRET, T0, profileBody), "0.0.0").getStatusCode())
+                .isEqualTo(HttpStatus.CONFLICT);
         var profileResp = controller.ownerProfile(profileBody, LinkSignature.header(SECRET, T0, profileBody), VERSION);
         assertThat(profileResp.getStatusCode()).isEqualTo(HttpStatus.OK);
         verify(registrationPort).syncOwnerContact("ana", "Ana", "ana@example.test", T0, "es");
@@ -195,7 +198,26 @@ class SyncAuditWebTest {
                 resolver, PROD, true, true, FIXED_CLOCK, deletionSync);
         job.run(T0.plus(4, ChronoUnit.MINUTES));
 
-        verify(deletionSync).deleteNowOrEnqueue("bistro", "ana");
+        verify(deletionSync).enqueueDelete("bistro", "ana");
+    }
+
+    @Test
+    void linkControllerInvalidateOwnerSessionsIsIdempotentAndAuthChecked() {
+        PlatformLink linkedSandbox = new PlatformLink(SANDBOX, "https://prod.example", "", SECRET, false);
+        AccountSessionInvalidator invalidator = mock(AccountSessionInvalidator.class);
+        LinkController controller = new LinkController(
+                SANDBOX, linkedSandbox, mock(LinkedLocationService.class),
+                mock(PasswordEncoder.class), JSON, VERSION, mock(TenantLocationService.class),
+                mock(ProductService.class), mock(TenantBackupRestorePort.class),
+                null, null, null, null, null, null, invalidator, FIXED_CLOCK, "Europe/Madrid");
+
+        byte[] body = "{\"ownerUsername\":\"ana\"}".getBytes(StandardCharsets.UTF_8);
+        assertThat(controller.invalidateOwnerSessions(body, null, VERSION).getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(controller.invalidateOwnerSessions(body, LinkSignature.header(SECRET, T0, body), "0.0.0").getStatusCode())
+                .isEqualTo(HttpStatus.CONFLICT);
+        var ok = controller.invalidateOwnerSessions(body, LinkSignature.header(SECRET, T0, body), VERSION);
+        assertThat(ok.getStatusCode()).isEqualTo(HttpStatus.OK);
+        verify(invalidator).invalidate("ana", null, null);
     }
 
     @Test

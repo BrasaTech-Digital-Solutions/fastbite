@@ -747,6 +747,9 @@ public class TenantBackupRestoreAdapter implements TenantBackupRestorePort {
                     incoming.setId(FiscalProfileEntity.ID);
                 }
                 entityManager.merge(incoming);
+            } else if (existing != null && openedInProduction) {
+                // Keep production's fiscal profile intact when opened and incoming bundle carries no fiscal profile.
+                fiscalProfileLocked = true;
             } else if (!hasRealTickets) {
                 if (backupData.getFormatVersion() >= 3) entityManager.createNativeQuery("DELETE FROM fiscal_profile").executeUpdate();
                 if (backupData.getFiscalProfile() != null) entityManager.merge(backupData.getFiscalProfile());

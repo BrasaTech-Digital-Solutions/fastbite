@@ -13,6 +13,7 @@ import es.brasatech.fastbite.service.SandboxDeletionSyncJob;
 import es.brasatech.fastbite.service.SandboxExceptionSyncJob;
 import es.brasatech.fastbite.service.SandboxProvisioningJob;
 import es.brasatech.fastbite.service.SandboxPruningJob;
+import es.brasatech.fastbite.service.SandboxSessionInvalidationJob;
 import es.brasatech.fastbite.service.VerifactuSubmissionJob;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -106,6 +107,7 @@ public class InternalJobsController {
     private final VerifactuNotificationService verifactuNotifications;
     private final SandboxDeletionSyncJob sandboxDeletionSync;
     private final SandboxExceptionSyncJob sandboxExceptionSync;
+    private final SandboxSessionInvalidationJob sandboxSessionInvalidation;
     private final LocationEraseJob locationEraseJob;
     private final SandboxPruningJob sandboxPruningJob;
     private final String secret;
@@ -123,6 +125,7 @@ public class InternalJobsController {
             @Autowired(required = false) VerifactuNotificationService verifactuNotifications,
             @Autowired(required = false) SandboxDeletionSyncJob sandboxDeletionSync,
             @Autowired(required = false) SandboxExceptionSyncJob sandboxExceptionSync,
+            @Autowired(required = false) SandboxSessionInvalidationJob sandboxSessionInvalidation,
             @Autowired(required = false) LocationEraseJob locationEraseJob,
             @Autowired(required = false) SandboxPruningJob sandboxPruningJob,
             @Value("${fastbite.jobs.secret:}") String secret,
@@ -138,6 +141,7 @@ public class InternalJobsController {
         this.verifactuNotifications = verifactuNotifications;
         this.sandboxDeletionSync = sandboxDeletionSync;
         this.sandboxExceptionSync = sandboxExceptionSync;
+        this.sandboxSessionInvalidation = sandboxSessionInvalidation;
         this.locationEraseJob = locationEraseJob;
         this.sandboxPruningJob = sandboxPruningJob;
         this.secret = secret == null || secret.isBlank() ? null : secret;
@@ -146,6 +150,26 @@ public class InternalJobsController {
             throw new IllegalStateException("FASTBITE_JOBS_SECRET must have at least " + MIN_SECRET_LENGTH
                     + " characters when set");
         }
+    }
+
+    public InternalJobsController(SandboxProvisioningJob sandboxProvisioning,
+            VerifactuSubmissionJob verifactuSubmission,
+            FiscalIssuerBackfillJob fiscalIssuerBackfill,
+            ContractLifecycleJob contractLifecycle,
+            PromotionService promotionService,
+            AccountMailOutboxService accountMail,
+            PendingSignupService pendingSignup,
+            VerifactuAuthorizationService verifactuAuthorizations,
+            VerifactuNotificationService verifactuNotifications,
+            SandboxDeletionSyncJob sandboxDeletionSync,
+            SandboxExceptionSyncJob sandboxExceptionSync,
+            LocationEraseJob locationEraseJob,
+            SandboxPruningJob sandboxPruningJob,
+            String secret,
+            Clock clock) {
+        this(sandboxProvisioning, verifactuSubmission, fiscalIssuerBackfill, contractLifecycle, promotionService,
+                accountMail, pendingSignup, verifactuAuthorizations, verifactuNotifications, sandboxDeletionSync,
+                sandboxExceptionSync, null, locationEraseJob, sandboxPruningJob, secret, clock);
     }
 
     public InternalJobsController(SandboxProvisioningJob sandboxProvisioning,
@@ -250,11 +274,14 @@ public class InternalJobsController {
             locationEraseJob.run();
         }
         if (sandboxDeletionSync != null) {
-            sandboxDeletionSync.run();
+            sandboxDeletionSync.run(deadline);
         }
-        int provisioned = sandboxProvisioning.run();
+        int provisioned = sandboxProvisioning.run(deadline);
         if (sandboxExceptionSync != null) {
-            sandboxExceptionSync.run();
+            sandboxExceptionSync.run(deadline);
+        }
+        if (sandboxSessionInvalidation != null) {
+            sandboxSessionInvalidation.run(deadline);
         }
         VerifactuSubmissionJob.Summary verifactu = verifactuSubmission.run(deadline);
         int backfilled = fiscalIssuerBackfill.run(deadline);

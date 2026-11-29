@@ -10,6 +10,7 @@ import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 
 import static es.brasatech.fastbite.jpa.tenant.RegistrationJdbc.statement;
@@ -44,15 +45,24 @@ public class SandboxProvisioningJdbcAdapter implements SandboxProvisioningPort {
 
     @Override
     public void resetToPending(String tenantId, String ownerUsername, Instant now) {
+        long nowMs = now.toEpochMilli();
         transaction(dataSource, connection -> {
-            int updated = update(connection,
-                    "UPDATE public.sandbox_provisioning SET owner_username = ?, state = ?, attempts = 0, "
-                            + "last_error = NULL, next_attempt_at = ?, claimed_at = NULL, done_at = NULL WHERE tenant_id = ?",
-                    ownerUsername, State.PENDING.name(), now.toEpochMilli(), tenantId);
-            if (updated == 0) {
-                update(connection, "INSERT INTO public.sandbox_provisioning (tenant_id, owner_username, plan, state, attempts, "
-                                + "next_attempt_at, created_at) VALUES (?, ?, ?, ?, 0, ?, ?)",
-                        tenantId, ownerUsername, null, State.PENDING.name(), now.toEpochMilli(), now.toEpochMilli());
+            boolean isPostgres = connection.getMetaData().getDatabaseProductName()
+                    .toLowerCase(Locale.ROOT).contains("postgres");
+            if (isPostgres) {
+                update(connection,
+                        "INSERT INTO public.sandbox_provisioning (tenant_id, owner_username, plan, state, attempts, "
+                                + "next_attempt_at, created_at) VALUES (?, ?, NULL, ?, 0, ?, ?) "
+                                + "ON CONFLICT (tenant_id) DO UPDATE SET owner_username = EXCLUDED.owner_username, "
+                                + "state = EXCLUDED.state, attempts = 0, last_error = NULL, "
+                                + "next_attempt_at = EXCLUDED.next_attempt_at, claimed_at = NULL, done_at = NULL",
+                        tenantId, ownerUsername, State.PENDING.name(), nowMs, nowMs);
+            } else {
+                update(connection,
+                        "MERGE INTO public.sandbox_provisioning (tenant_id, owner_username, plan, state, attempts, "
+                                + "last_error, next_attempt_at, claimed_at, created_at, done_at) KEY (tenant_id) "
+                                + "VALUES (?, ?, NULL, ?, 0, NULL, ?, NULL, ?, NULL)",
+                        tenantId, ownerUsername, State.PENDING.name(), nowMs, nowMs);
             }
             return null;
         });

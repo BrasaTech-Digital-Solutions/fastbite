@@ -11,6 +11,7 @@ import javax.sql.DataSource;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Instant;
+import java.util.Locale;
 import java.util.UUID;
 
 import static es.brasatech.fastbite.jpa.tenant.RegistrationJdbc.*;
@@ -101,24 +102,42 @@ public class TenantRegistrationJdbcAdapter implements TenantRegistrationPort {
         if (!hasName && !hasEmail && emailVerifiedAt == null && !hasLang) {
             return;
         }
+        String ownerFilter = "id IN (SELECT user_id FROM public.user_roles WHERE role = 'OWNER')";
         transaction(dataSource, connection -> {
-            if (hasName) {
-                update(connection, "UPDATE public.users SET full_name = ? WHERE username = ?", fullName.strip(), username);
-            }
             if (hasEmail) {
+                String cleanEmail = email.strip().toLowerCase(Locale.ROOT);
+                // Production is the authority: clear any stale sandbox owner row holding this email first.
+                update(connection,
+                        "UPDATE public.users SET email = NULL, email_verified_at = NULL "
+                                + "WHERE lower(email) = lower(?) AND username <> ? AND " + ownerFilter,
+                        cleanEmail, username);
                 if (emailVerifiedAt != null) {
-                    update(connection, "UPDATE public.users SET email = ?, email_verified_at = ? WHERE username = ?",
-                            email.strip(), emailVerifiedAt.toEpochMilli(), username);
+                    update(connection,
+                            "UPDATE public.users SET email = ?, email_verified_at = ? WHERE username = ? AND " + ownerFilter,
+                            cleanEmail, emailVerifiedAt.toEpochMilli(), username);
                 } else {
-                    update(connection, "UPDATE public.users SET email = ? WHERE username = ?", email.strip(), username);
+                    update(connection,
+                            "UPDATE public.users SET email = ? WHERE username = ? AND " + ownerFilter,
+                            cleanEmail, username);
                 }
             } else if (emailVerifiedAt != null) {
-                update(connection, "UPDATE public.users SET email_verified_at = ? WHERE username = ?",
+                update(connection,
+                        "UPDATE public.users SET email_verified_at = ? WHERE username = ? AND " + ownerFilter,
                         emailVerifiedAt.toEpochMilli(), username);
             }
+            if (hasName) {
+                update(connection,
+                        "UPDATE public.users SET full_name = ? WHERE username = ? AND " + ownerFilter,
+                        fullName.strip(), username);
+            }
             if (hasLang) {
-                update(connection, "UPDATE public.users SET account_language = ? WHERE username = ?",
-                        language.strip(), username);
+                String cleanLang = language.strip().toLowerCase(Locale.ROOT);
+                if (cleanLang.length() > 2) {
+                    cleanLang = cleanLang.substring(0, 2);
+                }
+                update(connection,
+                        "UPDATE public.users SET account_language = ? WHERE username = ? AND " + ownerFilter,
+                        cleanLang, username);
             }
             return null;
         });

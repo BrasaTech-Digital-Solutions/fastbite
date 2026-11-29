@@ -5,6 +5,8 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
+import java.time.Instant;
+
 /**
  * Retries pending sandbox deletions after production deleted or closed a location.
  */
@@ -32,5 +34,9 @@ public class SandboxDeletionSyncJob {
 
     public int run() {
         return syncService.sendDue();
+    }
+
+    public int run(Instant deadline) {
+        return syncService.sendDue(deadline);
     }
 }

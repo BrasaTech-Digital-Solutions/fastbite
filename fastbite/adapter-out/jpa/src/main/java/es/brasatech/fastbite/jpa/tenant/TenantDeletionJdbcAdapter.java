@@ -114,6 +114,26 @@ public class TenantDeletionJdbcAdapter implements TenantDeletionPort {
     }
 
     @Override
+    public boolean hasNonOwnerStaff(String tenantId) {
+        String cleanTenant = TenantRegistrationRules.tenantId(tenantId);
+        if (isProtectedCleanTenant(cleanTenant)) {
+            return false;
+        }
+        String schema = "tenant_" + cleanTenant;
+        return transaction(source, c -> {
+            if (!tableExists(c, schema, "users") || !tableExists(c, schema, "user_roles")) {
+                return false;
+            }
+            String sql = "SELECT 1 FROM " + schema + ".users u "
+                    + "WHERE NOT EXISTS (SELECT 1 FROM " + schema + ".user_roles r "
+                    + "WHERE r.user_id = u.id AND r.role = 'OWNER') LIMIT 1";
+            try (var q = statement(c, sql); var r = q.executeQuery()) {
+                return r.next();
+            }
+        });
+    }
+
+    @Override
     public void deleteTenantCompletely(String tenantId) {
         String cleanTenant = TenantRegistrationRules.tenantId(tenantId);
         if (isProtectedCleanTenant(cleanTenant)) {

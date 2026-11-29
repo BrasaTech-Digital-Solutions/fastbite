@@ -403,9 +403,10 @@ public class SandboxPruningService {
     }
 
     /**
-     * If this linked sandbox has no unpromoted local changes (matches {@code last_promoted_bundle_hash}),
-     * pulls production's current setup bundle so post-promotion edits on production (menu, prices, rename)
-     * automatically appear when the owner opens the sandbox. Best-effort: never fails sandbox entry.
+     * If this linked sandbox has no unpromoted local changes (matches {@code last_promoted_bundle_hash}
+     * and has no sandbox-only staff), checks production's current setup hash under a DB {@code wake_token}
+     * lease and pulls/imports production's setup bundle ONLY when it actually differs.
+     * Best-effort: never fails sandbox entry; concurrent entries result in at most one import.
      */
     public boolean syncFromProductionIfClean(String tenantId, String ownerUsername) {
         if (!environment.sandbox() || !isLinkedSandbox() || sandboxLink == null || backupRestorePort == null
@@ -413,29 +414,10 @@ public class SandboxPruningService {
             return false;
         }
         String clean = tenantId.strip();
-        SandboxPruningState state = store.findState(clean).orElse(null);
-        if (state == null || state.isSleeping() || hasUnpromotedChanges(clean, state)) {
+        SandboxPruningState initial = store.findState(clean).orElse(null);
+        if (initial == null || initial.isSleeping() || hasUnpromotedChanges(clean, initial)) {
             return false;
         }
-        try {
-            return syncFromProduction(clean, ownerUsername);
-        } catch (RuntimeException e) {
-            log.warn("Could not auto-sync clean sandbox '{}' from production: {}", clean, e.getMessage());
-            return false;
-        }
-    }
-
-    /**
-     * Pulls production's current setup bundle and imports it into this linked sandbox, updating
-     * {@code last_promoted_bundle_hash}. Used both for clean auto-sync on sandbox entry and for
-     * explicit owner-triggered "Sync from production".
-     */
-    public boolean syncFromProduction(String tenantId, String ownerUsername) {
-        if (!environment.sandbox() || !isLinkedSandbox() || sandboxLink == null || backupRestorePort == null
-                || tenantId == null || tenantId.isBlank()) {
-            return false;
-        }
-        String clean = tenantId.strip();
         String effectiveOwner = ownerUsername;
         if (effectiveOwner == null || effectiveOwner.isBlank()) {
             effectiveOwner = locations.getLocation(clean).map(TenantLocation::ownerUsername).orElse(null);
@@ -443,26 +425,59 @@ public class SandboxPruningService {
         if (effectiveOwner == null || effectiveOwner.isBlank()) {
             return false;
         }
+
+        Instant now = clock.instant();
+        String wakeToken = UUID.randomUUID().toString();
+        if (!store.claimSyncWake(clean, wakeToken, now, now.plus(WAKE_LEASE))) {
+            return false;
+        }
+        ScheduledFuture<?> heartbeat = startWakeHeartbeat(clean, wakeToken);
         Path tempBundle = null;
         try {
+            SandboxPruningState state = store.findState(clean).orElse(null);
+            if (state == null || state.isSleeping() || hasUnpromotedChanges(clean, state)) {
+                return false;
+            }
+            String currentHash = state.lastPromotedBundleHash();
+            var remoteHash = sandboxLink.fetchProductionSetupBundleHash(clean, effectiveOwner);
+            if (remoteHash.isPresent() && currentHash != null && remoteHash.get().equalsIgnoreCase(currentHash.strip())) {
+                return false;
+            }
             tempBundle = Files.createTempFile("fastbite-sync-" + clean + "-", ".zip");
             try (InputStream in = sandboxLink.streamProductionSetupBundle(
                     clean, effectiveOwner, SandboxLinkPort.DEFAULT_MAX_BUNDLE_BYTES);
                  OutputStream out = Files.newOutputStream(tempBundle)) {
                 in.transferTo(out);
             }
+            String downloadedHash;
+            try (InputStream in = Files.newInputStream(tempBundle)) {
+                downloadedHash = backupRestorePort.computeProductionBundleHash(in);
+            }
+            if (downloadedHash != null && !downloadedHash.isBlank()
+                    && currentHash != null && downloadedHash.equalsIgnoreCase(currentHash.strip())) {
+                return false;
+            }
+            if (!store.renewWake(clean, wakeToken, clock.instant().plus(WAKE_LEASE))) {
+                log.warn("Lost wake lock before clean-sandbox sync import for '{}'; aborting", clean);
+                return false;
+            }
             try (InputStream in = Files.newInputStream(tempBundle)) {
                 backupRestorePort.importProductionBundle(clean, in);
             }
-            String bundleHash = backupRestorePort.computeProductionBundleHash(clean);
-            if (bundleHash != null && !bundleHash.isBlank()) {
-                store.recordPromotedBundleHash(clean, bundleHash);
+            String updatedHash = downloadedHash != null && !downloadedHash.isBlank()
+                    ? downloadedHash
+                    : backupRestorePort.computeProductionBundleHash(clean);
+            if (updatedHash != null && !updatedHash.isBlank()) {
+                store.recordPromotedBundleHash(clean, updatedHash);
             }
-            log.info("Synced sandbox '{}' setup from production", clean);
+            log.info("Synced clean sandbox '{}' setup from production", clean);
             return true;
-        } catch (IOException e) {
-            throw new IllegalStateException("Failed to sync sandbox '" + clean + "' from production: " + e.getMessage(), e);
+        } catch (IOException | RuntimeException e) {
+            log.warn("Could not auto-sync clean sandbox '{}' from production: {}", clean, e.getMessage());
+            return false;
         } finally {
+            heartbeat.cancel(false);
+            store.releaseWake(clean, wakeToken);
             if (tempBundle != null) {
                 try {
                     Files.deleteIfExists(tempBundle);
@@ -1408,6 +1423,16 @@ public class SandboxPruningService {
     boolean hasUnpromotedChanges(String tenantId, SandboxPruningState existing) {
         if (existing == null || existing.lastPromotedBundleHash() == null || existing.lastPromotedBundleHash().isBlank()) {
             return true;
+        }
+        if (deletionPort != null) {
+            try {
+                if (deletionPort.hasNonOwnerStaff(tenantId)) {
+                    return true;
+                }
+            } catch (RuntimeException e) {
+                log.warn("Could not check sandbox staff for '{}'; treating as unpromoted changes: {}", tenantId, e.getMessage());
+                return true;
+            }
         }
         if (backupRestorePort == null) {
             return true;

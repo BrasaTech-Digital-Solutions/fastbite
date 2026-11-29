@@ -102,11 +102,21 @@ public class SandboxProvisioningService implements NewLocationListener {
      * @return how many the sandbox has now
      */
     public int sendDue() {
+        return sendDue(null);
+    }
+
+    public int sendDue(Instant deadline) {
         if (!active()) {
+            return 0;
+        }
+        if (deadline != null && !clock.instant().isBefore(deadline)) {
             return 0;
         }
         int done = 0;
         for (SandboxProvisioningPort.Entry entry : queue.due(clock.instant(), BATCH)) {
+            if (deadline != null && !clock.instant().isBefore(deadline)) {
+                break;
+            }
             if (claimAndSend(entry)) {
                 done++;
             }

@@ -81,7 +81,7 @@ class InternalJobsControllerTest {
 
         @Test
         void runsJobsAndReturnsSummaryWhenSecretMatches() throws Exception {
-            when(sandboxProvisioning.run()).thenReturn(2);
+            when(sandboxProvisioning.run(any())).thenReturn(2);
             when(verifactuSubmission.run(any())).thenReturn(new VerifactuSubmissionJob.Summary(5, 3, 1));
             when(fiscalIssuerBackfill.run(any())).thenReturn(4);
             when(contractLifecycle.run(any())).thenReturn(2);
@@ -182,14 +182,14 @@ class InternalJobsControllerTest {
     void inProcessFlagDisablesScheduledTimersWhileAllowingDirectRun() {
         var provisioning = mock(SandboxProvisioningService.class);
         when(provisioning.active()).thenReturn(true);
-        when(provisioning.sendDue()).thenReturn(1);
+        when(provisioning.sendDue(any())).thenReturn(1);
 
         var sandboxJob = new SandboxProvisioningJob(provisioning, false);
         sandboxJob.sendDue();
-        verify(provisioning, never()).sendDue();
+        verify(provisioning, never()).sendDue(any());
 
         assertThat(sandboxJob.run()).isEqualTo(1);
-        verify(provisioning).sendDue();
+        verify(provisioning).sendDue(null);
 
         var verifactu = mock(VerifactuService.class);
         var locations = mock(TenantLocationService.class);

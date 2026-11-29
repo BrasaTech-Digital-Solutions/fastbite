@@ -124,12 +124,12 @@ public class SandboxEntryController {
         signInAs(owner.get(), request, response);
         if (sandboxPruning != null && outcome.tenantId() != null && !outcome.tenantId().isBlank()) {
             var wake = sandboxPruning.ensureAwake(outcome.tenantId(), owner.get().username());
-            if (wake == SandboxPruningService.WakeResult.ALREADY_AWAKE) {
-                sandboxPruning.syncFromProductionIfClean(outcome.tenantId(), owner.get().username());
-            }
             if (wake != SandboxPruningService.WakeResult.IN_PROGRESS
                     && wake != SandboxPruningService.WakeResult.FAILED) {
                 sandboxPruning.recordTenantLogin(outcome.tenantId());
+            }
+            if (wake == SandboxPruningService.WakeResult.ALREADY_AWAKE) {
+                sandboxPruning.syncFromProductionIfClean(outcome.tenantId(), owner.get().username());
             }
         }
         log.info("{} entered the sandbox through production", owner.get().username());

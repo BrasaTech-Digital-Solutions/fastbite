@@ -36,6 +36,14 @@ public interface TenantDeletionPort {
     }
 
     /**
+     * Returns {@code true} if the tenant schema contains any non-owner staff account (J62:
+     * sandbox-only staff accounts count as unpromoted changes so idle sandboxes are archived, not dropped).
+     */
+    default boolean hasNonOwnerStaff(String tenantId) {
+        return false;
+    }
+
+    /**
      * Permanently deletes the tenant mapping, platform metadata rows, tenant database schema,
      * and tenant storage folders on disk. Never deletes platform-level VERI*FACTU authorisations,
      * NIF trial records, or owner user accounts.

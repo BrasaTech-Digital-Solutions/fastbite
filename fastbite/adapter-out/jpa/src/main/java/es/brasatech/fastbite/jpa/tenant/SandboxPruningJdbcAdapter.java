@@ -529,6 +529,25 @@ public class SandboxPruningJdbcAdapter implements SandboxPruningStore {
     }
 
     @Override
+    public boolean claimSyncWake(String tenantId, String wakeToken, Instant now, Instant expiresAt) {
+        String sql = "UPDATE public.sandbox_pruning_state SET wake_token = ?, wake_expires_at = ? "
+                + "WHERE tenant_id = ? AND dropped_at IS NULL AND archived_at IS NULL "
+                + "AND (claim_token IS NULL OR claim_expires_at <= ?) "
+                + "AND (wake_expires_at IS NULL OR wake_expires_at <= ?)";
+        try (Connection c = dataSource.getConnection();
+             PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, wakeToken);
+            setTimestamp(ps, 2, expiresAt);
+            ps.setString(3, tenantId);
+            setTimestamp(ps, 4, now);
+            setTimestamp(ps, 5, now);
+            return ps.executeUpdate() == 1;
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to claim sandbox sync lock for " + tenantId, e);
+        }
+    }
+
+    @Override
     public boolean renewWake(String tenantId, String wakeToken, Instant newExpiresAt) {
         String sql = "UPDATE public.sandbox_pruning_state SET wake_expires_at = ? "
                 + "WHERE tenant_id = ? AND wake_token = ?";

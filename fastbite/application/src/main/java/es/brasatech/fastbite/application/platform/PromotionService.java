@@ -412,6 +412,7 @@ public class PromotionService {
             case TOO_LARGE -> new PromotionException("promotion.sandbox.too-large", 413, "The sandbox data exceeds the maximum allowed size (200 MiB).", cause);
             case TIMED_OUT -> new PromotionException("promotion.sandbox.timed-out", 504, "The connection to the sandbox timed out. Please retry in a few minutes.", cause);
             case REFUSED -> new PromotionException("promotion.sandbox.refused", 403, "The promotion request was refused by the sandbox.", cause);
+            case LOCATION_ABSENT -> new PromotionException("promotion.sandbox.empty", 404, "Location not found in the sandbox.", cause);
         };
     }
 

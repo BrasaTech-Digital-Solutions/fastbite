@@ -154,18 +154,42 @@ public class SandboxDeletionSyncService {
     }
 
     /**
+     * Enqueues a sandbox ERASE without making an inline HTTP call (used by background jobs such as
+     * {@code ContractLifecycleJob} so they do not block on sandbox HTTP timeouts).
+     */
+    public void enqueueDelete(String tenantId, String ownerUsername) {
+        if (!link.linkedProduction()) {
+            return;
+        }
+        Instant now = clock.instant();
+        pending.enqueue(tenantId, ownerUsername, PendingSandboxDeletionPort.Action.ERASE,
+                null, now, now);
+        log.info("Queued sandbox ERASE for closed location '{}' (owner '{}')", tenantId, ownerUsername);
+    }
+
+    /**
      * Retries due pending sandbox hide/restore/erase calls idempotently.
      *
      * @return number of sandbox sync actions completed in this run
      */
     public int sendDue() {
+        return sendDue(null);
+    }
+
+    public int sendDue(Instant deadline) {
         if (!link.linkedProduction()) {
             return 0;
         }
         Instant now = clock.instant();
+        if (deadline != null && !now.isBefore(deadline)) {
+            return 0;
+        }
         List<PendingSandboxDeletionPort.PendingDeletion> due = pending.due(now, BATCH_SIZE);
         int completed = 0;
         for (PendingSandboxDeletionPort.PendingDeletion item : due) {
+            if (deadline != null && !clock.instant().isBefore(deadline)) {
+                break;
+            }
             if (!pending.claim(item.tenantId(), now, now.minus(CLAIM_LEASE))) {
                 continue;
             }

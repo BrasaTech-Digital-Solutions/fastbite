@@ -5,6 +5,8 @@ import es.brasatech.fastbite.application.tenant.TenantRegistrationPort;
 import es.brasatech.fastbite.application.tenant.TenantRegistrationRules;
 import es.brasatech.fastbite.application.tenant.TenantSignupService;
 import es.brasatech.fastbite.domain.tenant.TenantProvisioningInProgressException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 /**
@@ -16,6 +18,8 @@ import org.springframework.stereotype.Service;
  */
 @Service
 public class LinkedLocationService {
+
+    private static final Logger log = LoggerFactory.getLogger(LinkedLocationService.class);
 
     /** Sandbox locations are never billed: production holds the subscription. */
     static final String SANDBOX_PLAN = "FREE";
@@ -44,8 +48,7 @@ public class LinkedLocationService {
             if (!owner.equals(existing.get().ownerUsername())) {
                 throw new IllegalArgumentException("Location " + tenant + " belongs to another owner in the sandbox");
             }
-            registration.syncOwnerContact(owner, location.ownerName(), location.ownerEmail(),
-                    location.ownerEmailVerifiedAt(), location.ownerLanguage());
+            syncOwnerContactBestEffort(owner, location);
             return;
         }
         try {
@@ -55,16 +58,23 @@ public class LinkedLocationService {
                 String name = location.ownerName() == null || location.ownerName().isBlank() ? owner : location.ownerName();
                 signup.registerTenant(tenant, owner, unusablePassword, name, SANDBOX_PLAN);
             }
-            registration.syncOwnerContact(owner, location.ownerName(), location.ownerEmail(),
-                    location.ownerEmailVerifiedAt(), location.ownerLanguage());
+            syncOwnerContactBestEffort(owner, location);
         } catch (TenantProvisioningInProgressException e) {
             var recheck = locations.getLocation(tenant);
             if (recheck.isPresent() && owner.equals(recheck.get().ownerUsername())) {
-                registration.syncOwnerContact(owner, location.ownerName(), location.ownerEmail(),
-                        location.ownerEmailVerifiedAt(), location.ownerLanguage());
+                syncOwnerContactBestEffort(owner, location);
                 return;
             }
             throw e;
+        }
+    }
+
+    private void syncOwnerContactBestEffort(String owner, SandboxLinkPort.LinkedLocation location) {
+        try {
+            registration.syncOwnerContact(owner, location.ownerName(), location.ownerEmail(),
+                    location.ownerEmailVerifiedAt(), location.ownerLanguage());
+        } catch (RuntimeException e) {
+            log.warn("Could not sync owner contact for '{}' during sandbox provisioning: {}", owner, e.getMessage());
         }
     }
 
