@@ -63,7 +63,7 @@ public class AccountMailOutboxJdbcAdapter implements AccountMailOutboxPort {
 
     private Optional<Claim> claim(String subjectId, Instant now) {
         return transaction(connection -> {
-            String sql = "SELECT id, subject_id, attempts, purpose FROM public.account_email_outbox WHERE purpose IN ('OWNER_SETUP', 'SIGNUP_VERIFY', 'SIGNUP_NOTICE', 'OWNER_VERIFY', 'OWNER_EMAIL_NOTICE', 'PASSWORD_RESET', 'STAFF_VERIFY', 'VERIFACTU_ON_HOLD', 'VERIFACTU_OPENED', 'VERIFACTU_OPENED_TRIAL', 'VERIFACTU_OPENED_FREE', 'VERIFACTU_REOPENED') AND "
+            String sql = "SELECT id, subject_id, attempts, purpose, payload FROM public.account_email_outbox WHERE purpose IN ('OWNER_SETUP', 'SIGNUP_VERIFY', 'SIGNUP_NOTICE', 'OWNER_VERIFY', 'OWNER_EMAIL_NOTICE', 'PASSWORD_RESET', 'STAFF_VERIFY', 'VERIFACTU_ON_HOLD', 'VERIFACTU_OPENED', 'VERIFACTU_OPENED_TRIAL', 'VERIFACTU_OPENED_FREE', 'VERIFACTU_REOPENED', 'TRIAL_REMINDER_7D', 'TRIAL_REMINDER_1D') AND "
                     + (subjectId == null ? "" : "subject_id = ? AND ")
                     + "((state = 'PENDING' AND available_at <= ?) OR (state = 'CLAIMED' AND claimed_at <= ?)) ORDER BY created_at FETCH FIRST 1 ROWS ONLY FOR UPDATE SKIP LOCKED";
             Object[] args = subjectId == null ? new Object[]{now.toEpochMilli(), now.toEpochMilli() - LEASE_MS}
@@ -73,13 +73,14 @@ public class AccountMailOutboxJdbcAdapter implements AccountMailOutboxPort {
                 String id = rows.getString(1), subject = rows.getString(2), claimId = UUID.randomUUID().toString();
                 int attempts = rows.getInt(3) + 1;
                 String purpose = rows.getString(4);
+                String payload = rows.getString(5);
                 if (attempts > MAX_ATTEMPTS) {
                     update(connection, "UPDATE public.account_email_outbox SET state = 'FAILED', finished_at = ?, claim_id = NULL, claimed_at = NULL WHERE id = ?", now.toEpochMilli(), id);
                     log.warn("Account email delivery failed: outbox={} purpose={} attempt={} reason=lease-expired state=FAILED", id, purpose, attempts - 1);
                     return Optional.empty();
                 }
                 update(connection, "UPDATE public.account_email_outbox SET state = 'CLAIMED', claim_id = ?, claimed_at = ?, attempts = ? WHERE id = ?", claimId, now.toEpochMilli(), attempts, id);
-                return Optional.of(new Claim(id, claimId, subject, attempts, purpose));
+                return Optional.of(new Claim(id, claimId, subject, attempts, purpose, payload));
             }
         });
     }
@@ -153,6 +154,15 @@ public class AccountMailOutboxJdbcAdapter implements AccountMailOutboxPort {
                     email = row.getString(1); username = row.getString(2); language = row.getString(3);
                 }
                 limitKey = "verifactu:" + claim.subjectId();
+            } else if (isTrialReminderPurpose(claim.purpose())) {
+                // Only while the location is still on its local trial: a plan bought meanwhile cancels it.
+                try (var query = statement(connection,
+                        "SELECT u.email, u.username, COALESCE(u.account_language, 'en') FROM public.tenant_locations l JOIN public.users u ON u.username = l.owner_username JOIN public.tenant_billing b ON b.tenant_id = l.tenant_id WHERE l.tenant_id = ? AND l.pending_delete_at IS NULL AND b.status = 'LOCAL_TRIAL' AND b.closed_at IS NULL AND b.contract_ended_at IS NULL AND u.active = TRUE AND u.email IS NOT NULL AND u.email_verified_at IS NOT NULL",
+                        claim.subjectId()); var row = query.executeQuery()) {
+                    if (!row.next()) return cancel(connection, claim, now);
+                    email = row.getString(1); username = row.getString(2); language = row.getString(3);
+                }
+                limitKey = "trial:" + claim.subjectId();
             } else if (isSandboxPruningPurpose(claim.purpose())) {
                 String pendingCondition = "SANDBOX_PRUNE_HIDDEN".equals(claim.purpose()) ? "" : "AND l.pending_delete_at IS NULL ";
                 try (var query = statement(connection,
@@ -221,6 +231,49 @@ public class AccountMailOutboxJdbcAdapter implements AccountMailOutboxPort {
                 || "VERIFACTU_OPENED_TRIAL".equals(purpose)
                 || "VERIFACTU_OPENED_FREE".equals(purpose)
                 || "VERIFACTU_REOPENED".equals(purpose);
+    }
+
+    private static boolean isTrialReminderPurpose(String purpose) {
+        return "TRIAL_REMINDER_7D".equals(purpose) || "TRIAL_REMINDER_1D".equals(purpose);
+    }
+
+    @Override
+    public boolean enqueueTrialReminder(String tenantId, String purpose, Instant trialEndsAt, String payload, Instant now) {
+        if (tenantId == null || tenantId.isBlank() || !isTrialReminderPurpose(purpose) || trialEndsAt == null) {
+            return false;
+        }
+        String normalizedTenant = tenantId.strip();
+        Instant effectiveNow = now == null ? Instant.now() : now;
+        boolean last = "TRIAL_REMINDER_1D".equals(purpose);
+        String column = last ? "trial_reminder_1d_sent_at" : "trial_reminder_7d_sent_at";
+        // A stamp older than this was made for an earlier trial end, before the trial was extended.
+        Instant sentForThisEnd = trialEndsAt.minus(Duration.ofDays(last ? 2 : 8));
+        return transaction(connection -> {
+            int stamped = update(connection,
+                    "UPDATE public.tenant_billing SET " + column + " = ? WHERE tenant_id = ? AND status = 'LOCAL_TRIAL' "
+                            + "AND closed_at IS NULL AND contract_ended_at IS NULL AND (" + column + " IS NULL OR " + column + " < ?)",
+                    Timestamp.from(effectiveNow), normalizedTenant, Timestamp.from(sentForThisEnd));
+            if (stamped != 1) {
+                return false;
+            }
+            String email;
+            String language;
+            try (var query = statement(connection,
+                    "SELECT u.email, COALESCE(u.account_language, 'en') FROM public.tenant_locations l JOIN public.users u ON u.username = l.owner_username WHERE l.tenant_id = ? AND l.pending_delete_at IS NULL AND u.active = TRUE AND u.email IS NOT NULL AND u.email_verified_at IS NOT NULL",
+                    normalizedTenant); var row = query.executeQuery()) {
+                if (!row.next()) {
+                    // Stamped anyway: there is no address to remind, and the job must not retry every run.
+                    return false;
+                }
+                email = row.getString(1);
+                language = row.getString(2);
+            }
+            long time = effectiveNow.toEpochMilli();
+            update(connection,
+                    "INSERT INTO public.account_email_outbox (id, purpose, subject_type, subject_id, tenant_id, language, recipient_email, payload, state, attempts, available_at, created_at) VALUES (?, ?, 'LOCATION', ?, ?, ?, ?, ?, 'PENDING', 0, ?, ?)",
+                    UUID.randomUUID().toString(), purpose, normalizedTenant, normalizedTenant, language, email, payload, time, time);
+            return true;
+        });
     }
 
     private static boolean isSandboxPruningPurpose(String purpose) {

@@ -112,6 +112,9 @@ public class AccountMailOutboxService {
                         mail.sendSandboxPruningNotice(target.email(), item.subjectId(), item.purpose(),
                                 origin + "/owner/console?view=data&section=backup&location=" + item.subjectId(),
                                 item.payload(), target.language());
+                case "TRIAL_REMINDER_7D", "TRIAL_REMINDER_1D" ->
+                        mail.sendTrialReminder(target.email(), item.subjectId(), item.purpose(),
+                                origin + "/owner/billing/" + item.subjectId(), item.payload(), target.language());
                 case "SANDBOX_PRUNE_LIVE_DROPPED" ->
                         mail.sendSandboxPruningNotice(target.email(), item.subjectId(), item.purpose(),
                                 origin + "/owner/console?location=" + item.subjectId(),

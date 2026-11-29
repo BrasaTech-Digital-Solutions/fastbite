@@ -48,4 +48,15 @@ public interface AccountMailOutboxPort {
     default boolean enqueueSandboxPruningNotice(String tenantId, String purpose, String payload, Instant now) {
         return false;
     }
+    /**
+     * Stamps a free-trial reminder ({@code TRIAL_REMINDER_7D} or {@code TRIAL_REMINDER_1D}) on the
+     * location's billing row and queues its email in the same transaction, so every instance agrees on
+     * one reminder per trial end. A reminder stamped for an earlier trial end (the trial was extended)
+     * is due again.
+     *
+     * @return {@code true} when a new outbox row was queued
+     */
+    default boolean enqueueTrialReminder(String tenantId, String purpose, Instant trialEndsAt, String payload, Instant now) {
+        return false;
+    }
 }

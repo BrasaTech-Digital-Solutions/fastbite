@@ -4,10 +4,12 @@ import es.brasatech.fastbite.application.mail.ContractLifecycleMailPort;
 import es.brasatech.fastbite.application.platform.PlatformEnvironment;
 import es.brasatech.fastbite.application.platform.SandboxDeletionSyncService;
 import es.brasatech.fastbite.application.tenant.BillingPort;
+import es.brasatech.fastbite.application.tenant.NifTrialPort;
 import es.brasatech.fastbite.application.tenant.TenantBackupRestorePort;
 import es.brasatech.fastbite.application.tenant.TenantLocationService;
 import es.brasatech.fastbite.config.TenantRoutingResolver;
 import es.brasatech.fastbite.domain.tenant.BillingAccount;
+import es.brasatech.fastbite.domain.tenant.SubscriptionPlan;
 import es.brasatech.fastbite.domain.tenant.TenantLocation;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -57,6 +59,7 @@ public class ContractLifecycleJob {
     private final boolean deletionEnabled;
     private final Clock clock;
     private final SandboxDeletionSyncService sandboxDeletionSync;
+    private final NifTrialPort nifTrials;
 
     @Autowired
     public ContractLifecycleJob(BillingPort billing,
@@ -68,7 +71,8 @@ public class ContractLifecycleJob {
             @Value("${fastbite.jobs.in-process:true}") boolean inProcess,
             @Value("${fastbite.contract.deletion-enabled:false}") boolean deletionEnabled,
             Clock clock,
-            @Autowired(required = false) SandboxDeletionSyncService sandboxDeletionSync) {
+            @Autowired(required = false) SandboxDeletionSyncService sandboxDeletionSync,
+            @Autowired(required = false) NifTrialPort nifTrials) {
         this.billing = Objects.requireNonNull(billing, "billing");
         this.locations = Objects.requireNonNull(locations, "locations");
         this.backups = Objects.requireNonNull(backups, "backups");
@@ -79,6 +83,20 @@ public class ContractLifecycleJob {
         this.deletionEnabled = deletionEnabled;
         this.clock = Objects.requireNonNull(clock, "clock");
         this.sandboxDeletionSync = sandboxDeletionSync;
+        this.nifTrials = nifTrials;
+    }
+
+    public ContractLifecycleJob(BillingPort billing,
+            TenantLocationService locations,
+            TenantBackupRestorePort backups,
+            ContractLifecycleMailPort mail,
+            TenantRoutingResolver routingResolver,
+            PlatformEnvironment environment,
+            boolean inProcess,
+            boolean deletionEnabled,
+            Clock clock,
+            SandboxDeletionSyncService sandboxDeletionSync) {
+        this(billing, locations, backups, mail, routingResolver, environment, inProcess, deletionEnabled, clock, sandboxDeletionSync, null);
     }
 
     public ContractLifecycleJob(BillingPort billing,
@@ -134,7 +152,7 @@ public class ContractLifecycleJob {
                 continue;
             }
             try {
-                processLocation(candidate.tenantId(), actions);
+                processLocation(candidate.tenantId(), nifTrialStart(candidate), actions);
             } catch (RuntimeException e) {
                 log.warn("Contract lifecycle check failed for {}: {}", candidate.tenantId(), e.getMessage());
             }
@@ -164,7 +182,7 @@ public class ContractLifecycleJob {
         static final Decision NONE = new Decision(DecisionKind.NONE, null, null, null, null, null, null);
     }
 
-    private void processLocation(String tenantId, AtomicInteger actions) {
+    private void processLocation(String tenantId, Instant nifTrialStart, AtomicInteger actions) {
         Decision[] decisionHolder = new Decision[]{Decision.NONE};
 
         billing.updateLocked(tenantId, account -> {
@@ -173,7 +191,8 @@ public class ContractLifecycleJob {
                 return account;
             }
             Instant now = clock.instant();
-            if (account.hasActiveBilling(now)) {
+            BillingAccount effectiveAccount = withNifTrialStart(account, nifTrialStart);
+            if (effectiveAccount.hasActiveBilling(now)) {
                 if (account.contractEndedAt() != null) {
                     decisionHolder[0] = new Decision(DecisionKind.REINSTATED, account.owner(), null, null, null, null, now);
                     return account.withLifecycle(null, null, null, null, null, null);
@@ -205,7 +224,7 @@ public class ContractLifecycleJob {
                 return account;
             }
 
-            Instant pausedSince = account.computePausedSince(now);
+            Instant pausedSince = effectiveAccount.computePausedSince(now);
 
             // The 30-day clock starts when the owner is first notified (or when the pause is first observed).
             if (account.pauseNotifiedAt() == null) {
@@ -307,6 +326,29 @@ public class ContractLifecycleJob {
                 log.info("ContractLifecycleJob: deleted non-fiscal data and closed location {}", tenantId);
             }
         }
+    }
+
+    /**
+     * The trial start shared by every location with the same NIF. Read before the billing row is locked:
+     * the lock holds one of the two pooled connections, so no second one may be taken inside it.
+     */
+    private Instant nifTrialStart(BillingAccount account) {
+        if (!environment.production() || nifTrials == null || account == null
+                || !"LOCAL_TRIAL".equals(account.status()) || account.trialStartedAt() == null) {
+            return null;
+        }
+        return nifTrials.findNifForTenant(account.tenantId())
+                .flatMap(nifTrials::findByNif)
+                .map(trial -> trial.trialEndsAt().minus(SubscriptionPlan.TRIAL_DAYS, ChronoUnit.DAYS))
+                .orElse(null);
+    }
+
+    private static BillingAccount withNifTrialStart(BillingAccount account, Instant nifTrialStart) {
+        if (nifTrialStart == null || !"LOCAL_TRIAL".equals(account.status()) || account.trialStartedAt() == null
+                || nifTrialStart.equals(account.trialStartedAt())) {
+            return account;
+        }
+        return account.withTrialStartedAt(nifTrialStart);
     }
 
     private void sendNotice(String tenantId, String owner, String noticeKind, Consumer<String> sender) {

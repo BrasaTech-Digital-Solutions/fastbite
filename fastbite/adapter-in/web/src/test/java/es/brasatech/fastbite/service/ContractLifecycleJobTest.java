@@ -390,6 +390,31 @@ class ContractLifecycleJobTest {
         verifyNoInteractions(mail, backups);
     }
 
+    @Test
+    void sharedNifTrialKeepsOrdersOpenAndIsReadOutsideTheBillingRowLock() {
+        Instant rowTrialStart = Instant.parse("2026-08-25T10:00:00Z"); // this row alone ended on 2026-09-24
+        Instant nifEnd = Instant.parse("2026-10-10T10:00:00Z");
+        billing.put(new BillingAccount("bistro", "owner@bistro.es", "key-1", rowTrialStart,
+                "LOCAL_TRIAL", null, null, 0, 0, false, null, null, 0, 0), "fiscal@bistro.es");
+        var nifTrials = mock(es.brasatech.fastbite.application.tenant.NifTrialPort.class);
+        var readInsideLock = new java.util.concurrent.atomic.AtomicBoolean();
+        when(nifTrials.findNifForTenant("bistro")).thenAnswer(call -> {
+            // Inside the lock a second pooled connection would be taken while the first is held.
+            if (Thread.holdsLock(billing)) readInsideLock.set(true);
+            return Optional.of("B12345678");
+        });
+        when(nifTrials.findByNif("B12345678")).thenReturn(Optional.of(
+                new es.brasatech.fastbite.application.tenant.NifTrialPort.NifTrial("B12345678", nifEnd.minus(30, ChronoUnit.DAYS), nifEnd)));
+        var nifJob = new ContractLifecycleJob(billing, locations, backups, mail, routingResolver,
+                new PlatformEnvironment("production"), false, true, clock, null, nifTrials);
+
+        assertThat(nifJob.run(deadline())).isZero();
+        verifyNoInteractions(mail);
+        assertThat(billing.find("bistro").orElseThrow().pauseNotifiedAt()).isNull();
+        verify(nifTrials).findNifForTenant("bistro");
+        assertThat(readInsideLock).isFalse();
+    }
+
     private Instant deadline() {
         return currentInstant.get().plus(Duration.ofMinutes(4));
     }

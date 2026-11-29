@@ -7,6 +7,7 @@ import es.brasatech.fastbite.application.platform.JobRunHistoryPort;
 import es.brasatech.fastbite.application.platform.PlatformEnvironment;
 import es.brasatech.fastbite.application.platform.PlatformLink;
 import es.brasatech.fastbite.application.platform.PromotionService;
+import es.brasatech.fastbite.application.tenant.StripeWebhookEventPort;
 import es.brasatech.fastbite.application.verifactu.VerifactuAuthorizationService;
 import es.brasatech.fastbite.application.verifactu.VerifactuNotificationService;
 import es.brasatech.fastbite.service.ContractLifecycleJob;
@@ -19,6 +20,7 @@ import es.brasatech.fastbite.service.SandboxOwnerDeletionSyncJob;
 import es.brasatech.fastbite.service.SandboxProvisioningJob;
 import es.brasatech.fastbite.service.SandboxPruningJob;
 import es.brasatech.fastbite.service.SandboxSessionInvalidationJob;
+import es.brasatech.fastbite.service.TrialReminderJob;
 import es.brasatech.fastbite.service.VerifactuSubmissionJob;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -125,6 +127,18 @@ public class InternalJobsController {
     private SandboxOwnerDeletionSyncJob sandboxOwnerDeletionSync;
     private PlatformLink platformLink;
     private PlatformEnvironment platformEnvironment;
+    private TrialReminderJob trialReminderJob;
+    private StripeWebhookEventPort stripeWebhookEvents;
+
+    @Autowired(required = false)
+    public void setTrialReminderJob(TrialReminderJob trialReminderJob) {
+        this.trialReminderJob = trialReminderJob;
+    }
+
+    @Autowired(required = false)
+    public void setStripeWebhookEvents(StripeWebhookEventPort stripeWebhookEvents) {
+        this.stripeWebhookEvents = stripeWebhookEvents;
+    }
 
     @Autowired(required = false)
     public void setPlatformLink(PlatformLink platformLink) {
@@ -392,6 +406,14 @@ public class InternalJobsController {
                 verifactuNotifications.sweep();
                 return "ok";
             });
+        }
+        if (trialReminderJob != null && platformEnvironment != null && platformEnvironment.production()) {
+            // Queued here, delivered by account_mail_post_run below.
+            runTracked("trial_reminders", () -> "queued=" + trialReminderJob.run(deadline));
+        }
+        if (stripeWebhookEvents != null) {
+            runTracked("stripe_webhook_events_purge",
+                    () -> "purged=" + stripeWebhookEvents.purgeOlderThan(clock.instant().minus(StripeWebhookEventPort.RETENTION)));
         }
         if (sandboxPruningJob != null) {
             if (isSandboxEnv) {

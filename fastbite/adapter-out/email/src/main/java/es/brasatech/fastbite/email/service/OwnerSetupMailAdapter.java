@@ -248,6 +248,27 @@ public class OwnerSetupMailAdapter implements OwnerSetupMailPort {
         }
         send("verifactu-opened", email, subject, body + "\n\n" + link, body, link, action, language);
     }
+    @Override public void sendTrialReminder(String email, String tenantId, String purpose, String billingLink, String payload, String language) {
+        String lang = language == null ? "en" : language;
+        boolean last = "TRIAL_REMINDER_1D".equals(purpose);
+        String days = payloadParam(payload, "days", last ? "1" : "7");
+        String date = payloadParam(payload, "date", "");
+        String subject = last
+                ? actionLabel(lang,
+                        "FastBite — The free trial of " + tenantId + " ends tomorrow",
+                        "FastBite — La prueba gratuita de " + tenantId + " termina mañana",
+                        "FastBite — O período experimental de " + tenantId + " termina amanhã")
+                : actionLabel(lang,
+                        "FastBite — " + days + " days left in the free trial of " + tenantId,
+                        "FastBite — Quedan " + days + " días de prueba gratuita en " + tenantId,
+                        "FastBite — Faltam " + days + " dias do período experimental de " + tenantId);
+        String body = actionLabel(lang,
+                "The free trial of \"" + tenantId + "\" ends on " + date + ". To keep taking orders, activate the Restaurant plan in Billing: €49/month per location, excluding VAT. If the trial ends without a plan, new orders pause; your console, orders, fiscal records and backup stay available.",
+                "La prueba gratuita de \"" + tenantId + "\" termina el " + date + ". Para seguir recibiendo pedidos, activa el plan Restaurante en Facturación: 49 €/mes por local, IVA no incluido. Si la prueba termina sin plan, se pausan los pedidos nuevos; tu panel, pedidos, registros fiscales y copia de seguridad siguen disponibles.",
+                "O período experimental de \"" + tenantId + "\" termina em " + date + ". Para continuar a receber pedidos, ative o plano Restaurante em Faturação: 49 €/mês por espaço, IVA não incluído. Se o período terminar sem plano, os novos pedidos ficam em pausa; o painel, pedidos, registos fiscais e cópia de segurança continuam disponíveis.");
+        String action = actionLabel(lang, "Open billing", "Abrir facturación", "Abrir faturação");
+        send("trial-reminder", email, subject, body + "\n\n" + billingLink, body, billingLink, action, lang);
+    }
     @Override public void sendSandboxPruningNotice(String email, String tenantId, String purpose, String downloadLink, String language) {
         sendSandboxPruningNotice(email, tenantId, purpose, downloadLink, null, language);
     }

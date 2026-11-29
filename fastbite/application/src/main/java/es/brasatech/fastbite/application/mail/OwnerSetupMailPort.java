@@ -29,4 +29,10 @@ public interface OwnerSetupMailPort {
     default void sendSandboxPruningNotice(String email, String tenantId, String purpose, String downloadLink, String payload, String language) {
         sendSandboxPruningNotice(email, tenantId, purpose, downloadLink, language);
     }
+    /**
+     * Free-trial reminder ({@code TRIAL_REMINDER_7D} or {@code TRIAL_REMINDER_1D}) for a production location.
+     * {@code payload} carries {@code days=<n>;date=<dd/MM/yyyy>}.
+     */
+    default void sendTrialReminder(String email, String tenantId, String purpose, String billingLink, String payload, String language) {
+    }
 }
