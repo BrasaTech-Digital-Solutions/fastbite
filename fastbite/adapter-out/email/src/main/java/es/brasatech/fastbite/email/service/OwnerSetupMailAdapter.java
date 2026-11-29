@@ -269,6 +269,31 @@ public class OwnerSetupMailAdapter implements OwnerSetupMailPort {
         String action = actionLabel(lang, "Open billing", "Abrir facturación", "Abrir faturação");
         send("trial-reminder", email, subject, body + "\n\n" + billingLink, body, billingLink, action, lang);
     }
+    @Override public void sendBrasatechInvoice(String email,
+            es.brasatech.fastbite.application.billing.BrasatechInvoiceDocuments.Document invoice, String billingLink,
+            String language) {
+        String lang = language == null ? "es" : language;
+        String number = invoice.fullNumber();
+        String subject = invoice.corrective()
+                ? actionLabel(lang, "FastBite — Corrective invoice " + number + " for " + invoice.tenantId(),
+                        "FastBite — Factura rectificativa " + number + " de " + invoice.tenantId(),
+                        "FastBite — Fatura retificativa " + number + " de " + invoice.tenantId())
+                : actionLabel(lang, "FastBite — Invoice " + number + " for " + invoice.tenantId(),
+                        "FastBite — Factura " + number + " de " + invoice.tenantId(),
+                        "FastBite — Fatura " + number + " de " + invoice.tenantId());
+        String body = invoice.corrective()
+                ? actionLabel(lang,
+                        "Brasatech has issued corrective invoice " + number + " (" + invoice.totalText() + ") for the refund on your FastBite subscription for \"" + invoice.tenantId() + "\". The PDF is attached; you can also download it any time from Billing.",
+                        "Brasatech ha emitido la factura rectificativa " + number + " (" + invoice.totalText() + ") por la devolución de tu suscripción FastBite de \"" + invoice.tenantId() + "\". El PDF va adjunto; también puedes descargarlo cuando quieras en Facturación.",
+                        "A Brasatech emitiu a fatura retificativa " + number + " (" + invoice.totalText() + ") pelo reembolso da sua subscrição FastBite de \"" + invoice.tenantId() + "\". O PDF segue em anexo; também pode descarregá-lo a qualquer momento em Faturação.")
+                : actionLabel(lang,
+                        "Thank you for your payment. Brasatech has issued invoice " + number + " (" + invoice.totalText() + ") for your FastBite subscription for \"" + invoice.tenantId() + "\". The PDF is attached; you can also download it any time from Billing.",
+                        "Gracias por tu pago. Brasatech ha emitido la factura " + number + " (" + invoice.totalText() + ") de tu suscripción FastBite de \"" + invoice.tenantId() + "\". El PDF va adjunto; también puedes descargarlo cuando quieras en Facturación.",
+                        "Obrigado pelo seu pagamento. A Brasatech emitiu a fatura " + number + " (" + invoice.totalText() + ") da sua subscrição FastBite de \"" + invoice.tenantId() + "\". O PDF segue em anexo; também pode descarregá-lo a qualquer momento em Faturação.");
+        String action = actionLabel(lang, "Open billing", "Abrir facturación", "Abrir faturação");
+        renderer.sendWithAttachment(sender, from, email, "brasatech-invoice", lang, subject, null,
+                body + "\n\n" + billingLink, body, billingLink, action, invoice.fileName(), invoice.pdf(), "application/pdf");
+    }
     @Override public void sendSandboxPruningNotice(String email, String tenantId, String purpose, String downloadLink, String language) {
         sendSandboxPruningNotice(email, tenantId, purpose, downloadLink, null, language);
     }

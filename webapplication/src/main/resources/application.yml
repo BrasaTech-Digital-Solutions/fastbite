@@ -206,6 +206,23 @@ fastbite:
       issuers: ${VERIFACTU_ISSUERS:}
     # VERI*FACTU authorisation gate: stays false until AEAT confirms Convenio 17.
     collaboration-active: ${VERIFACTU_COLLABORATION_ACTIVE:false}
+  # J52: Brasatech's own VERI*FACTU invoices for paid FastBite subscriptions (production only). The
+  # records use the verifactu.aeat switches above: production-enabled off sends them to the AEAT test
+  # environment. Brasatech is the issuer, with its own certificate, so no representation is needed.
+  brasatech:
+    invoices:
+      issuer-nif: ${BRASATECH_NIF:${VERIFACTU_PRODUCER_NIF:B09767898}}
+      issuer-name: ${BRASATECH_LEGAL_NAME:${VERIFACTU_PRODUCER_NAME:BRASATECH DIGITAL SOLUTIONS S.L.}}
+      # Placeholder: Ricardo sets BRASATECH_ADDRESS; until then the legal address (fastbite.legal.address) is printed
+      issuer-address: ${BRASATECH_ADDRESS:}
+      series-prefix: FB
+      corrective-prefix: FBR
+      description: Suscripción FastBite - plan Restaurante
+      operation-description: Suscripción al software de restauración FastBite
+      # Used when Stripe has no tax data: the amount paid is read as VAT included at this rate
+      default-vat-rate: 21
+      simplified-limit-cents: 40000
+      time-zone: Europe/Madrid
   # Digital Sign (VERI*FACTU authorisation). Signing stays unavailable until api-token and
   # verifactu.template-id are configured; allow-insecure-local is only for the local mock.
   digitalsign:

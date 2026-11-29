@@ -144,4 +144,28 @@ class AccountMailOutboxServiceTest {
                 "https://fastbite.example/owner/console?view=location-settings&section=legal&location=lacasita", "en", "FISCAL_INCOMPLETE");
         verify(outbox).sent(eq(hold), any());
     }
+    @Test void brasatechInvoiceEmailCarriesItsPdfAndWaitsWhenThePdfIsUnavailable() {
+        var invoiceClaim = new AccountMailOutboxPort.Claim("o1", "lease", "inv-1", 1, "BRASATECH_INVOICE", "FB-2026-000001");
+        when(outbox.claimForSubject(eq("inv-1"), any())).thenReturn(Optional.of(invoiceClaim));
+        when(outbox.issue(eq(invoiceClaim), anyString(), any()))
+                .thenReturn(Optional.of(new AccountMailOutboxPort.Recipient("owner@example.test", "owner", "es")));
+        var document = new es.brasatech.fastbite.application.billing.BrasatechInvoiceDocuments.Document("inv-1",
+                "FB-2026-000001", "bistro", false, "FB-2026-000001.pdf", "49,00 €", new byte[]{'%', 'P', 'D', 'F'});
+        es.brasatech.fastbite.application.billing.BrasatechInvoiceDocuments documents = (id, language) ->
+                "es".equals(language) ? Optional.of(document) : Optional.empty();
+        var provider = mock(org.springframework.beans.factory.ObjectProvider.class);
+        when(provider.getIfAvailable()).thenReturn(documents);
+        var service = new AccountMailOutboxService(outbox, mail, new PlatformEnvironment("production"), clock, "https://fastbite.example");
+        service.setInvoiceDocuments(provider);
+
+        service.runForSubject("inv-1");
+
+        verify(mail).sendBrasatechInvoice("owner@example.test", document, "https://fastbite.example/owner/billing/bistro", "es");
+        verify(outbox).sent(eq(invoiceClaim), any());
+
+        // Without a PDF the email is not sent bare: it is retried
+        when(provider.getIfAvailable()).thenReturn(null);
+        service.runForSubject("inv-1");
+        verify(outbox).failed(eq(invoiceClaim), any());
+    }
 }

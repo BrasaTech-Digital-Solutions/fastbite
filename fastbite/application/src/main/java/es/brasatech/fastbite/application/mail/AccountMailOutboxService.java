@@ -30,6 +30,12 @@ public class AccountMailOutboxService {
     void setVerifactuGateProvider(ObjectProvider<VerifactuAuthorizationGate> verifactuGateProvider) {
         this.verifactuGateProvider = verifactuGateProvider;
     }
+    private ObjectProvider<es.brasatech.fastbite.application.billing.BrasatechInvoiceDocuments> invoiceDocuments;
+
+    @Autowired(required = false)
+    public void setInvoiceDocuments(ObjectProvider<es.brasatech.fastbite.application.billing.BrasatechInvoiceDocuments> invoiceDocuments) {
+        this.invoiceDocuments = invoiceDocuments;
+    }
 
     public AccountMailOutboxService(AccountMailOutboxPort outbox, OwnerSetupMailPort mail, PlatformEnvironment environment,
             Clock clock, @Value("${fastbite.public-url:http://localhost:8080}") String origin) {
@@ -64,6 +70,11 @@ public class AccountMailOutboxService {
     public void runForSignup(String signupId) {
         if (!deliveryAllowed()) return;
         outbox.claimForSubject(signupId, clock.instant()).ifPresent(this::deliver);
+    }
+    /** Sends the email of one outbox subject now, such as one of Brasatech's invoices (J52). */
+    public void runForSubject(String subjectId) {
+        if (!deliveryAllowed() || subjectId == null || subjectId.isBlank()) return;
+        outbox.claimForSubject(subjectId.strip(), clock.instant()).ifPresent(this::deliver);
     }
     public void runForLocation(String tenantId) {
         if (!deliveryAllowed() || tenantId == null || tenantId.isBlank()) return;
@@ -123,6 +134,14 @@ public class AccountMailOutboxService {
                         mail.sendSandboxPruningNotice(target.email(), item.subjectId(), item.purpose(),
                                 origin + "/" + item.subjectId() + "/api/backoffice/maintenance/backup",
                                 item.payload(), target.language());
+                case "BRASATECH_INVOICE" -> {
+                    var documents = invoiceDocuments == null ? null : invoiceDocuments.getIfAvailable();
+                    var document = documents == null ? null : documents.document(item.subjectId(), target.language()).orElse(null);
+                    // No PDF yet (renderer missing): fail, so the outbox retries rather than sending without it
+                    if (document == null) throw new IllegalStateException("Invoice PDF unavailable");
+                    mail.sendBrasatechInvoice(target.email(), document, origin + "/owner/billing/" + document.tenantId(),
+                            target.language());
+                }
                 default -> throw new IllegalStateException("Unknown account email purpose");
             }
             outbox.sent(item, clock.instant());

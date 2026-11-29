@@ -63,7 +63,7 @@ public class AccountMailOutboxJdbcAdapter implements AccountMailOutboxPort {
 
     private Optional<Claim> claim(String subjectId, Instant now) {
         return transaction(connection -> {
-            String sql = "SELECT id, subject_id, attempts, purpose, payload FROM public.account_email_outbox WHERE purpose IN ('OWNER_SETUP', 'SIGNUP_VERIFY', 'SIGNUP_NOTICE', 'OWNER_VERIFY', 'OWNER_EMAIL_NOTICE', 'PASSWORD_RESET', 'STAFF_VERIFY', 'VERIFACTU_ON_HOLD', 'VERIFACTU_OPENED', 'VERIFACTU_OPENED_TRIAL', 'VERIFACTU_OPENED_FREE', 'VERIFACTU_REOPENED', 'TRIAL_REMINDER_7D', 'TRIAL_REMINDER_1D') AND "
+            String sql = "SELECT id, subject_id, attempts, purpose, payload FROM public.account_email_outbox WHERE purpose IN ('OWNER_SETUP', 'SIGNUP_VERIFY', 'SIGNUP_NOTICE', 'OWNER_VERIFY', 'OWNER_EMAIL_NOTICE', 'PASSWORD_RESET', 'STAFF_VERIFY', 'VERIFACTU_ON_HOLD', 'VERIFACTU_OPENED', 'VERIFACTU_OPENED_TRIAL', 'VERIFACTU_OPENED_FREE', 'VERIFACTU_REOPENED', 'TRIAL_REMINDER_7D', 'TRIAL_REMINDER_1D', 'BRASATECH_INVOICE') AND "
                     + (subjectId == null ? "" : "subject_id = ? AND ")
                     + "((state = 'PENDING' AND available_at <= ?) OR (state = 'CLAIMED' AND claimed_at <= ?)) ORDER BY created_at FETCH FIRST 1 ROWS ONLY FOR UPDATE SKIP LOCKED";
             Object[] args = subjectId == null ? new Object[]{now.toEpochMilli(), now.toEpochMilli() - LEASE_MS}
@@ -163,6 +163,15 @@ public class AccountMailOutboxJdbcAdapter implements AccountMailOutboxPort {
                     email = row.getString(1); username = row.getString(2); language = row.getString(3);
                 }
                 limitKey = "trial:" + claim.subjectId();
+            } else if ("BRASATECH_INVOICE".equals(claim.purpose())) {
+                // J52: a service email to the owner the invoice was issued to, at their verified address
+                try (var query = statement(connection,
+                        "SELECT u.email, u.username, COALESCE(u.account_language, 'es') FROM public.brasatech_invoices i JOIN public.users u ON u.username = i.owner_username WHERE i.id = ? AND u.active = TRUE AND u.email IS NOT NULL AND u.email_verified_at IS NOT NULL",
+                        claim.subjectId()); var row = query.executeQuery()) {
+                    if (!row.next()) return cancel(connection, claim, now);
+                    email = row.getString(1); username = row.getString(2); language = row.getString(3);
+                }
+                limitKey = "invoice:" + claim.subjectId();
             } else if (isSandboxPruningPurpose(claim.purpose())) {
                 String pendingCondition = "SANDBOX_PRUNE_HIDDEN".equals(claim.purpose()) ? "" : "AND l.pending_delete_at IS NULL ";
                 try (var query = statement(connection,

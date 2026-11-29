@@ -118,6 +118,21 @@ public class StripeWebhookEventJdbcAdapter implements StripeWebhookEventPort {
         }
     }
 
+    @Override
+    public void recordUnmatchedInvoice(es.brasatech.fastbite.domain.tenant.SubscriptionInvoicePaidEvent invoice,
+            Instant receivedAt) {
+        if (invoice == null || invoice.invoiceId() == null || invoice.invoiceId().isBlank()) {
+            return;
+        }
+        try {
+            es.brasatech.fastbite.jpa.billing.BrasatechInvoiceJdbcAdapter.insertUnmatched(
+                    new org.springframework.jdbc.core.JdbcTemplate(source), invoice, "NO_LOCATION",
+                    receivedAt == null ? Instant.now() : receivedAt);
+        } catch (RuntimeException e) {
+            throw new IllegalStateException("Stripe webhook events are unavailable.");
+        }
+    }
+
     private Connection autoCommit() throws SQLException {
         Connection c = source.getConnection();
         if (!c.getAutoCommit()) c.setAutoCommit(true);

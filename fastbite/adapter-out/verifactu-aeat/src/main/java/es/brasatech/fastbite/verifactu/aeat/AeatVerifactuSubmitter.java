@@ -168,7 +168,7 @@ public class AeatVerifactuSubmitter implements VerifactuSubmitter {
             if (invalid != null) {
                 // The AEAT would refuse the whole submission for it; say why here instead
                 results.add(new Result(record.id(), VerifactuStatus.REJECTED, invalid, null));
-            } else if (allowed(submission, production)) {
+            } else if (allowed(submission, production, system)) {
                 byIssuer.computeIfAbsent(record.issuerNif(), nif -> new ArrayList<>()).add(submission);
             }
         }
@@ -231,15 +231,20 @@ public class AeatVerifactuSubmitter implements VerifactuSubmitter {
      * In production, a record may be sent ONLY when its issuer NIF is explicitly listed in
      * {@code VERIFACTU_ISSUERS} (for Brasatech's own test NIF) OR had a valid VERI*FACTU
      * authorisation at the moment the ticket was issued (so records issued before a later
-     * revocation still submit, including subsanaciones of those tickets).
+     * revocation still submit, including subsanaciones of those tickets). Brasatech's own invoices
+     * (J52), issued in the producer's own NIF and sent with its own certificate, need no
+     * representation, so the restaurants' authorisation gate does not apply to them.
      */
-    private boolean allowed(Submission submission, boolean production) {
+    private boolean allowed(Submission submission, boolean production, VerifactuSystem system) {
         VerifactuRecord record = submission.record();
         String nif = record.issuerNif();
         if (!production) {
             return issuers.isEmpty() || issuers.contains(nif);
         }
         if (issuers.contains(nif)) {
+            return true;
+        }
+        if (system != null && system.producersOwnInvoices() && nif != null && nif.equals(system.producerNif())) {
             return true;
         }
         Instant issuedAt = issuedAt(submission);

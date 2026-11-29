@@ -55,9 +55,24 @@ public class AccountMailRenderer {
         sendMessage(sender, from, displayName, recipient, "guest-ticket", language, subject, null, plain, body, link, buttonLabel, true);
     }
 
+    /** An account email with one file attached, such as the PDF of one of Brasatech's invoices. */
+    public void sendWithAttachment(JavaMailSender sender, String from, String recipient, String kind, String language,
+            String subject, String heading, String plain, String body, String link, String buttonLabel,
+            String fileName, byte[] file, String contentType) {
+        sendMessage(sender, from, null, recipient, kind, language, subject, heading, plain, body, link, buttonLabel, false,
+                fileName, file, contentType);
+    }
+
     private void sendMessage(JavaMailSender sender, String from, String displayName, String recipient, String kind,
             String language, String subject, String heading, String plain, String body, String link, String buttonLabel,
             boolean guest) {
+        sendMessage(sender, from, displayName, recipient, kind, language, subject, heading, plain, body, link,
+                buttonLabel, guest, null, null, null);
+    }
+
+    private void sendMessage(JavaMailSender sender, String from, String displayName, String recipient, String kind,
+            String language, String subject, String heading, String plain, String body, String link, String buttonLabel,
+            boolean guest, String fileName, byte[] file, String contentType) {
         Locale locale = switch (language == null ? "en" : language) {
             case "es" -> Locale.forLanguageTag("es");
             case "pt" -> Locale.forLanguageTag("pt");
@@ -84,6 +99,9 @@ public class AccountMailRenderer {
             else helper.setFrom(from, displayName);
             helper.setTo(recipient); helper.setSubject(subject);
             helper.setText(text, html);
+            if (file != null && fileName != null) {
+                helper.addAttachment(fileName, new org.springframework.core.io.ByteArrayResource(file), contentType);
+            }
             sender.send(message);
         } catch (MessagingException | UnsupportedEncodingException error) {
             throw new MailPreparationException("Could not prepare account email", error);

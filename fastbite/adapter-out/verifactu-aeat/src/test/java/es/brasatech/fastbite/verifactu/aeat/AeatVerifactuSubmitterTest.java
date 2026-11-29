@@ -163,6 +163,22 @@ class AeatVerifactuSubmitterTest {
     }
 
     @Test
+    void brasatechsOwnRecordsGoToProductionWithoutTheRestaurantsAuthorisationGate() {
+        // J52: Brasatech invoices in its own NIF with its own certificate; no representation needed
+        var first = AeatFixtures.chain().get(0);
+        var own = SYSTEM.forProducersOwnInvoices("Suscripción FastBite");
+        answer = AeatResponseTest.answer("Correcto", "60", AeatResponseTest.line(first.record().invoiceNumber(), "Correcto", null, null));
+
+        var sent = submitter(true, Set.of(), (nif, at) -> false).submit(own, AeatFixtures.INSTALLATION, List.of(first), true);
+
+        assertThat(sent).hasSize(1);
+        assertThat(paths).containsExactly("/production");
+        // A restaurant's record in the same NIF is not let through: only the producer's own invoices are
+        assertThat(submitter(true, Set.of(), (nif, at) -> false)
+                .submit(SYSTEM, AeatFixtures.INSTALLATION, List.of(first), true)).isEmpty();
+    }
+
+    @Test
     void productionStillAllowsExplicitIssuersOverrideWithoutDatabaseAuthorisation() {
         var first = AeatFixtures.chain().get(0);
         answer = AeatResponseTest.answer("Correcto", "60", AeatResponseTest.line(first.record().invoiceNumber(), "Correcto", null, null));

@@ -42,4 +42,14 @@ public interface StripeWebhookEventPort {
      */
     void recordUnmatchedInvoice(String invoiceId, String subscriptionId, long amountPaidCents, String currency,
             String stripeEventId, Instant receivedAt);
+
+    /**
+     * The same, keeping everything an admin needs to issue Brasatech's invoice later (customer, tax,
+     * period). Idempotent by invoice id.
+     */
+    default void recordUnmatchedInvoice(es.brasatech.fastbite.domain.tenant.SubscriptionInvoicePaidEvent invoice,
+            Instant receivedAt) {
+        recordUnmatchedInvoice(invoice.invoiceId(), invoice.subscriptionId(), invoice.amountPaidCents(),
+                invoice.currency(), invoice.stripeEventId(), receivedAt);
+    }
 }

@@ -35,4 +35,11 @@ public interface OwnerSetupMailPort {
      */
     default void sendTrialReminder(String email, String tenantId, String purpose, String billingLink, String payload, String language) {
     }
+    /**
+     * One of Brasatech's own invoices for the location's subscription (J52), with its PDF attached.
+     * A service email: sent whatever the owner's marketing choice.
+     */
+    default void sendBrasatechInvoice(String email, es.brasatech.fastbite.application.billing.BrasatechInvoiceDocuments.Document invoice,
+            String billingLink, String language) {
+    }
 }

@@ -16,7 +16,9 @@ public class VerifactuSystem {
     private final String systemId;
     private final String version;
     private final String operationDescription;
+    private final boolean producersOwnInvoices;
 
+    @org.springframework.beans.factory.annotation.Autowired
     public VerifactuSystem(
             @Value("${fastbite.verifactu.producer-name:Brasatech}") String producerName,
             @Value("${fastbite.verifactu.producer-nif:}") String producerNif,
@@ -30,7 +32,30 @@ public class VerifactuSystem {
         this.systemId = systemId;
         this.version = version;
         this.operationDescription = operationDescription;
+        this.producersOwnInvoices = false;
     }
+
+    private VerifactuSystem(VerifactuSystem system, String operationDescription) {
+        this.producerName = system.producerName;
+        this.producerNif = system.producerNif;
+        this.systemName = system.systemName;
+        this.systemId = system.systemId;
+        this.version = system.version;
+        this.operationDescription = operationDescription;
+        this.producersOwnInvoices = true;
+    }
+
+    /**
+     * The same software describing the producer's own invoices (Brasatech's subscription invoices,
+     * J52): issued in the producer's NIF and sent with its own certificate, so they need no
+     * representation and the restaurants' authorisation gate does not apply to them.
+     */
+    public VerifactuSystem forProducersOwnInvoices(String operationDescription) {
+        return new VerifactuSystem(this, operationDescription);
+    }
+
+    /** Records of the producer's own invoices, never a restaurant's. */
+    public boolean producersOwnInvoices() { return producersOwnInvoices; }
 
     public String producerName() { return producerName; }
 
