@@ -74,6 +74,19 @@
 <p class="form-note" th:text="#{workspace.rebuild.more.64}">Activating a subscription keeps any remaining free trial over 48 hours and starts paid billing when it ends. Stripe shows your total, applicable taxes and any approved promotion before you confirm. Payment-processing fees for customer orders are separate.</p>
 </th:block>
 </section>
+<section class="ws-mt-large panel" id="brasatech-invoices" th:if="${brasatechInvoices != null && !#lists.isEmpty(brasatechInvoices)}">
+<h2 th:text="#{workspace.billing.invoices.title}">Your invoices</h2>
+<p class="fine" th:text="#{workspace.billing.invoices.desc}">Brasatech’s invoices for this location’s subscription. Each one is also emailed to you as a PDF.</p>
+<div class="ws-trial-row billing-row" th:each="row : ${brasatechInvoices}" th:with="inv=${row.invoice()}">
+<div>
+<strong th:text="${inv.fullNumber()}">FB-2026-000001</strong>
+<span class="fine" th:text="${#temporals.format(inv.issuedAt(), 'dd/MM/yyyy')}">29/11/2026</span>
+<span class="fine" th:text="${inv.corrective()} ? #{workspace.billing.invoices.corrective} : #{workspace.billing.invoices.invoice}">Invoice</span>
+<span class="fine" th:text="${#numbers.formatDecimal(inv.total(), 1, 'POINT', 2, 'COMMA') + ' €'}">49,00 €</span>
+</div>
+<a class="button secondary" th:href="@{/owner/billing/{tenant}/invoices/{id}.pdf(tenant=${billing.tenantId}, id=${inv.id()})}" th:text="#{workspace.billing.invoices.download}">Download PDF</a>
+</div>
+</section>
 <details class="ws-mt-large panel disclosure" th:unless="${billing.closed || billing.hasActiveSubscription()}"><summary th:text="#{workspace.rebuild.more.65}">Change plan</summary>
 <form class="ws-plan-form compact-form" th:action="@{/owner/billing/{tenant}/override-plan(tenant=${billing.tenantId})}" method="post">
 <label for="select-plan" th:text="#{workspace.rebuild.more.66}">Switch location plan</label>

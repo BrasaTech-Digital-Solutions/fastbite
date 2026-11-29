@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en" xmlns:th="http://www.thymeleaf.org" th:lang="${#locale.language}">
+<head><link rel="icon" type="image/svg+xml" th:href="@{/images/favicon.svg}">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title th:text="#{admin.invoices.title}">Brasatech invoices — FastBite</title>
+<link rel="stylesheet" th:href="@{/css/platform.css}">
+<link rel="stylesheet" th:href="@{/css/workspace.css}">
+<link rel="stylesheet" th:href="@{/css/platform-admin.css}">
+</head>
+<body class="workspace">
+<div th:replace="~{fastfood/fragments/environment :: banner}"></div><a class="skip-link" href="#workspace-main" th:text="#{workspace.rebuild.more.51}">Skip to content</a>
+<aside th:replace="~{fastfood/owner/platform-shell :: sidebar}"></aside>
+<div class="workspace-content admin-content"><nav th:replace="~{fastfood/owner/platform-shell :: mobile-nav}"></nav><header th:replace="~{fastfood/owner/workspace-shell :: topbar}"></header>
+<main class="workspace-main" id="workspace-main">
+<p class="eyebrow" th:text="#{workspace.rebuild.more.70}">BRASATECH PLATFORM ADMINISTRATION</p>
+<h1 th:text="#{admin.nav.invoices}">Brasatech invoices</h1>
+<p th:text="#{admin.invoices.intro}">Brasatech’s own VERI*FACTU invoices for every paid FastBite subscription invoice, and their corrective invoices.</p>
+<div th:if="${error}" class="alert error" role="alert" th:text="${error}"></div>
+<div th:if="${notice}" class="alert success" role="status" th:text="${notice}"></div>
+<p class="fine" th:if="${testEnvironment}" th:text="#{admin.invoices.aeat.test}">Records are sent to the AEAT test environment (VERIFACTU_PRODUCTION_ENABLED is off).</p>
+<p class="fine" th:text="#{admin.invoices.chain(${chain.total()}, ${chain.accepted()}, ${chain.pending()}, ${chain.refused()})}">Chain: 0 records, 0 accepted, 0 pending, 0 refused.</p>
+
+<section class="panel">
+<h2 th:text="#{admin.invoices.list}">Issued invoices</h2>
+<div class="admin-empty" th:if="${#lists.isEmpty(invoices)}" th:text="#{admin.invoices.empty}">No invoices issued yet.</div>
+<div class="table-scroll" th:unless="${#lists.isEmpty(invoices)}">
+<table class="admin-table">
+<thead><tr>
+<th scope="col" th:text="#{admin.invoices.col.number}">Number</th>
+<th scope="col" th:text="#{admin.invoices.col.date}">Date</th>
+<th scope="col" th:text="#{admin.invoices.col.location}">Location</th>
+<th scope="col" th:text="#{admin.invoices.col.type}">Type</th>
+<th scope="col" th:text="#{admin.invoices.col.amount}">Amount</th>
+<th scope="col" th:text="#{admin.invoices.col.aeat}">AEAT</th>
+<th scope="col" th:text="#{admin.invoices.col.pdf}">PDF</th>
+</tr></thead>
+<tbody>
+<tr th:each="row : ${invoices}" th:with="inv=${row.invoice()}">
+<td><strong th:text="${inv.fullNumber()}">FB-2026-000001</strong></td>
+<td th:text="${#temporals.format(inv.issuedAt(), 'dd/MM/yyyy HH:mm')}">29/11/2026</td>
+<td><a class="text-link" th:href="@{/owner/platform/locations/{tenant}(tenant=${inv.tenantId()})}" th:text="${inv.tenantId()}">tenant</a></td>
+<td th:text="${inv.invoiceType()}">F1</td>
+<td th:text="${#numbers.formatDecimal(inv.total(), 1, 'POINT', 2, 'COMMA') + ' €'}">49,00 €</td>
+<td><span th:text="#{${'admin.invoices.status.' + row.statusName()}}">Pending</span><span class="fine" th:if="${row.error() != null}" th:text="${' · ' + row.error()}"></span></td>
+<td><a class="text-link" th:href="@{/owner/platform/invoices/{id}.pdf(id=${inv.id()})}" th:text="#{admin.invoices.download}">Download</a></td>
+</tr>
+</tbody>
+</table>
+</div>
+<div th:replace="~{fastfood/owner/platform-shell :: pager(${invoicesPage}, '/owner/platform/invoices', 'page')}"></div>
+</section>
+
+<section class="panel ws-mt-large">
+<h2 th:text="#{admin.invoices.unmatched}">Paid Stripe invoices without a location</h2>
+<p class="fine" th:text="#{admin.invoices.unmatched.desc}">Paid subscription invoices whose location is unknown, or above the simplified-invoice limit without the location’s fiscal details. Assign one to a location to issue its invoice.</p>
+<div class="admin-empty" th:if="${#lists.isEmpty(unmatched)}" th:text="#{admin.invoices.unmatched.empty}">Nothing to reconcile.</div>
+<div class="ws-trial-row billing-row" th:each="u : ${unmatched}">
+<div>
+<strong th:text="${u.stripeInvoiceId()}">in_123</strong>
+<span class="fine" th:text="${#numbers.formatDecimal(u.amountPaidCents() / 100.0, 1, 'POINT', 2, 'COMMA') + ' ' + #strings.toUpperCase(u.currency())}">49,00 EUR</span>
+<span class="fine" th:text="${#temporals.format(u.receivedAt(), 'dd/MM/yyyy HH:mm', 'Europe/Madrid')}">date</span>
+<span class="fine" th:text="#{${'admin.invoices.reason.' + u.reason()}}">No location</span>
+<span class="fine" th:if="${u.event().customerEmail() != null}" th:text="${u.event().customerEmail()}">email</span>
+<span class="fine" th:if="${u.assigned()}" th:text="#{admin.invoices.unmatched.assigned(${u.assignedTenantId()}, ${u.assignedBy()})}">Assigned</span>
+</div>
+<form class="ws-trial-form compact-form" th:unless="${u.assigned()}" th:action="@{/owner/platform/invoices/unmatched/{id}/assign(id=${u.stripeInvoiceId()})}" method="post">
+<label th:for="${'tenant-' + u.stripeInvoiceId()}" class="sr-only" th:text="#{admin.invoices.assign.location}">Location</label>
+<input th:id="${'tenant-' + u.stripeInvoiceId()}" name="tenant" type="text" required maxlength="64" th:value="${u.event().tenantId()}" th:attr="placeholder=#{admin.invoices.assign.location}">
+<button class="button secondary" type="submit" th:text="#{admin.invoices.assign}">Assign to restaurant</button>
+</form>
+</div>
+</section>
+</main>
+</div>
+</body>
+</html>

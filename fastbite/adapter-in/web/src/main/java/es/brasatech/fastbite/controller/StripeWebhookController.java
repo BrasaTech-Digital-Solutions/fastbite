@@ -46,6 +46,13 @@ public class StripeWebhookController {
     private final StripeWebhookEventPort webhookEvents;
     private final SubscriptionInvoicePaidPort invoicePaidPort;
     private final Clock clock;
+    private es.brasatech.fastbite.application.tenant.SubscriptionRefundPort brasatechInvoices;
+
+    /** J52: corrective invoices for refunds and credit notes of paid subscription invoices. */
+    @Autowired(required = false)
+    public void setBrasatechInvoices(es.brasatech.fastbite.application.tenant.SubscriptionRefundPort brasatechInvoices) {
+        this.brasatechInvoices = brasatechInvoices;
+    }
 
     @Autowired
     public StripeWebhookController(
@@ -214,6 +221,18 @@ public class StripeWebhookController {
             }
             return ResponseEntity.ok("Invoice synchronized");
         }
+        if ("charge.refunded".equals(eventType) || "credit_note.created".equals(eventType)) {
+            if (environment != null && environment.sandbox()) {
+                return ResponseEntity.ok("Refund webhook ignored in sandbox");
+            }
+            if (connectedAccountEvent(root)) {
+                return ResponseEntity.ok("Connected account refund ignored");
+            }
+            if (brasatechInvoices == null) {
+                return ResponseEntity.ok("No invoicing adapter is registered");
+            }
+            return handleRefund(eventType, root.path("data").path("object"));
+        }
         if ("checkout.session.expired".equals(eventType)) {
             if (environment != null && environment.sandbox()) {
                 return ResponseEntity.ok("Subscription webhook ignored in sandbox");
@@ -332,6 +351,60 @@ public class StripeWebhookController {
         return ResponseEntity.ok("Webhook processed successfully");
     }
 
+    /**
+     * A refund ({@code charge.refunded}) or credit note ({@code credit_note.created}) on a paid
+     * subscription invoice gets Brasatech's corrective invoice (J52). Refunds of diner orders have no
+     * invoice and are ignored. When the payload does not name the invoice (newer API versions), it is
+     * read from Stripe before any database work.
+     */
+    private ResponseEntity<String> handleRefund(String eventType, JsonNode object) throws Exception {
+        if ("charge.refunded".equals(eventType)) {
+            String chargeId = text(object.path("id"));
+            long refunded = object.path("amount_refunded").asLong(0L);
+            String invoiceId = idOf(object.path("invoice"));
+            if (invoiceId.isBlank() && !object.has("invoice") && !chargeId.isBlank()) {
+                invoiceId = stripeService.invoiceOfCharge(chargeId);
+            }
+            if (invoiceId.isBlank() || refunded <= 0) {
+                return ResponseEntity.ok("Refund without a subscription invoice ignored");
+            }
+            brasatechInvoices.onChargeRefunded(invoiceId, chargeId, refunded);
+            return ResponseEntity.ok("Refund invoiced");
+        }
+        String invoiceId = idOf(object.path("invoice"));
+        String creditNoteId = text(object.path("id"));
+        long total = object.path("total").asLong(0L);
+        if (invoiceId.isBlank() || creditNoteId.isBlank() || total <= 0) {
+            return ResponseEntity.ok("Credit note without an invoice ignored");
+        }
+        brasatechInvoices.onCreditNote(invoiceId, creditNoteId, total, creditNoteRefund(object, total));
+        return ResponseEntity.ok("Credit note invoiced");
+    }
+
+    /** The part of a credit note refunded to the card: refunds[] (newer API) or refund minus out of band. */
+    static long creditNoteRefund(JsonNode creditNote, long total) {
+        JsonNode refunds = creditNote.path("refunds");
+        if (refunds.isArray()) {
+            long sum = 0L;
+            for (JsonNode refund : refunds) sum += refund.path("amount_refunded").asLong(0L);
+            return Math.min(sum, total);
+        }
+        if (!idOf(creditNote.path("refund")).isBlank()) {
+            return Math.max(0L, total - creditNote.path("out_of_band_amount").asLong(0L));
+        }
+        return 0L;
+    }
+
+    private static String text(JsonNode node) {
+        return node == null || node.isNull() || node.isMissingNode() ? "" : node.asText("");
+    }
+
+    /** An id field, also when Stripe expanded it into an object. */
+    private static String idOf(JsonNode node) {
+        if (node == null || node.isNull() || node.isMissingNode()) return "";
+        return node.isObject() ? text(node.path("id")) : text(node);
+    }
+
     /** Platform subscriptions live on Brasatech's own account; events of connected restaurants carry "account". */
     private static boolean connectedAccountEvent(JsonNode root) {
         return !root.path("account").asText("").isBlank();
@@ -365,11 +438,11 @@ public class StripeWebhookController {
     private void keepUnmatchedInvoice(String eventId, String subscriptionId, JsonNode invoice) {
         long amount = invoice.path("amount_paid").asLong(0L);
         if (amount <= 0) return;
-        String invoiceId = invoice.path("id").asText("");
-        String currency = invoice.path("currency").asText("");
-        log.warn("Paid subscription invoice {} ({} {}) matches no location; kept for reconciliation", invoiceId, amount, currency);
+        SubscriptionInvoicePaidEvent unmatched = toInvoicePaidEvent(eventId, subscriptionId, invoice, null);
+        log.warn("Paid subscription invoice {} ({} {}) matches no location; kept for reconciliation",
+                unmatched.invoiceId(), amount, unmatched.currency());
         if (webhookEvents != null) {
-            webhookEvents.recordUnmatchedInvoice(invoiceId, subscriptionId, amount, currency, eventId, clock.instant());
+            webhookEvents.recordUnmatchedInvoice(unmatched, clock.instant());
         }
     }
 
@@ -387,9 +460,11 @@ public class StripeWebhookController {
         long amountPaid = invoice.path("amount_paid").asLong(0L);
         long subtotal = invoice.path("subtotal").asLong(amountPaid);
         long tax = invoice.path("tax").asLong(0L);
-        if (tax == 0L && invoice.has("total_taxes") && invoice.path("total_taxes").isArray()) {
-            for (JsonNode t : invoice.path("total_taxes")) {
-                tax += t.path("amount").asLong(0L);
+        for (String taxes : new String[]{"total_taxes", "total_tax_amounts"}) {
+            if (tax == 0L && invoice.path(taxes).isArray()) {
+                for (JsonNode t : invoice.path(taxes)) {
+                    tax += t.path("amount").asLong(0L);
+                }
             }
         }
         String currency = invoice.path("currency").asText("eur");
@@ -407,9 +482,16 @@ public class StripeWebhookController {
                 && !invoice.path("customer_tax_ids").isEmpty()) {
             customerTaxId = invoice.path("customer_tax_ids").get(0).path("value").asText(null);
         }
+        long total = invoice.has("total") ? invoice.path("total").asLong(amountPaid) : amountPaid;
+        JsonNode line = invoice.path("lines").path("data").path(0);
+        long periodStart = line.path("period").path("start").asLong(invoice.path("period_start").asLong(0L));
+        long periodEnd = line.path("period").path("end").asLong(invoice.path("period_end").asLong(0L));
+        String description = text(line.path("description"));
         return new SubscriptionInvoicePaidEvent(
                 stripeEventId, invoiceId, subscriptionId, customerId, tenantId, ownerUsername,
                 amountPaid, subtotal, tax, currency, paidAt, hostedUrl, pdfUrl,
-                customerEmail, customerName, customerTaxId);
+                customerEmail, customerName, customerTaxId, total, description.isBlank() ? null : description,
+                periodStart > 0 ? Instant.ofEpochSecond(periodStart) : null,
+                periodEnd > 0 ? Instant.ofEpochSecond(periodEnd) : null);
     }
 }

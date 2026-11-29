@@ -27,6 +27,7 @@ public class BillingController {
     @Autowired private Clock clock;
     @Autowired(required = false) private PlatformLink link;
     @Autowired(required = false) private AdminAuditPort auditPort;
+    @Autowired(required = false) private es.brasatech.fastbite.application.billing.BrasatechInvoiceService brasatechInvoices;
     @Value("${fastbite.orders.time-zone:Europe/Madrid}") private String ordersTimeZone;
     public BillingController(SubscriptionService subscriptions,
             es.brasatech.fastbite.application.tenant.TenantLocationService locations,
@@ -78,12 +79,35 @@ public class BillingController {
         }
         catch (IllegalArgumentException e) { throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.NOT_FOUND); }
         model.addAttribute("billingConfigured", subscriptions.configured());
+        // J52: Brasatech's invoices of this location, for its owner only
+        model.addAttribute("brasatechInvoices", brasatechInvoices == null ? java.util.List.of()
+                : brasatechInvoices.forOwner(tenant, owner.getName()));
         model.addAttribute("ownerUsername", owner.getName());
         model.addAttribute("locations", locations.getLocationsByOwner(owner.getName()));
         model.addAttribute("selected", locations.getLocation(tenant).orElseThrow());
         model.addAttribute("view", "settings");
         return "fastfood/owner/billing";
     }
+    /** The PDF of one of Brasatech's invoices of the location; 404 for anyone but its owner. */
+    @es.brasatech.fastbite.config.ProductionOnly
+    @GetMapping("/owner/billing/{tenant}/invoices/{invoiceId}.pdf")
+    public org.springframework.http.ResponseEntity<byte[]> invoicePdf(@PathVariable String tenant,
+            @PathVariable String invoiceId, Principal owner) {
+        var document = brasatechInvoices == null || owner == null ? java.util.Optional.<es.brasatech.fastbite.application.billing.BrasatechInvoiceDocuments.Document>empty()
+                : brasatechInvoices.ownerDocument(tenant, owner.getName(), invoiceId, LocaleContextHolder.getLocale().getLanguage());
+        return document.map(BillingController::pdf)
+                .orElseThrow(() -> new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.NOT_FOUND));
+    }
+
+    static org.springframework.http.ResponseEntity<byte[]> pdf(es.brasatech.fastbite.application.billing.BrasatechInvoiceDocuments.Document document) {
+        return org.springframework.http.ResponseEntity.ok()
+                .contentType(org.springframework.http.MediaType.APPLICATION_PDF)
+                .header(org.springframework.http.HttpHeaders.CONTENT_DISPOSITION,
+                        org.springframework.http.ContentDisposition.attachment().filename(document.fileName()).build().toString())
+                .header(org.springframework.http.HttpHeaders.CACHE_CONTROL, "no-store")
+                .body(document.pdf());
+    }
+
     @es.brasatech.fastbite.config.ProductionOnly
     @PostMapping("/owner/billing/{tenant}/{action}")
     public String action(@PathVariable String tenant, @PathVariable String action, Principal owner, RedirectAttributes flash) {

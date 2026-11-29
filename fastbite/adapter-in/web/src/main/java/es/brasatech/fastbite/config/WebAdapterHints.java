@@ -130,6 +130,18 @@ public class WebAdapterHints implements RuntimeHintsRegistrar {
         hints.reflection().registerType(es.brasatech.fastbite.application.tenant.TenantBackupRestorePort.DemoTemplateDescriptor.class, MemberCategory.values());
         hints.reflection().registerType(es.brasatech.fastbite.domain.tenant.BillingAccount.class, MemberCategory.values());
         hints.reflection().registerType(es.brasatech.fastbite.domain.tenant.SubscriptionInvoicePaidEvent.class, MemberCategory.values());
+        // J52: Brasatech's own invoices, read by the owner billing page and the admin console
+        for (Class<?> type : new Class<?>[]{es.brasatech.fastbite.domain.billing.BrasatechInvoice.class,
+                es.brasatech.fastbite.domain.billing.BrasatechInvoice.Party.class,
+                es.brasatech.fastbite.domain.billing.BrasatechInvoice.Correction.class,
+                es.brasatech.fastbite.domain.billing.BrasatechVat.Amounts.class,
+                es.brasatech.fastbite.application.billing.BrasatechInvoiceStore.Listed.class,
+                es.brasatech.fastbite.application.billing.BrasatechInvoiceStore.Unmatched.class,
+                es.brasatech.fastbite.application.billing.BrasatechInvoiceStore.RefundState.class,
+                es.brasatech.fastbite.application.billing.BrasatechInvoiceDocuments.Document.class,
+                es.brasatech.fastbite.application.billing.BrasatechInvoiceSettings.class}) {
+            hints.reflection().registerType(type, MemberCategory.values());
+        }
         hints.reflection().registerType(es.brasatech.fastbite.domain.tenant.SubscriptionPlan.class, MemberCategory.values());
         hints.reflection().registerType(es.brasatech.fastbite.domain.tenant.PlatformBillingSettings.class, MemberCategory.values());
         // Include directory entries too, so native resource discovery can traverse each location.

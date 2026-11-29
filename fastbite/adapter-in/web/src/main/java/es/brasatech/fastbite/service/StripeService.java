@@ -123,6 +123,19 @@ public class StripeService {
     }
 
     /**
+     * The subscription invoice a charge paid, or an empty string (diner orders have none). Read from
+     * Stripe in the SDK's pinned API version, which still names the invoice on the charge.
+     */
+    public String invoiceOfCharge(String chargeId) throws StripeException {
+        requireSecretKey();
+        if (chargeId == null || chargeId.isBlank()) return "";
+        com.stripe.model.Charge charge = com.stripe.model.Charge.retrieve(chargeId, (java.util.Map<String, Object>) null,
+                com.stripe.net.RequestOptions.builder().setApiKey(secretKey).setConnectTimeout(5000)
+                        .setReadTimeout(15000).setMaxNetworkRetries(0).build());
+        return charge.getInvoice() == null ? "" : charge.getInvoice();
+    }
+
+    /**
      * Refunds a captured PaymentIntent in full, with a stable idempotency key so retries never
      * double-refund (used when a payment arrives in the race window after a location loses
      * VERI*FACTU authorisation and no ticket may be issued). Transfer reversal and application-fee

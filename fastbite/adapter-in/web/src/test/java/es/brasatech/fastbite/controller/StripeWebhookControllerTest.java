@@ -32,6 +32,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import java.util.Optional;
 
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -73,6 +74,9 @@ class StripeWebhookControllerTest {
 
     @MockitoBean
     private SubscriptionInvoicePaidPort invoicePaidPort;
+
+    @MockitoBean
+    private es.brasatech.fastbite.application.tenant.SubscriptionRefundPort refunds;
 
     @org.junit.jupiter.api.BeforeEach
     void allowEventsByDefault() {
@@ -386,7 +390,13 @@ class StripeWebhookControllerTest {
     void paidInvoiceMatchingNoLocationIsKeptForReconciliation() throws Exception {
         when(subscriptions.refreshSubscriptionReturning("sub_orphan")).thenReturn(Optional.empty());
         deliver("{\"id\":\"evt_orphan\",\"type\":\"invoice.paid\",\"data\":{\"object\":{\"id\":\"in_orphan\",\"subscription\":\"sub_orphan\",\"amount_paid\":5929,\"currency\":\"eur\",\"customer_email\":\"someone@example.test\"}}}");
-        verify(webhookEvents).recordUnmatchedInvoice(eq("in_orphan"), eq("sub_orphan"), eq(5929L), eq("eur"), eq("evt_orphan"), any());
+        ArgumentCaptor<SubscriptionInvoicePaidEvent> kept = ArgumentCaptor.forClass(SubscriptionInvoicePaidEvent.class);
+        verify(webhookEvents).recordUnmatchedInvoice(kept.capture(), any());
+        assertThat(kept.getValue().invoiceId()).isEqualTo("in_orphan");
+        assertThat(kept.getValue().subscriptionId()).isEqualTo("sub_orphan");
+        assertThat(kept.getValue().amountPaidCents()).isEqualTo(5929L);
+        assertThat(kept.getValue().stripeEventId()).isEqualTo("evt_orphan");
+        assertThat(kept.getValue().customerEmail()).isEqualTo("someone@example.test");
         verify(invoicePaidPort, never()).onInvoicePaid(any());
         verify(webhookEvents).markProcessed(eq("evt_orphan"), any());
     }
@@ -535,5 +545,58 @@ class StripeWebhookControllerTest {
                 .andExpect(status().isInternalServerError());
 
         verify(webhookEvents).release("evt_fail_1");
+    }
+
+    @Test
+    @DisplayName("POST /api/webhooks/stripe - J52 paid invoice carries total, tax, plan line and period")
+    void paidInvoiceCarriesTheLineAndPeriodForBrasatechsInvoice() throws Exception {
+        BillingAccount account = new BillingAccount("bistro", "owner", "bk", Instant.now(), "active", "cus_1",
+                "sub_line", 0, 0, false, null, null, 0, 0);
+        when(subscriptions.refreshSubscriptionReturning("sub_line")).thenReturn(Optional.of(account));
+        deliver("{\"id\":\"evt_line\",\"type\":\"invoice.paid\",\"data\":{\"object\":{\"id\":\"in_line\",\"subscription\":\"sub_line\","
+                + "\"amount_paid\":5929,\"total\":5929,\"currency\":\"eur\",\"total_tax_amounts\":[{\"amount\":1029}],"
+                + "\"lines\":{\"data\":[{\"description\":\"1 x Restaurant\",\"period\":{\"start\":1796000000,\"end\":1798592000}}]}}}}");
+        ArgumentCaptor<SubscriptionInvoicePaidEvent> captor = ArgumentCaptor.forClass(SubscriptionInvoicePaidEvent.class);
+        verify(invoicePaidPort).onInvoicePaid(captor.capture());
+        assertThat(captor.getValue().totalCents()).isEqualTo(5929L);
+        assertThat(captor.getValue().taxCents()).isEqualTo(1029L);
+        assertThat(captor.getValue().description()).isEqualTo("1 x Restaurant");
+        assertThat(captor.getValue().periodStart()).isEqualTo(Instant.ofEpochSecond(1796000000L));
+        assertThat(captor.getValue().periodEnd()).isEqualTo(Instant.ofEpochSecond(1798592000L));
+    }
+
+    @Test
+    @DisplayName("POST /api/webhooks/stripe - J52 a refunded subscription charge gets a corrective invoice")
+    void refundedSubscriptionChargeIsHandedToTheCorrectiveInvoice() throws Exception {
+        deliver("{\"id\":\"evt_ref\",\"type\":\"charge.refunded\",\"data\":{\"object\":{\"id\":\"ch_1\",\"invoice\":\"in_1\",\"amount_refunded\":4900}}}");
+        verify(refunds).onChargeRefunded("in_1", "ch_1", 4900L);
+        verify(stripeService, never()).invoiceOfCharge(anyString());
+
+        // Newer API versions leave the invoice out: it is read from Stripe; a diner order has none
+        when(stripeService.invoiceOfCharge("ch_2")).thenReturn("in_2");
+        deliver("{\"id\":\"evt_ref2\",\"type\":\"charge.refunded\",\"data\":{\"object\":{\"id\":\"ch_2\",\"amount_refunded\":1000}}}");
+        verify(refunds).onChargeRefunded("in_2", "ch_2", 1000L);
+        when(stripeService.invoiceOfCharge("ch_order")).thenReturn("");
+        deliver("{\"id\":\"evt_ref3\",\"type\":\"charge.refunded\",\"data\":{\"object\":{\"id\":\"ch_order\",\"amount_refunded\":1200}}}");
+        deliver("{\"id\":\"evt_ref4\",\"type\":\"charge.refunded\",\"data\":{\"object\":{\"id\":\"ch_null\",\"invoice\":null,\"amount_refunded\":1200}}}");
+        verify(refunds, never()).onChargeRefunded(anyString(), eq("ch_order"), anyLong());
+        verify(refunds, never()).onChargeRefunded(anyString(), eq("ch_null"), anyLong());
+        verify(stripeService, never()).invoiceOfCharge("ch_null");
+        // Connected restaurants' refunds are theirs
+        deliver("{\"id\":\"evt_ref5\",\"account\":\"acct_r\",\"type\":\"charge.refunded\",\"data\":{\"object\":{\"id\":\"ch_c\",\"invoice\":\"in_c\",\"amount_refunded\":100}}}");
+        verify(refunds, never()).onChargeRefunded(eq("in_c"), anyString(), anyLong());
+    }
+
+    @Test
+    @DisplayName("POST /api/webhooks/stripe - J52 a credit note gets a corrective invoice with its refunded part")
+    void creditNoteIsHandedToTheCorrectiveInvoice() throws Exception {
+        deliver("{\"id\":\"evt_cn\",\"type\":\"credit_note.created\",\"data\":{\"object\":{\"id\":\"cn_1\",\"invoice\":\"in_1\",\"total\":4900,"
+                + "\"refunds\":[{\"refund\":\"re_1\",\"amount_refunded\":3000}]}}}");
+        verify(refunds).onCreditNote("in_1", "cn_1", 4900L, 3000L);
+        deliver("{\"id\":\"evt_cn2\",\"type\":\"credit_note.created\",\"data\":{\"object\":{\"id\":\"cn_2\",\"invoice\":\"in_2\",\"total\":4900,"
+                + "\"refund\":\"re_2\",\"out_of_band_amount\":900}}}");
+        verify(refunds).onCreditNote("in_2", "cn_2", 4900L, 4000L);
+        deliver("{\"id\":\"evt_cn3\",\"type\":\"credit_note.created\",\"data\":{\"object\":{\"id\":\"cn_3\",\"invoice\":\"in_3\",\"total\":4900}}}");
+        verify(refunds).onCreditNote("in_3", "cn_3", 4900L, 0L);
     }
 }

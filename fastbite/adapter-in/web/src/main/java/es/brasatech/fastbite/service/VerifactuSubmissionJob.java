@@ -39,6 +39,13 @@ public class VerifactuSubmissionJob {
     private final PlatformEnvironment environment;
     private final boolean inProcess;
     private final Clock clock;
+    private es.brasatech.fastbite.application.billing.BrasatechInvoiceService brasatechInvoices;
+
+    /** J52: Brasatech's own billing records are sent on the same runs, before the locations'. */
+    @Autowired(required = false)
+    public void setBrasatechInvoices(es.brasatech.fastbite.application.billing.BrasatechInvoiceService brasatechInvoices) {
+        this.brasatechInvoices = brasatechInvoices;
+    }
 
     public VerifactuSubmissionJob(VerifactuService verifactu, TenantLocationService locations,
             PlatformEnvironment environment) {
@@ -74,10 +81,18 @@ public class VerifactuSubmissionJob {
         if (!verifactu.configured()) {
             return new Summary(0, 0, 0);
         }
+        int own = 0;
+        if (brasatechInvoices != null && environment.production() && clock.instant().isBefore(deadline)) {
+            try {
+                own = brasatechInvoices.submitPending();
+            } catch (RuntimeException e) {
+                log.warn("Brasatech's own billing records could not be sent: {}", e.getMessage());
+            }
+        }
         var all = locations.getAllLocations();
         // IndicadorMultiplesOT is worked out per owner, counting every location ever created (see TenantLocationPort)
         Map<String, Long> perOwner = locations.countLocationsEverCreatedByOwner();
-        int submitted = 0;
+        int submitted = own;
         int checked = 0;
         for (var location : all) {
             if (!clock.instant().isBefore(deadline)) {
