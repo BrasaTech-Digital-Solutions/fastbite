@@ -3,14 +3,17 @@ package es.brasatech.fastbite.controller;
 import es.brasatech.fastbite.application.tenant.MarketingUnsubscribeLink;
 import es.brasatech.fastbite.application.tenant.PendingSignupService;
 import es.brasatech.fastbite.application.mail.AccountMailOutboxService;
+import es.brasatech.fastbite.application.platform.JobRunHistoryPort;
 import es.brasatech.fastbite.application.platform.PromotionService;
 import es.brasatech.fastbite.application.verifactu.VerifactuAuthorizationService;
 import es.brasatech.fastbite.application.verifactu.VerifactuNotificationService;
 import es.brasatech.fastbite.service.ContractLifecycleJob;
 import es.brasatech.fastbite.service.FiscalIssuerBackfillJob;
 import es.brasatech.fastbite.service.LocationEraseJob;
+import es.brasatech.fastbite.service.OwnerDeletionJob;
 import es.brasatech.fastbite.service.SandboxDeletionSyncJob;
 import es.brasatech.fastbite.service.SandboxExceptionSyncJob;
+import es.brasatech.fastbite.service.SandboxOwnerDeletionSyncJob;
 import es.brasatech.fastbite.service.SandboxProvisioningJob;
 import es.brasatech.fastbite.service.SandboxPruningJob;
 import es.brasatech.fastbite.service.SandboxSessionInvalidationJob;
@@ -30,7 +33,10 @@ import org.springframework.web.bind.annotation.RestController;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
+import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * Runs the environment's background jobs inside an HTTP request, for Cloud Scheduler on Cloud Run
@@ -112,6 +118,24 @@ public class InternalJobsController {
     private final SandboxPruningJob sandboxPruningJob;
     private final String secret;
     private final Clock clock;
+    private JobRunHistoryPort jobRunHistory;
+    private OwnerDeletionJob ownerDeletionJob;
+    private SandboxOwnerDeletionSyncJob sandboxOwnerDeletionSync;
+
+    @Autowired(required = false)
+    public void setJobRunHistory(JobRunHistoryPort jobRunHistory) {
+        this.jobRunHistory = jobRunHistory;
+    }
+
+    @Autowired(required = false)
+    public void setOwnerDeletionJob(OwnerDeletionJob ownerDeletionJob) {
+        this.ownerDeletionJob = ownerDeletionJob;
+    }
+
+    @Autowired(required = false)
+    public void setSandboxOwnerDeletionSync(SandboxOwnerDeletionSyncJob sandboxOwnerDeletionSync) {
+        this.sandboxOwnerDeletionSync = sandboxOwnerDeletionSync;
+    }
 
     @Autowired
     public InternalJobsController(SandboxProvisioningJob sandboxProvisioning,
@@ -267,39 +291,86 @@ public class InternalJobsController {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
         }
         Instant deadline = clock.instant().plus(VerifactuSubmissionJob.TIME_BUDGET);
-        if (pendingSignup != null) pendingSignup.expire();
-        if (accountMail != null) accountMail.run(5);
-        var cleaned = accountMail == null ? null : accountMail.cleanup();
-        if (locationEraseJob != null) {
-            locationEraseJob.run();
-        }
-        if (sandboxDeletionSync != null) {
-            sandboxDeletionSync.run(deadline);
-        }
-        int provisioned = sandboxProvisioning.run(deadline);
-        if (sandboxExceptionSync != null) {
-            sandboxExceptionSync.run(deadline);
-        }
-        if (sandboxSessionInvalidation != null) {
-            sandboxSessionInvalidation.run(deadline);
-        }
-        VerifactuSubmissionJob.Summary verifactu = verifactuSubmission.run(deadline);
-        int backfilled = fiscalIssuerBackfill.run(deadline);
-        int contractActions = contractLifecycle != null ? contractLifecycle.run(deadline) : 0;
-        int promotionsSwept = promotionService != null ? promotionService.sweep() : 0;
-        // VERI*FACTU authorisation reconciliation & webhook event retention
-        VerifactuAuthorizationService.ReconcileSummary verifactuAuth = verifactuAuthorizations != null
-                ? verifactuAuthorizations.reconcile(deadline)
-                : VerifactuAuthorizationService.ReconcileSummary.EMPTY;
-        if (verifactuNotifications != null) {
-            verifactuNotifications.sweep();
-        }
-        if (sandboxPruningJob != null) {
-            sandboxPruningJob.run(deadline);
+        if (pendingSignup != null) {
+            runTracked("pending_signup_expire", () -> {
+                pendingSignup.expire();
+                return "ok";
+            });
         }
         if (accountMail != null) {
-            accountMail.run(10);
-            accountMail.runSandboxPruning(10);
+            runTracked("account_mail_outbox", () -> {
+                accountMail.run(5);
+                return "batch=5";
+            });
+        }
+        var cleaned = accountMail == null ? null : runTrackedValue("account_mail_cleanup", accountMail::cleanup,
+                c -> c == null ? "ok" : "tokens=" + c.tokens() + ", limits=" + c.limits() + ", outbox=" + c.outbox());
+        if (locationEraseJob != null) {
+            runTracked("location_erase", () -> {
+                locationEraseJob.run();
+                return "ok";
+            });
+        }
+        if (ownerDeletionJob != null) {
+            runTracked("owner_deletion_erase", () -> "erased=" + ownerDeletionJob.run());
+        }
+        if (sandboxDeletionSync != null) {
+            runTracked("sandbox_deletion_sync", () -> {
+                sandboxDeletionSync.run(deadline);
+                return "ok";
+            });
+        }
+        if (sandboxOwnerDeletionSync != null) {
+            runTracked("sandbox_owner_deletion_sync", () -> "synced=" + sandboxOwnerDeletionSync.run(deadline));
+        }
+        int provisioned = runTrackedValue("sandbox_provisioning", () -> sandboxProvisioning.run(deadline),
+                n -> "provisioned=" + n);
+        if (sandboxExceptionSync != null) {
+            runTracked("sandbox_exception_sync", () -> {
+                sandboxExceptionSync.run(deadline);
+                return "ok";
+            });
+        }
+        if (sandboxSessionInvalidation != null) {
+            runTracked("sandbox_session_invalidation", () -> {
+                sandboxSessionInvalidation.run(deadline);
+                return "ok";
+            });
+        }
+        VerifactuSubmissionJob.Summary verifactu = runTrackedValue("verifactu_submission",
+                () -> verifactuSubmission.run(deadline),
+                v -> "submitted=" + v.submitted() + ", checked=" + v.locationsChecked() + ", remaining=" + v.locationsRemaining());
+        int backfilled = runTrackedValue("fiscal_issuer_backfill", () -> fiscalIssuerBackfill.run(deadline),
+                n -> "backfilled=" + n);
+        int contractActions = contractLifecycle != null
+                ? runTrackedValue("contract_lifecycle", () -> contractLifecycle.run(deadline), n -> "actions=" + n)
+                : 0;
+        int promotionsSwept = promotionService != null
+                ? runTrackedValue("promotions_sweep", promotionService::sweep, n -> "swept=" + n)
+                : 0;
+        // VERI*FACTU authorisation reconciliation & webhook event retention
+        VerifactuAuthorizationService.ReconcileSummary verifactuAuth = verifactuAuthorizations != null
+                ? runTrackedValue("verifactu_authorizations", () -> verifactuAuthorizations.reconcile(deadline),
+                        v -> "checked=" + v.checked() + ", updated=" + v.updated() + ", purged=" + v.webhookEventsPurged())
+                : VerifactuAuthorizationService.ReconcileSummary.EMPTY;
+        if (verifactuNotifications != null) {
+            runTracked("verifactu_notifications", () -> {
+                verifactuNotifications.sweep();
+                return "ok";
+            });
+        }
+        if (sandboxPruningJob != null) {
+            runTracked("sandbox_pruning", () -> {
+                sandboxPruningJob.run(deadline);
+                return "ok";
+            });
+        }
+        if (accountMail != null) {
+            runTracked("account_mail_post_run", () -> {
+                accountMail.run(10);
+                accountMail.runSandboxPruning(10);
+                return "batch=10";
+            });
         }
         return ResponseEntity.ok(new JobRunSummary(
                 provisioned,
@@ -335,6 +406,41 @@ public class InternalJobsController {
                 .issueToken(username.trim())
                 .map(ResponseEntity::ok)
                 .orElseGet(() -> ResponseEntity.notFound().build());
+    }
+
+    private void runTracked(String jobName, Supplier<String> action) {
+        Instant started = clock.instant();
+        try {
+            String summary = action.get();
+            recordJob(jobName, started, "OK", summary, null);
+        } catch (RuntimeException e) {
+            recordJob(jobName, started, "ERROR", null, e.getMessage());
+            throw e;
+        }
+    }
+
+    private <T> T runTrackedValue(String jobName, Supplier<T> action, Function<T, String> summarizer) {
+        Instant started = clock.instant();
+        try {
+            T result = action.get();
+            recordJob(jobName, started, "OK", summarizer.apply(result), null);
+            return result;
+        } catch (RuntimeException e) {
+            recordJob(jobName, started, "ERROR", null, e.getMessage());
+            throw e;
+        }
+    }
+
+    private void recordJob(String jobName, Instant started, String status, String summary, String error) {
+        if (jobRunHistory == null) {
+            return;
+        }
+        try {
+            long durationMs = Math.max(0L, Duration.between(started, clock.instant()).toMillis());
+            jobRunHistory.record(jobName, clock.instant(), status, summary, error, durationMs);
+        } catch (RuntimeException e) {
+            log.debug("Could not persist job_last_runs for {}: {}", jobName, e.getMessage());
+        }
     }
 
     private boolean authorized(String header) {

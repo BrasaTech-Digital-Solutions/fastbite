@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en" xmlns:th="http://www.thymeleaf.org" th:lang="${#locale.language}">
+<head>
+  <link rel="icon" type="image/svg+xml" th:href="@{/images/favicon.svg}">
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title th:text="#{admin.audit.title}">Audit log — FastBite Admin</title>
+  <link rel="stylesheet" th:href="@{/css/platform.css}">
+  <link rel="stylesheet" th:href="@{/css/workspace.css}">
+  <link rel="stylesheet" th:href="@{/css/platform-admin.css}">
+</head>
+<body class="workspace">
+<div th:replace="~{fastfood/fragments/environment :: banner}"></div>
+<a class="skip-link" href="#workspace-main" th:text="#{workspace.rebuild.more.51}">Skip to content</a>
+<aside th:replace="~{fastfood/owner/platform-shell :: sidebar}"></aside>
+<div class="workspace-content admin-content">
+  <nav th:replace="~{fastfood/owner/platform-shell :: mobile-nav}"></nav>
+  <header th:replace="~{fastfood/owner/workspace-shell :: topbar}"></header>
+  <main class="workspace-main" id="workspace-main">
+    <p class="eyebrow" th:text="#{workspace.rebuild.more.70}">BRASATECH PLATFORM ADMINISTRATION</p>
+    <h1 th:text="#{admin.audit.heading}">Admin audit log</h1>
+    <p th:text="#{admin.audit.intro}">Last 200 platform-admin actions with actor, target, before/after state, and reason.</p>
+
+    <section class="panel">
+      <form method="get" action="/owner/platform/audit" class="admin-filter-grid">
+        <div>
+          <label for="audit-admin" th:text="#{admin.audit.filter.admin}">Admin</label>
+          <input id="audit-admin" name="admin" type="search" th:value="${adminFilter}">
+        </div>
+        <div>
+          <label for="audit-owner" th:text="#{admin.audit.filter.owner}">Owner</label>
+          <input id="audit-owner" name="owner" type="search" th:value="${ownerFilter}">
+        </div>
+        <div>
+          <label for="audit-location" th:text="#{admin.audit.filter.location}">Location</label>
+          <input id="audit-location" name="location" type="search" th:value="${locationFilter}">
+        </div>
+        <div class="admin-filter-actions">
+          <button class="button" type="submit" th:text="#{admin.audit.filter.submit}">Filter</button>
+          <a th:if="${!#strings.isEmpty(adminFilter) || !#strings.isEmpty(ownerFilter) || !#strings.isEmpty(locationFilter)}"
+             class="text-link" href="/owner/platform/audit" th:text="#{admin.directory.search.clear}">Clear</a>
+        </div>
+      </form>
+    </section>
+
+    <section class="panel">
+      <div class="admin-empty" th:if="${#lists.isEmpty(auditPage.items())}" th:text="#{admin.audit.empty}">No admin actions match these filters.</div>
+      <div class="table-scroll" th:unless="${#lists.isEmpty(auditPage.items())}">
+        <table class="admin-table">
+          <thead>
+          <tr>
+            <th th:text="#{admin.audit.col.when}">When</th>
+            <th th:text="#{admin.audit.col.admin}">Admin</th>
+            <th th:text="#{admin.audit.col.action}">Action</th>
+            <th th:text="#{admin.audit.col.target}">Target</th>
+            <th th:text="#{admin.audit.col.change}">Old → New</th>
+            <th th:text="#{admin.audit.col.reason}">Reason</th>
+          </tr>
+          </thead>
+          <tbody>
+          <tr th:each="row : ${auditPage.items()}">
+            <td th:attr="data-label=#{admin.audit.col.when}" th:text="${row.createdAtFormatted()}">—</td>
+            <td th:attr="data-label=#{admin.audit.col.admin}" th:text="${row.adminUsername()}">admin</td>
+            <td th:attr="data-label=#{admin.audit.col.action}"><strong th:text="${row.actionType()}">ACTION</strong></td>
+            <td th:attr="data-label=#{admin.audit.col.target}"
+                th:text="${(row.targetOwner() != null ? row.targetOwner() : '') + (row.targetOwner() != null && row.targetTenant() != null ? ' / ' : '') + (row.targetTenant() != null ? row.targetTenant() : '')}">—</td>
+            <td th:attr="data-label=#{admin.audit.col.change}"
+                th:text="${(row.summaryOld() != null ? row.summaryOld() : '—') + ' → ' + (row.summaryNew() != null ? row.summaryNew() : '—')}">—</td>
+            <td th:attr="data-label=#{admin.audit.col.reason}" th:text="${row.reason() != null ? row.reason() : '—'}">—</td>
+          </tr>
+          </tbody>
+        </table>
+      </div>
+      <div th:replace="~{fastfood/owner/platform-shell :: pager(${auditPage}, '/owner/platform/audit', 'page')}"></div>
+    </section>
+  </main>
+</div>
+</body>
+</html>

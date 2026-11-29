@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en" xmlns:th="http://www.thymeleaf.org" th:lang="${#locale.language}">
+<head>
+  <link rel="icon" type="image/svg+xml" th:href="@{/images/favicon.svg}">
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title th:text="#{admin.jobs.title}">Jobs &amp; retry queues — FastBite Admin</title>
+  <link rel="stylesheet" th:href="@{/css/platform.css}">
+  <link rel="stylesheet" th:href="@{/css/workspace.css}">
+  <link rel="stylesheet" th:href="@{/css/platform-admin.css}">
+</head>
+<body class="workspace">
+<div th:replace="~{fastfood/fragments/environment :: banner}"></div>
+<a class="skip-link" href="#workspace-main" th:text="#{workspace.rebuild.more.51}">Skip to content</a>
+<aside th:replace="~{fastfood/owner/platform-shell :: sidebar}"></aside>
+<div class="workspace-content admin-content">
+  <nav th:replace="~{fastfood/owner/platform-shell :: mobile-nav}"></nav>
+  <header th:replace="~{fastfood/owner/workspace-shell :: topbar}"></header>
+  <main class="workspace-main" id="workspace-main">
+    <p class="eyebrow" th:text="#{workspace.rebuild.more.70}">BRASATECH PLATFORM ADMINISTRATION</p>
+    <h1 th:text="#{admin.jobs.heading}">Background jobs &amp; retry queues</h1>
+    <p th:text="#{admin.jobs.intro}">Last recorded run of each job in /internal/jobs/run and pending retry queue backlogs.</p>
+
+    <div th:if="${error}" class="alert error" role="alert" th:text="${error}"></div>
+    <div th:if="${notice}" class="alert success" role="status" th:text="${notice}"></div>
+
+    <section class="panel" th:if="${linkedProduction}">
+      <h2 th:text="#{admin.jobs.queues.title}">Retry queues</h2>
+      <div class="admin-empty" th:if="${#lists.isEmpty(queues)}" th:text="#{admin.jobs.queues.empty}">No retry queues are active in this environment.</div>
+      <div class="admin-queue-grid" th:unless="${#lists.isEmpty(queues)}">
+        <div class="admin-queue-card" th:each="q : ${queues}">
+          <div class="admin-queue-head">
+            <strong th:text="${#messages.msg(q.labelKey())}">Queue</strong>
+            <span class="admin-queue-count" th:classappend="${q.backlog() > 0} ? 'has-backlog'" th:text="${q.backlog()}">0</span>
+          </div>
+          <span class="fine" th:text="${q.backlog() + ' ' + #messages.msg('admin.jobs.queue.pending')}">0 pending</span>
+          <form th:action="@{/owner/platform/jobs/retry/{id}(id=${q.id()})}" method="post">
+            <button class="button secondary" type="submit" th:text="#{admin.jobs.retry.button}">Reintentar ahora</button>
+          </form>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <h2 th:text="#{admin.jobs.runs.title}">Job run history</h2>
+      <div class="admin-empty" th:if="${#lists.isEmpty(jobPage.items())}" th:text="#{admin.jobs.runs.empty}">No job runs recorded yet.</div>
+      <div class="table-scroll" th:unless="${#lists.isEmpty(jobPage.items())}">
+        <table class="admin-table">
+          <thead>
+          <tr>
+            <th th:text="#{admin.jobs.col.name}">Job</th>
+            <th th:text="#{admin.jobs.col.last_run}">Last run</th>
+            <th th:text="#{admin.jobs.col.status}">Status</th>
+            <th th:text="#{admin.jobs.col.duration}">Duration</th>
+            <th th:text="#{admin.jobs.col.summary}">Summary / error</th>
+          </tr>
+          </thead>
+          <tbody>
+          <tr th:each="j : ${jobPage.items()}">
+            <td th:attr="data-label=#{admin.jobs.col.name}"><strong th:text="${j.jobName()}">job</strong></td>
+            <td th:attr="data-label=#{admin.jobs.col.last_run}" th:text="${j.lastRunAtFormatted()}">—</td>
+            <td th:attr="data-label=#{admin.jobs.col.status}">
+              <span class="admin-stage-pill" th:classappend="${j.failed()} ? 'is-danger'" th:text="${j.lastStatus()}">OK</span>
+            </td>
+            <td th:attr="data-label=#{admin.jobs.col.duration}" th:text="${j.durationMs() + ' ms'}">0 ms</td>
+            <td th:attr="data-label=#{admin.jobs.col.summary}" th:text="${j.failed() && j.lastError() != null ? j.lastError() : (j.lastSummary() != null ? j.lastSummary() : '—')}">—</td>
+          </tr>
+          </tbody>
+        </table>
+      </div>
+      <div th:replace="~{fastfood/owner/platform-shell :: pager(${jobPage}, '/owner/platform/jobs', 'page')}"></div>
+    </section>
+  </main>
+</div>
+</body>
+</html>

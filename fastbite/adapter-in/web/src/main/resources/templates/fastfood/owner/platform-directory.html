@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="en" xmlns:th="http://www.thymeleaf.org" th:lang="${#locale.language}">
+<head>
+  <link rel="icon" type="image/svg+xml" th:href="@{/images/favicon.svg}">
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title th:text="#{admin.directory.title}">Owners &amp; restaurants — FastBite</title>
+  <link rel="stylesheet" th:href="@{/css/platform.css}">
+  <link rel="stylesheet" th:href="@{/css/workspace.css}">
+  <link rel="stylesheet" th:href="@{/css/platform-admin.css}">
+  <script defer th:src="@{/js/platform-admin.js}"></script>
+</head>
+<body class="workspace">
+<div th:replace="~{fastfood/fragments/environment :: banner}"></div>
+<a class="skip-link" href="#workspace-main" th:text="#{workspace.rebuild.more.51}">Skip to content</a>
+<aside th:replace="~{fastfood/owner/platform-shell :: sidebar}"></aside>
+<div class="workspace-content admin-content">
+  <nav th:replace="~{fastfood/owner/platform-shell :: mobile-nav}"></nav>
+  <header th:replace="~{fastfood/owner/workspace-shell :: topbar}"></header>
+  <main class="workspace-main" id="workspace-main">
+    <p class="eyebrow" th:text="#{workspace.rebuild.more.70}">BRASATECH PLATFORM ADMINISTRATION</p>
+    <h1 th:text="#{admin.directory.heading}">Owners &amp; restaurants</h1>
+    <p th:text="#{admin.directory.intro}">Search by owner username, email, location ID, name, or NIF.</p>
+
+    <div th:if="${error}" class="alert error" role="alert" th:text="${error}"></div>
+    <div th:if="${notice}" class="alert success" role="status" th:text="${notice}"></div>
+
+    <section class="panel">
+      <form class="admin-search-bar" method="get" action="/owner/platform/directory">
+        <label for="directory-search" class="sr-only" th:text="#{admin.directory.search.submit}">Search</label>
+        <input id="directory-search" name="q" type="search" th:value="${query}" th:placeholder="#{admin.directory.search.placeholder}">
+        <button class="button" type="submit" th:text="#{admin.directory.search.submit}">Search</button>
+        <a th:if="${query != null && !#strings.isEmpty(query)}" class="text-link" href="/owner/platform/directory" th:text="#{admin.directory.search.clear}">Clear</a>
+      </form>
+    </section>
+
+    <section class="panel">
+      <h2 th:text="${#messages.msg('admin.directory.locations.title', locationPage.totalItems())}">Locations</h2>
+      <div class="admin-empty" th:if="${#lists.isEmpty(locationPage.items())}" th:text="#{admin.directory.locations.empty}">No locations match your search.</div>
+      <div class="table-scroll" th:unless="${#lists.isEmpty(locationPage.items())}">
+        <table class="admin-table">
+          <thead>
+          <tr>
+            <th th:text="#{admin.col.location}">Location</th>
+            <th th:text="#{admin.col.owner}">Owner</th>
+            <th th:text="#{admin.col.nif}">NIF</th>
+            <th th:text="#{admin.col.stage}">Stage</th>
+            <th th:text="#{admin.col.created}">Created</th>
+            <th th:text="#{admin.col.activity}">Last activity</th>
+          </tr>
+          </thead>
+          <tbody>
+          <tr th:each="loc : ${locationPage.items()}">
+            <td th:attr="data-label=#{admin.col.location}">
+              <a class="text-link" th:href="@{/owner/platform/locations/{tenant}(tenant=${loc.tenantId()})}">
+                <strong th:text="${loc.tenantId()}">tenant</strong>
+              </a>
+              <span class="fine" th:if="${loc.locationName() != null}" th:text="${' · ' + loc.locationName()}"></span>
+            </td>
+            <td th:attr="data-label=#{admin.col.owner}">
+              <span th:text="${loc.ownerUsername()}">owner</span>
+              <span class="fine" th:if="${loc.ownerEmail() != null}" th:text="${' · ' + loc.ownerEmail()}"></span>
+            </td>
+            <td th:attr="data-label=#{admin.col.nif}" th:text="${loc.nif() != null ? loc.nif() : '—'}">—</td>
+            <td th:attr="data-label=#{admin.col.stage}">
+              <span class="admin-stage-pill"
+                    th:classappend="${loc.stage() == 'hidden' ? 'is-warn' : (loc.stage() == 'closed' || loc.stage() == 'archived' ? 'is-muted' : '')}"
+                    th:text="${#messages.msg('admin.stage.' + loc.stage())}">Stage</span>
+              <span class="admin-stage-pill is-danger" th:if="${loc.legalHold()}" th:text="#{workspace.exceptions.badge.legal_hold}">Legal hold</span>
+            </td>
+            <td th:attr="data-label=#{admin.col.created}" th:text="${loc.createdAtFormatted() != null ? loc.createdAtFormatted() : '—'}">—</td>
+            <td th:attr="data-label=#{admin.col.activity}" th:text="${loc.lastActivityFormatted() != null ? loc.lastActivityFormatted() : '—'}">—</td>
+          </tr>
+          </tbody>
+        </table>
+      </div>
+      <div th:replace="~{fastfood/owner/platform-shell :: pager(${locationPage}, ${#strings.isEmpty(query) ? '/owner/platform/directory' : '/owner/platform/directory?q=' + query}, 'locationPage')}"></div>
+    </section>
+
+    <section class="panel">
+      <h2 th:text="${#messages.msg('admin.directory.owners.title', ownerPage.totalItems())}">Owners</h2>
+      <div class="admin-empty" th:if="${#lists.isEmpty(ownerPage.items())}" th:text="#{admin.directory.owners.empty}">No owners match your search.</div>
+      <div class="table-scroll" th:unless="${#lists.isEmpty(ownerPage.items())}">
+        <table class="admin-table">
+          <thead>
+          <tr>
+            <th th:text="#{admin.col.owner}">Owner</th>
+            <th th:text="#{admin.col.email}">Email</th>
+            <th th:text="#{admin.col.locations}">Locations</th>
+            <th th:text="#{admin.col.status}">Status</th>
+            <th th:text="#{admin.col.activity}">Last activity</th>
+            <th th:if="${isProduction}" th:text="#{admin.col.actions}">Actions</th>
+          </tr>
+          </thead>
+          <tbody>
+          <tr th:each="o : ${ownerPage.items()}">
+            <td th:attr="data-label=#{admin.col.owner}">
+              <strong th:text="${o.username()}">owner</strong>
+              <span class="fine" th:if="${o.fullName() != null}" th:text="${' · ' + o.fullName()}"></span>
+            </td>
+            <td th:attr="data-label=#{admin.col.email}" th:text="${o.email() != null ? o.email() : '—'}">—</td>
+            <td th:attr="data-label=#{admin.col.locations}" th:text="${o.locationCount()}">0</td>
+            <td th:attr="data-label=#{admin.col.status}">
+              <span class="admin-stage-pill is-warn" th:if="${o.pendingDelete()}"
+                    th:text="${#messages.msg('admin.owner.status.pending', o.eraseAfterFormatted())}">Pending deletion</span>
+              <span class="admin-stage-pill" th:unless="${o.pendingDelete()}" th:text="#{admin.owner.status.active}">Active</span>
+            </td>
+            <td th:attr="data-label=#{admin.col.activity}" th:text="${o.lastActivityFormatted() != null ? o.lastActivityFormatted() : '—'}">—</td>
+            <td th:if="${isProduction}" th:attr="data-label=#{admin.col.actions}">
+              <button th:if="${o.canDelete()}" type="button" class="danger-button"
+                      data-open-owner-delete
+                      th:attr="data-owner-username=${o.username()},data-delete-action=@{/owner/platform/owners/{u}/delete(u=${o.username()})}"
+                      th:text="#{admin.owner.delete.button}">Delete account</button>
+              <form th:if="${o.pendingDelete()}" th:action="@{/owner/platform/owners/{u}/undo-delete(u=${o.username()})}" method="post" class="admin-inline-form">
+                <input type="hidden" name="q" th:value="${query}">
+                <button class="button secondary" type="submit" th:text="#{admin.owner.undo.button}">Undo deletion</button>
+              </form>
+              <span th:if="${!o.canDelete() && !o.pendingDelete()}" class="fine">—</span>
+            </td>
+          </tr>
+          </tbody>
+        </table>
+      </div>
+      <div th:replace="~{fastfood/owner/platform-shell :: pager(${ownerPage}, ${#strings.isEmpty(query) ? '/owner/platform/directory' : '/owner/platform/directory?q=' + query}, 'ownerPage')}"></div>
+    </section>
+  </main>
+</div>
+
+<dialog th:if="${isProduction}" id="admin-owner-delete-dialog" aria-labelledby="admin-owner-delete-title">
+  <form method="post" action="">
+    <input type="hidden" th:name="${_csrf.parameterName}" th:value="${_csrf.token}">
+    <input type="hidden" name="q" th:value="${query}">
+    <p class="eyebrow" th:text="#{workspace.rebuild.more.45}">REVIEW BEFORE CONTINUING</p>
+    <h2 id="admin-owner-delete-title" th:text="#{admin.owner.delete.dialog.title}">Delete owner account?</h2>
+    <p th:text="#{admin.owner.delete.dialog.desc}">This hides all locations owned by this account for the undo window and permanently erases the account afterwards.</p>
+    <p><span class="admin-confirm-code" id="admin-owner-delete-target"></span></p>
+    <label for="admin-owner-delete-confirm" th:text="#{admin.owner.delete.dialog.confirm.label}">Type the exact username to confirm</label>
+    <input id="admin-owner-delete-confirm" name="confirmUsername" type="text" autocomplete="off" required>
+    <label for="admin-owner-delete-reason" th:text="#{admin.owner.delete.dialog.reason.label}">Reason (internal, required)</label>
+    <input id="admin-owner-delete-reason" name="reason" type="text" maxlength="500" required>
+    <div class="dialog-actions">
+      <button type="button" class="button secondary" id="admin-owner-delete-cancel" th:text="#{workspace.rebuild.34}">Cancel</button>
+      <button type="submit" class="danger-button" id="admin-owner-delete-submit" disabled th:text="#{admin.owner.delete.dialog.submit}">Confirm owner deletion</button>
+    </div>
+  </form>
+</dialog>
+</body>
+</html>

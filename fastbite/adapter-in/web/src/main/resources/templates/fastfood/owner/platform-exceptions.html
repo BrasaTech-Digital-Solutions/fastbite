@@ -6,13 +6,13 @@
 <title th:text="#{workspace.exceptions.title}">Admin exceptions — FastBite</title>
 <link rel="stylesheet" th:href="@{/css/platform.css}">
 <link rel="stylesheet" th:href="@{/css/workspace.css}">
+<link rel="stylesheet" th:href="@{/css/platform-admin.css}">
 </head>
 <body class="workspace">
 <div th:replace="~{fastfood/fragments/environment :: banner}"></div><a class="skip-link" href="#workspace-main" th:text="#{workspace.rebuild.more.51}">Skip to content</a>
-<aside th:replace="~{fastfood/owner/workspace-shell :: sidebar}"></aside>
-<div class="workspace-content"><header th:replace="~{fastfood/owner/workspace-shell :: topbar}"></header>
+<aside th:replace="~{fastfood/owner/platform-shell :: sidebar}"></aside>
+<div class="workspace-content admin-content"><nav th:replace="~{fastfood/owner/platform-shell :: mobile-nav}"></nav><header th:replace="~{fastfood/owner/workspace-shell :: topbar}"></header>
 <main class="workspace-main" id="workspace-main">
-<a class="text-link" href="/owner/console?view=settings" th:text="#{workspace.rebuild.more.52}">← Account &amp; billing</a>
 <p class="eyebrow" th:text="#{workspace.rebuild.more.70}">BRASATECH PLATFORM ADMINISTRATION</p>
 <h1 th:text="#{workspace.exceptions.heading}">Admin exceptions</h1>
 <p th:text="#{workspace.exceptions.intro}">Manage legal holds, pruning exemptions, custom undo or name-hold windows, per-NIF trial adjustments, and support-initiated deletions. Production fiscal records remain protected for 4 years.</p>
@@ -33,7 +33,7 @@
 <a class="text-link" th:href="${sandboxExceptionsUrl}" target="_blank" rel="noopener" th:text="#{workspace.exceptions.search.sandbox_link}">Open exceptions in sandbox ↗</a>
 </div>
 <div class="table-scroll ws-mt" th:unless="${#lists.isEmpty(matchedLocations)}">
-<table>
+<table class="admin-table">
 <thead>
 <tr>
 <th th:text="#{workspace.exceptions.col.location}">Location</th>
@@ -45,25 +45,26 @@
 </thead>
 <tbody>
 <tr th:each="loc : ${matchedLocations}">
-<td><strong th:text="${loc.tenantId()}">tenant</strong></td>
-<td th:text="${loc.ownerUsername()}">owner</td>
-<td>
+<td th:attr="data-label=#{workspace.exceptions.col.location}"><a class="text-link" th:href="@{/owner/platform/locations/{tenant}(tenant=${loc.tenantId()})}"><strong th:text="${loc.tenantId()}">tenant</strong></a></td>
+<td th:attr="data-label=#{workspace.exceptions.col.owner}" th:text="${loc.ownerUsername()}">owner</td>
+<td th:attr="data-label=#{workspace.exceptions.col.nif}">
 <span th:if="${loc.nif() != null}" th:text="${loc.nif()}">B12345674</span>
 <span th:if="${loc.nif() == null}" class="fine">—</span>
 <span th:if="${loc.trialEndsAtFormatted() != null}" class="fine" th:text="${' · ' + loc.trialEndsAtFormatted()}"></span>
 </td>
-<td>
+<td th:attr="data-label=#{workspace.exceptions.col.state}">
 <span th:if="${loc.legalHold()}" class="status-pill pending" th:text="#{workspace.exceptions.badge.legal_hold}">Legal hold</span>
 <span th:if="${loc.pruningExempt()}" class="status-pill done" th:text="#{workspace.exceptions.badge.pruning_exempt}">Pruning exempt</span>
 <span th:if="${loc.closed()}" class="status-pill" th:text="#{workspace.status.closed}">Closed</span>
 <span th:if="${loc.pendingDelete()}" class="status-pill pending" th:text="#{workspace.status.pending_delete}">Pending deletion</span>
 <span th:if="${!loc.legalHold() && !loc.pruningExempt() && !loc.closed() && !loc.pendingDelete()}" class="fine" th:text="#{workspace.exceptions.badge.normal}">Standard</span>
 </td>
-<td th:text="${loc.effectiveUndoDays() + 'd / ' + loc.effectiveNameHoldDays() + 'd'}">7d / 90d</td>
+<td th:attr="data-label=#{workspace.exceptions.col.timers}" th:text="${loc.effectiveUndoDays() + 'd / ' + loc.effectiveNameHoldDays() + 'd'}">7d / 90d</td>
 </tr>
 </tbody>
 </table>
 </div>
+<div th:replace="~{fastfood/owner/platform-shell :: pager(${matchedLocationsPage}, ${#strings.isEmpty(query) ? '/owner/platform/exceptions' : '/owner/platform/exceptions?q=' + query}, 'locPage')}"></div>
 </section>
 
 <section class="panel ws-mt">

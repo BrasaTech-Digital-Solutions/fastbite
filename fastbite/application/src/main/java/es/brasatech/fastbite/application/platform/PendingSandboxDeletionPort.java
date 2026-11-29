@@ -55,4 +55,8 @@ public interface PendingSandboxDeletionPort {
     void markDone(String tenantId);
 
     void reschedule(String tenantId, int attempts, Instant nextAttemptAt, String lastError, Instant now);
+
+    default long countPending() {
+        return 0L;
+    }
 }

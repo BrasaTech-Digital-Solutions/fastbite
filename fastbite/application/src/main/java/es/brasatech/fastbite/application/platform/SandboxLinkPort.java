@@ -231,11 +231,43 @@ public interface SandboxLinkPort {
     }
 
     /**
+     * Read-only status of a location on a linked sandbox, queried by production's admin console.
+     */
+    record SandboxLocationStatus(
+            boolean exists,
+            boolean hidden,
+            boolean archived,
+            String pruningStage,
+            Instant lastActivityAt) {
+        public static final SandboxLocationStatus ABSENT =
+                new SandboxLocationStatus(false, false, false, null, null);
+    }
+
+    /**
      * Best-effort notification from production to a linked sandbox after a promotion is applied,
      * recording the promoted bundle's deterministic SHA-256 hash so sandbox pruning can distinguish
      * unchanged sandboxes (drop) from sandboxes with unpromoted edits (archive).
      */
     default void recordPromotionBundleHash(String tenantId, String ownerUsername, String bundleHash) {
         // Optional no-op by default for tests and unlinked environments.
+    }
+
+    /**
+     * Read-only query from linked production to its sandbox for the admin location detail page.
+     * Returns empty if the sandbox is unreachable or unavailable.
+     */
+    default Optional<SandboxLocationStatus> fetchSandboxLocationStatus(String tenantId, String ownerUsername) {
+        return Optional.empty();
+    }
+
+    /**
+     * Propagates an owner-account deletion lifecycle action (HIDE, UNDO, ERASE) from production to
+     * its linked sandbox. Idempotent on the sandbox side.
+     */
+    default void propagateOwnerDeletion(
+            String ownerUsername,
+            PendingSandboxOwnerDeletionPort.Action action,
+            Instant eraseAfter) {
+        throw new Unavailable(Reason.UNREACHABLE, "Sandbox owner deletion sync over link is not supported");
     }
 }

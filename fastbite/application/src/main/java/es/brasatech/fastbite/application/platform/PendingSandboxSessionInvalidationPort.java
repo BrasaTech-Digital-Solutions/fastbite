@@ -25,4 +25,8 @@ public interface PendingSandboxSessionInvalidationPort {
     void markDone(String ownerUsername);
 
     void reschedule(String ownerUsername, int attempts, Instant nextAttemptAt, String lastError, Instant now);
+
+    default long countPending() {
+        return 0L;
+    }
 }

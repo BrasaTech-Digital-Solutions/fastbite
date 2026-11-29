@@ -123,6 +123,16 @@ public class SandboxProvisioningJdbcAdapter implements SandboxProvisioningPort {
         }
     }
 
+    @Override
+    public long countPending() {
+        return transaction(dataSource, connection -> {
+            try (var query = statement(connection, "SELECT COUNT(*) FROM public.sandbox_provisioning WHERE state = 'PENDING'");
+                 var rows = query.executeQuery()) {
+                return rows.next() ? rows.getLong(1) : 0L;
+            }
+        });
+    }
+
     private static Entry entry(ResultSet rows) throws SQLException {
         Object verifiedRaw = rows.getObject(10);
         Instant verifiedAt = verifiedRaw instanceof Number n ? Instant.ofEpochMilli(n.longValue()) : null;

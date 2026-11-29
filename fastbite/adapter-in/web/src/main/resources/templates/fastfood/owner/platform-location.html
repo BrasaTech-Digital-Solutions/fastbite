@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="en" xmlns:th="http://www.thymeleaf.org" th:lang="${#locale.language}">
+<head>
+  <link rel="icon" type="image/svg+xml" th:href="@{/images/favicon.svg}">
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title th:text="${#messages.msg('admin.location.title', loc.tenantId())}">Location — FastBite Admin</title>
+  <link rel="stylesheet" th:href="@{/css/platform.css}">
+  <link rel="stylesheet" th:href="@{/css/workspace.css}">
+  <link rel="stylesheet" th:href="@{/css/platform-admin.css}">
+  <script defer th:src="@{/js/platform-admin.js}"></script>
+</head>
+<body class="workspace">
+<div th:replace="~{fastfood/fragments/environment :: banner}"></div>
+<a class="skip-link" href="#workspace-main" th:text="#{workspace.rebuild.more.51}">Skip to content</a>
+<aside th:replace="~{fastfood/owner/platform-shell :: sidebar}"></aside>
+<div class="workspace-content admin-content">
+  <nav th:replace="~{fastfood/owner/platform-shell :: mobile-nav}"></nav>
+  <header th:replace="~{fastfood/owner/workspace-shell :: topbar}"></header>
+  <main class="workspace-main" id="workspace-main">
+    <a class="text-link" href="/owner/platform/directory" th:text="#{admin.location.back}">← Back to directory</a>
+    <p class="eyebrow" th:text="#{workspace.rebuild.more.70}">BRASATECH PLATFORM ADMINISTRATION</p>
+    <div class="page-heading">
+      <div>
+        <h1 th:text="${loc.tenantId()}">tenant</h1>
+        <p class="fine" th:if="${legalName != null}" th:text="${legalName}">Legal Name</p>
+      </div>
+      <span class="admin-stage-pill"
+            th:classappend="${stage == 'hidden' ? 'is-warn' : (stage == 'closed' || stage == 'archived' ? 'is-muted' : '')}"
+            th:text="${#messages.msg('admin.stage.' + stage)}">Stage</span>
+    </div>
+
+    <div th:if="${error}" class="alert error" role="alert" th:text="${error}"></div>
+    <div th:if="${notice}" class="alert success" role="status" th:text="${notice}"></div>
+
+    <div class="admin-detail-grid">
+      <section class="panel">
+        <h2 th:text="#{admin.location.section.summary}">Overview</h2>
+        <dl class="admin-dl">
+          <dt th:text="#{admin.location.field.stage}">Stage</dt>
+          <dd th:text="${#messages.msg('admin.stage.' + stage)}">Stage</dd>
+          <dt th:text="#{admin.location.field.owner}">Owner</dt>
+          <dd>
+            <a class="text-link" th:href="@{/owner/platform/directory(q=${loc.ownerUsername()})}" th:text="${loc.ownerUsername()}">owner</a>
+            <span class="fine" th:if="${owner != null && owner.email() != null}" th:text="${' · ' + owner.email()}"></span>
+          </dd>
+          <dt th:text="#{admin.location.field.nif}">NIF</dt>
+          <dd th:text="${nif != null ? nif : '—'}">—</dd>
+          <dt th:text="#{admin.location.field.legal_name}">Legal name</dt>
+          <dd th:text="${legalName != null ? legalName : '—'}">—</dd>
+          <dt th:text="#{admin.location.field.created}">Created</dt>
+          <dd th:text="${createdAtFormatted != null ? createdAtFormatted : '—'}">—</dd>
+          <dt th:if="${isProduction}" th:text="#{admin.location.field.opened}">Opened</dt>
+          <dd th:if="${isProduction}" th:text="${opened ? #messages.msg('admin.yes') : #messages.msg('admin.no')}">No</dd>
+          <dt th:text="#{admin.location.field.activity}">Last activity</dt>
+          <dd th:text="${lastActivityFormatted != null ? lastActivityFormatted : '—'}">—</dd>
+        </dl>
+      </section>
+
+      <section class="panel" th:if="${isProduction}">
+        <h2 th:text="#{admin.location.section.billing}">Subscription &amp; Stripe (read-only)</h2>
+        <dl class="admin-dl">
+          <dt th:text="#{admin.location.field.plan}">Plan</dt>
+          <dd th:text="${loc.plan()}">Plan</dd>
+          <dt th:text="#{admin.location.field.billing_status}">Billing status</dt>
+          <dd th:text="${billingStatusLabel != null ? billingStatusLabel : '—'}">—</dd>
+          <dt th:text="#{admin.location.field.stripe_account}">Stripe account</dt>
+          <dd th:text="${loc.stripeAccountId() != null ? loc.stripeAccountId() : '—'}">—</dd>
+          <dt th:text="#{admin.location.field.stripe_charges}">Stripe charges enabled</dt>
+          <dd th:text="${loc.isStripeVerified() ? #messages.msg('admin.yes') : #messages.msg('admin.no')}">No</dd>
+        </dl>
+      </section>
+
+      <section class="panel" th:if="${isProduction}">
+        <h2 th:text="#{admin.location.section.verifactu}">VERI*FACTU authorisation</h2>
+        <dl class="admin-dl">
+          <dt th:text="#{admin.location.field.verifactu_status}">Authorisation status</dt>
+          <dd th:text="${verifactuStatus != null ? verifactuStatus : '—'}">—</dd>
+          <dt th:text="#{admin.location.field.verifactu_hold}">Hold reason</dt>
+          <dd th:text="${verifactuHoldKey != null ? #messages.msg(verifactuHoldKey) : '—'}">—</dd>
+        </dl>
+      </section>
+
+      <section class="panel" th:if="${isSandbox && pruningState != null}">
+        <h2 th:text="#{admin.location.section.pruning}">Pruning state</h2>
+        <dl class="admin-dl">
+          <dt th:text="#{admin.location.field.pruning_stage}">Pruning stage</dt>
+          <dd th:text="${pruningState.lastStage() != null ? pruningState.lastStage().name() : '—'}">—</dd>
+          <dt th:text="#{admin.location.field.pruning_dryrun}">Dry-run would do</dt>
+          <dd th:text="${pruningState.dryRunWouldAction() != null ? pruningState.dryRunWouldAction().name() : '—'}">—</dd>
+        </dl>
+      </section>
+
+      <section class="panel" th:if="${(linkedProduction || linkedSandbox) && remoteLinkState != null}">
+        <h2 th:text="#{admin.location.section.link}">Linked environment status</h2>
+        <p class="fine" th:unless="${remoteLinkState.available()}" th:text="#{admin.location.link.unavailable}">no disponible</p>
+        <dl class="admin-dl" th:if="${remoteLinkState.available()}">
+          <dt th:text="#{admin.col.status}">Status</dt>
+          <dd th:text="${remoteLinkState.exists() ? (remoteLinkState.archived() ? #messages.msg('admin.location.link.archived') : (remoteLinkState.hidden() ? #messages.msg('admin.location.link.hidden') : #messages.msg('admin.location.link.present'))) : #messages.msg('admin.location.link.absent')}">Present</dd>
+          <dt th:if="${remoteLinkState.detailStage() != null}" th:text="#{admin.location.field.stage}">Stage</dt>
+          <dd th:if="${remoteLinkState.detailStage() != null}" th:text="${remoteLinkState.detailStage()}">ACTIVE</dd>
+          <dt th:if="${remoteLinkState.lastActivityFormatted() != null}" th:text="#{admin.location.field.activity}">Last activity</dt>
+          <dd th:if="${remoteLinkState.lastActivityFormatted() != null}" th:text="${remoteLinkState.lastActivityFormatted()}">—</dd>
+        </dl>
+      </section>
+    </div>
+
+    <section class="panel">
+      <div class="panel-heading">
+        <h2 th:text="#{admin.location.section.exceptions}">Exceptions</h2>
+        <a class="button secondary" th:href="${exceptionsEditUrl}" th:text="#{admin.location.exceptions.edit}">Edit exceptions →</a>
+      </div>
+      <div class="admin-empty" th:if="${#lists.isEmpty(activeExceptions)}" th:text="#{admin.location.exceptions.empty}">No active exceptions for this location.</div>
+      <div class="table-scroll" th:unless="${#lists.isEmpty(activeExceptions)}">
+        <table class="admin-table">
+          <thead>
+          <tr>
+            <th th:text="#{workspace.exceptions.field.type}">Type</th>
+            <th th:text="#{workspace.exceptions.field.target_type}">Scope</th>
+            <th th:text="#{admin.audit.col.reason}">Reason</th>
+          </tr>
+          </thead>
+          <tbody>
+          <tr th:each="ex : ${activeExceptions}">
+            <td th:attr="data-label=#{workspace.exceptions.field.type}" th:text="${ex.type().name()}">LEGAL_HOLD</td>
+            <td th:attr="data-label=#{workspace.exceptions.field.target_type}" th:text="${ex.targetType().name() + ': ' + ex.targetId()}">LOCATION</td>
+            <td th:attr="data-label=#{admin.audit.col.reason}" th:text="${ex.reason()}">Reason</td>
+          </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="panel">
+      <h2 th:text="#{admin.location.section.actions}">Admin actions</h2>
+      <div class="admin-actions-row">
+        <form th:if="${isProduction && billing != null && billing.trialEndsAt() != null}"
+              th:action="@{/owner/platform/locations/{tenant}/extend-trial(tenant=${loc.tenantId()})}"
+              method="post" class="admin-inline-form">
+          <label for="loc-extend-days" class="sr-only" th:text="#{workspace.rebuild.more.73}">Days</label>
+          <input id="loc-extend-days" name="days" type="number" min="1" max="180" value="14" required>
+          <button class="button secondary" type="submit" th:text="#{admin.location.action.extend}">Extend trial</button>
+        </form>
+
+        <form th:if="${loc.isPendingDelete()}"
+              th:action="@{/owner/platform/locations/{tenant}/undo-delete(tenant=${loc.tenantId()})}"
+              method="post" class="admin-inline-form">
+          <button class="button secondary" type="submit" th:text="#{admin.location.action.undo}">Undo deletion</button>
+        </form>
+
+        <button th:if="${!loc.isClosed() && !loc.isPendingDelete()}"
+                type="button" class="danger-button" data-open-location-delete
+                th:text="#{admin.location.action.delete}">Delete / close on behalf</button>
+      </div>
+    </section>
+  </main>
+</div>
+
+<dialog th:if="${!loc.isClosed() && !loc.isPendingDelete()}" id="admin-location-delete-dialog" aria-labelledby="admin-loc-delete-title">
+  <form method="post" th:action="@{/owner/platform/locations/{tenant}/delete-on-behalf(tenant=${loc.tenantId()})}">
+    <p class="eyebrow" th:text="#{workspace.rebuild.more.45}">REVIEW BEFORE CONTINUING</p>
+    <h2 id="admin-loc-delete-title" th:text="#{admin.location.delete.dialog.title}">Delete or close location on behalf?</h2>
+    <p th:text="#{admin.location.delete.dialog.desc}">Locations without fiscal activity will be hidden for the undo window before erasure. Locations with fiscal history will be permanently closed.</p>
+    <p><span class="admin-confirm-code" th:text="${loc.tenantId()}">tenant</span></p>
+    <label for="admin-loc-delete-reason" th:text="#{admin.owner.delete.dialog.reason.label}">Reason (internal, required)</label>
+    <input id="admin-loc-delete-reason" name="reason" type="text" maxlength="500" required>
+    <div class="dialog-actions">
+      <button type="button" class="button secondary" id="admin-location-delete-cancel" th:text="#{workspace.rebuild.34}">Cancel</button>
+      <button type="submit" class="danger-button" th:text="#{admin.location.action.delete}">Delete / close on behalf</button>
+    </div>
+  </form>
+</dialog>
+</body>
+</html>

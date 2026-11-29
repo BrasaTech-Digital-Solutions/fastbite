@@ -1,5 +1,7 @@
 package es.brasatech.fastbite.controller;
 
+import es.brasatech.fastbite.application.platform.AdminAuditPort;
+import es.brasatech.fastbite.application.platform.PlatformLink;
 import es.brasatech.fastbite.application.tenant.SubscriptionService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -23,6 +25,8 @@ public class BillingController {
     private final es.brasatech.fastbite.application.platform.PlatformAdmins admins;
     @Autowired private MessageSource messages;
     @Autowired private Clock clock;
+    @Autowired(required = false) private PlatformLink link;
+    @Autowired(required = false) private AdminAuditPort auditPort;
     @Value("${fastbite.orders.time-zone:Europe/Madrid}") private String ordersTimeZone;
     public BillingController(SubscriptionService subscriptions,
             es.brasatech.fastbite.application.tenant.TenantLocationService locations,
@@ -120,17 +124,23 @@ public class BillingController {
     }
 
     @GetMapping("/owner/platform/trials")
-    public String platformTrials(org.springframework.security.core.Authentication auth, Model model) {
+    public String platformTrials(
+            @RequestParam(name = "page", required = false) Integer page,
+            org.springframework.security.core.Authentication auth,
+            Model model) {
         String admin = requirePlatformAdmin(auth);
         var ownerLocations = locations.getLocationsByOwner(admin);
         model.addAttribute("ownerUsername", admin);
         model.addAttribute("locations", ownerLocations);
         model.addAttribute("selected", ownerLocations.isEmpty() ? null : ownerLocations.getFirst());
         model.addAttribute("view", "settings");
+        AdminConsoleSupport.populateShellAttributes(model, "trials", environment, link);
         var accounts = subscriptions.listAllAccounts(admin);
-        model.addAttribute("accounts", accounts);
+        var pageSlice = AdminConsoleSupport.paginate(accounts, page);
+        model.addAttribute("accounts", pageSlice.items());
+        model.addAttribute("accountsPage", pageSlice);
         Map<String, String> trialLabels = new LinkedHashMap<>();
-        for (var account : accounts) trialLabels.put(account.tenantId(), OwnerWorkspaceController.localizedBillingStatus(
+        for (var account : pageSlice.items()) trialLabels.put(account.tenantId(), OwnerWorkspaceController.localizedBillingStatus(
                 account, LocaleContextHolder.getLocale(), messages, clock, ordersTimeZone));
         model.addAttribute("trialLabels", trialLabels);
         return "fastfood/owner/platform-trials";
@@ -141,7 +151,12 @@ public class BillingController {
             org.springframework.security.core.Authentication auth, RedirectAttributes flash) {
         String admin = requirePlatformAdmin(auth);
         try {
+            var loc = locations.getLocation(tenant).orElse(null);
             subscriptions.extendTenantTrial(tenant, admin, days);
+            if (auditPort != null) {
+                auditPort.record(admin, "TRIAL_EXTEND", loc == null ? null : loc.ownerUsername(), tenant,
+                        "trial", "+" + days + " days", "Extended trial", clock.instant());
+            }
             flash.addFlashAttribute("notice", workspaceMessage("workspace.flash.trial.extended", tenant, days));
         } catch (IllegalArgumentException e) {
             flash.addFlashAttribute("error", workspaceMessage("workspace.flash.failed"));

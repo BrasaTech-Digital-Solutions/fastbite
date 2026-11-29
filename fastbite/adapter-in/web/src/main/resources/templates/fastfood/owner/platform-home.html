@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en" xmlns:th="http://www.thymeleaf.org" th:lang="${#locale.language}">
+<head>
+  <link rel="icon" type="image/svg+xml" th:href="@{/images/favicon.svg}">
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title th:text="#{admin.home.title}">Platform admin — FastBite</title>
+  <link rel="stylesheet" th:href="@{/css/platform.css}">
+  <link rel="stylesheet" th:href="@{/css/workspace.css}">
+  <link rel="stylesheet" th:href="@{/css/platform-admin.css}">
+</head>
+<body class="workspace">
+<div th:replace="~{fastfood/fragments/environment :: banner}"></div>
+<a class="skip-link" href="#workspace-main" th:text="#{workspace.rebuild.more.51}">Skip to content</a>
+<aside th:replace="~{fastfood/owner/platform-shell :: sidebar}"></aside>
+<div class="workspace-content admin-content">
+  <nav th:replace="~{fastfood/owner/platform-shell :: mobile-nav}"></nav>
+  <header th:replace="~{fastfood/owner/workspace-shell :: topbar}"></header>
+  <main class="workspace-main" id="workspace-main">
+    <p class="eyebrow" th:text="#{workspace.rebuild.more.70}">BRASATECH PLATFORM ADMINISTRATION</p>
+    <h1 th:text="#{admin.home.heading}">Platform overview</h1>
+    <p th:text="#{admin.home.intro}">Monitor owners, locations, free trials, VERI*FACTU holds, background jobs, and audit history from one place.</p>
+
+    <section class="panel">
+      <h2 th:text="#{admin.home.quicksearch.title}">Quick search</h2>
+      <form class="admin-search-bar" method="get" action="/owner/platform/directory">
+        <label for="home-search" class="sr-only" th:text="#{admin.directory.search.submit}">Search</label>
+        <input id="home-search" name="q" type="search" th:placeholder="#{admin.directory.search.placeholder}">
+        <button class="button" type="submit" th:text="#{admin.directory.search.submit}">Search</button>
+      </form>
+    </section>
+
+    <section class="admin-kpi-grid">
+      <a class="admin-kpi-card" href="/owner/platform/directory">
+        <span class="admin-kpi-label" th:text="#{admin.home.card.owners}">Owners</span>
+        <span class="admin-kpi-value" th:text="${ownerCount}">0</span>
+        <span class="admin-kpi-meta" th:text="#{admin.home.card.owners.meta}">View directory &amp; accounts</span>
+      </a>
+
+      <a class="admin-kpi-card" href="/owner/platform/directory">
+        <span class="admin-kpi-label" th:text="#{admin.home.card.locations}">Locations</span>
+        <span class="admin-kpi-value" th:text="${totalLocations}">0</span>
+        <span class="admin-kpi-meta" th:if="${isProduction}"
+              th:text="#{admin.home.card.locations.meta(${trialCount}, ${paidCount}, ${hiddenCount}, ${closedOrArchivedCount})}">0 trial</span>
+        <span class="admin-kpi-meta" th:if="${isSandbox}"
+              th:text="#{admin.home.card.locations.sandbox.meta(${sandboxActiveCount}, ${hiddenCount}, ${closedOrArchivedCount})}">0 active</span>
+      </a>
+
+      <a class="admin-kpi-card" th:if="${isProduction}" th:classappend="${trialsEndingSoon > 0} ? 'is-alert'" href="/owner/platform/trials">
+        <span class="admin-kpi-label" th:text="#{admin.home.card.trials}">Trials ending in 7d</span>
+        <span class="admin-kpi-value" th:text="${trialsEndingSoon}">0</span>
+        <span class="admin-kpi-meta" th:text="#{admin.home.card.trials.meta}">Manage free trials</span>
+      </a>
+
+      <a class="admin-kpi-card" th:if="${isProduction}" th:classappend="${verifactuHolds > 0} ? 'is-alert'" href="/owner/platform/verifactu-holds">
+        <span class="admin-kpi-label" th:text="#{admin.home.card.verifactu}">VERI*FACTU holds</span>
+        <span class="admin-kpi-value" th:text="${verifactuHolds}">0</span>
+        <span class="admin-kpi-meta" th:text="#{admin.home.card.verifactu.meta}">Review holds &amp; refunds</span>
+      </a>
+
+      <a class="admin-kpi-card" th:if="${isSandbox}" href="/owner/platform/sandbox-pruning">
+        <span class="admin-kpi-label" th:text="#{admin.home.card.pruning}">Pruning dry-run actions</span>
+        <span class="admin-kpi-value" th:text="${pruningWouldDo}">0</span>
+        <span class="admin-kpi-meta" th:text="#{admin.home.card.pruning.meta}">Locations with pending dry-run action</span>
+      </a>
+
+      <a class="admin-kpi-card" th:classappend="${failedJobs > 0 || queueBacklog > 0} ? 'is-alert'" href="/owner/platform/jobs">
+        <span class="admin-kpi-label" th:text="#{admin.home.card.jobs}">Jobs &amp; retry queues</span>
+        <span class="admin-kpi-value" th:text="${failedJobs + queueBacklog}">0</span>
+        <span class="admin-kpi-meta" th:text="${#messages.msg('admin.home.card.jobs.meta', failedJobs, queueBacklog)}">0 failed · 0 queued</span>
+      </a>
+
+      <a class="admin-kpi-card" href="/owner/platform/exceptions">
+        <span class="admin-kpi-label" th:text="#{admin.home.card.exceptions}">Active exceptions</span>
+        <span class="admin-kpi-value" th:text="${activeExceptions}">0</span>
+        <span class="admin-kpi-meta" th:text="#{admin.home.card.exceptions.meta}">Legal holds, exemptions &amp; overrides</span>
+      </a>
+    </section>
+  </main>
+</div>
+</body>
+</html>

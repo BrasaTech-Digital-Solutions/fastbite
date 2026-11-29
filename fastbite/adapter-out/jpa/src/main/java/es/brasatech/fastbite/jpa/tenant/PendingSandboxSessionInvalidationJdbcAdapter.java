@@ -131,6 +131,16 @@ public class PendingSandboxSessionInvalidationJdbcAdapter implements PendingSand
         });
     }
 
+    @Override
+    public long countPending() {
+        return transaction(source, c -> {
+            try (var q = statement(c, "SELECT COUNT(*) FROM public.pending_sandbox_session_invalidations");
+                 var r = q.executeQuery()) {
+                return r.next() ? r.getLong(1) : 0L;
+            }
+        });
+    }
+
     private static String clip(String message) {
         if (message == null) {
             return null;

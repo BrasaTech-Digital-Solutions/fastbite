@@ -119,6 +119,16 @@ public class PendingSandboxExceptionSyncJdbcAdapter implements PendingSandboxExc
         });
     }
 
+    @Override
+    public long countPending() {
+        return transaction(source, c -> {
+            try (var q = statement(c, "SELECT COUNT(*) FROM public.pending_sandbox_exception_syncs");
+                 var r = q.executeQuery()) {
+                return r.next() ? r.getLong(1) : 0L;
+            }
+        });
+    }
+
     private static String truncate(String s) {
         if (s == null) {
             return null;

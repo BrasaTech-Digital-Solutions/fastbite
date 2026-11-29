@@ -4,7 +4,10 @@ import es.brasatech.fastbite.application.fiscal.FiscalProfileService;
 import es.brasatech.fastbite.application.order.OrderService;
 import es.brasatech.fastbite.application.platform.PlatformAdmins;
 import es.brasatech.fastbite.application.platform.PlatformEnvironment;
+import es.brasatech.fastbite.application.platform.PlatformLink;
 import es.brasatech.fastbite.application.tenant.TenantLocationService;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.web.bind.annotation.RequestParam;
 import es.brasatech.fastbite.application.verifactu.VerifactuAuthorizationGate;
 import es.brasatech.fastbite.application.verifactu.VerifactuAuthorizationGate.HoldReason;
 import es.brasatech.fastbite.application.verifactu.VerifactuAuthorizationService;
@@ -63,6 +66,12 @@ public class PlatformVerifactuAdminController {
     private final OrderService orders;
     private final PlatformEnvironment environment;
     private final PlatformAdmins admins;
+    private PlatformLink link;
+
+    @Autowired(required = false)
+    public void setLink(PlatformLink link) {
+        this.link = link;
+    }
 
     public PlatformVerifactuAdminController(
             TenantLocationService locations,
@@ -82,13 +91,18 @@ public class PlatformVerifactuAdminController {
     }
 
     @GetMapping("/owner/platform/verifactu-holds")
-    public String verifactuHolds(Authentication auth, Model model) {
+    public String verifactuHolds(
+            @RequestParam(name = "heldPage", required = false) Integer heldPage,
+            @RequestParam(name = "refundPage", required = false) Integer refundPage,
+            Authentication auth,
+            Model model) {
         String admin = requirePlatformAdmin(auth);
         List<TenantLocation> ownerLocations = locations.getLocationsByOwner(admin);
         model.addAttribute("ownerUsername", admin);
         model.addAttribute("locations", ownerLocations);
         model.addAttribute("selected", ownerLocations.isEmpty() ? null : ownerLocations.getFirst());
         model.addAttribute("view", "settings");
+        AdminConsoleSupport.populateShellAttributes(model, "verifactu", environment, link);
         model.addAttribute("collaborationActive", authorizations.isCollaborationActive());
 
         List<HeldLocationRow> heldLocations = new ArrayList<>();
@@ -137,8 +151,12 @@ public class PlatformVerifactuAdminController {
             }
         }
 
-        model.addAttribute("heldLocations", heldLocations);
-        model.addAttribute("needsRefundOrders", needsRefundOrders);
+        var heldSlice = AdminConsoleSupport.paginate(heldLocations, heldPage);
+        var refundSlice = AdminConsoleSupport.paginate(needsRefundOrders, refundPage);
+        model.addAttribute("heldLocations", heldSlice.items());
+        model.addAttribute("heldLocationsPage", heldSlice);
+        model.addAttribute("needsRefundOrders", refundSlice.items());
+        model.addAttribute("needsRefundOrdersPage", refundSlice);
         return "fastfood/owner/platform-verifactu-holds";
     }
 

@@ -1,9 +1,18 @@
 package es.brasatech.fastbite.config;
 
 import es.brasatech.fastbite.application.mail.LocationLifecycleMailPort;
+import es.brasatech.fastbite.application.platform.OwnerDeletionService;
 import es.brasatech.fastbite.application.platform.PendingSandboxDeletionPort;
 import es.brasatech.fastbite.application.platform.PendingSandboxExceptionSyncPort;
+import es.brasatech.fastbite.application.platform.PendingSandboxOwnerDeletionPort;
+import es.brasatech.fastbite.application.platform.PlatformAdminQueryPort;
 import es.brasatech.fastbite.application.platform.SandboxLinkPort;
+import es.brasatech.fastbite.controller.AdminConsoleSupport;
+import es.brasatech.fastbite.controller.PlatformAdminController;
+import es.brasatech.fastbite.domain.tenant.AdminAuditEntry;
+import es.brasatech.fastbite.domain.tenant.JobRunRecord;
+import es.brasatech.fastbite.domain.tenant.PendingOwnerDeletion;
+import es.brasatech.fastbite.service.AdminQueueService;
 import es.brasatech.fastbite.application.tenant.LocationLifecycleService;
 import es.brasatech.fastbite.application.tenant.LocationNameHoldPort;
 import es.brasatech.fastbite.application.tenant.NifTrialPort;
@@ -326,5 +335,27 @@ public class WebAdapterHints implements RuntimeHintsRegistrar {
         hints.reflection().registerType(TypeReference.of(SandboxPruningStore.RestoredArchiveCleanup.class), MemberCategory.values());
         hints.reflection().registerType(TypeReference.of(PlatformSandboxPruningController.LocationRow.class), MemberCategory.values());
         hints.reflection().registerType(TypeReference.of(PlatformSandboxPruningController.AuditRow.class), MemberCategory.values());
+
+        // Unified admin console hints
+        hints.reflection().registerType(TypeReference.of(AdminAuditEntry.class), MemberCategory.values());
+        hints.reflection().registerType(TypeReference.of(JobRunRecord.class), MemberCategory.values());
+        hints.reflection().registerType(TypeReference.of(PendingOwnerDeletion.class), MemberCategory.values());
+        hints.reflection().registerType(TypeReference.of(PendingSandboxOwnerDeletionPort.Action.class), MemberCategory.values());
+        hints.reflection().registerType(TypeReference.of(PendingSandboxOwnerDeletionPort.PendingOwnerSync.class), MemberCategory.values());
+        hints.reflection().registerType(TypeReference.of(PlatformAdminQueryPort.OwnerSummary.class), MemberCategory.values());
+        hints.reflection().registerType(TypeReference.of(PlatformAdminQueryPort.LocationMetadata.class), MemberCategory.values());
+        hints.reflection().registerType(TypeReference.of(SandboxLinkPort.SandboxLocationStatus.class), MemberCategory.values());
+        hints.reflection().registerType(TypeReference.of(OwnerDeletionService.RequestResult.class), MemberCategory.values());
+        hints.reflection().registerType(TypeReference.of(OwnerDeletionService.RequestResult.Outcome.class), MemberCategory.values());
+        hints.reflection().registerType(TypeReference.of(OwnerDeletionService.UndoResult.class), MemberCategory.values());
+        hints.reflection().registerType(TypeReference.of(OwnerDeletionService.UndoResult.Outcome.class), MemberCategory.values());
+        hints.reflection().registerType(TypeReference.of(AdminQueueService.QueueStatus.class), MemberCategory.values());
+        hints.reflection().registerType(TypeReference.of(AdminQueueService.RetryOutcome.class), MemberCategory.values());
+        hints.reflection().registerType(TypeReference.of(AdminConsoleSupport.PageSlice.class), MemberCategory.values());
+        hints.reflection().registerType(TypeReference.of(PlatformAdminController.OwnerRow.class), MemberCategory.values());
+        hints.reflection().registerType(TypeReference.of(PlatformAdminController.DirectoryLocationRow.class), MemberCategory.values());
+        hints.reflection().registerType(TypeReference.of(PlatformAdminController.JobRow.class), MemberCategory.values());
+        hints.reflection().registerType(TypeReference.of(PlatformAdminController.AuditRow.class), MemberCategory.values());
+        hints.reflection().registerType(TypeReference.of(PlatformAdminController.LinkStateView.class), MemberCategory.values());
     }
 }

@@ -1,6 +1,7 @@
 package es.brasatech.fastbite.service;
 
 import es.brasatech.fastbite.application.platform.LinkSignature;
+import es.brasatech.fastbite.application.platform.PendingSandboxOwnerDeletionPort;
 import es.brasatech.fastbite.application.platform.PlatformLink;
 import es.brasatech.fastbite.application.platform.SandboxLinkPort;
 import es.brasatech.fastbite.domain.tenant.AdminException;
@@ -43,6 +44,8 @@ public class HttpSandboxLink implements SandboxLinkPort {
     static final String PRODUCTION_SETUP_HASH = "/internal/link/production-setup-hash";
     static final String PROMOTION_RECORDED = "/internal/link/promotion-recorded";
     static final String LOCATION_STATUS = "/internal/link/location-status";
+    static final String SANDBOX_LOCATION_STATUS = "/internal/link/sandbox-location-status";
+    static final String OWNER_DELETION = "/internal/link/owner-deletion";
     static final String DELETE_LOCATION = "/internal/link/delete-location";
     static final String HIDE_LOCATION = "/internal/link/hide-location";
     static final String RESTORE_LOCATION = "/internal/link/restore-location";
@@ -429,6 +432,65 @@ public class HttpSandboxLink implements SandboxLinkPort {
                 .put("removedBy", removedBy)
                 .put("removedAt", removedAt.toString());
         postSignedJson(REMOVE_EXCEPTION, json.writeValueAsBytes(body), "mirroring admin exception removal");
+    }
+
+    @Override
+    public Optional<SandboxLocationStatus> fetchSandboxLocationStatus(String tenantId, String ownerUsername) {
+        if (!link.linked() || tenantId == null || tenantId.isBlank() || ownerUsername == null || ownerUsername.isBlank()) {
+            return Optional.empty();
+        }
+        try {
+            byte[] payload = LinkSignature.locationStatusPayload(ownerUsername, tenantId);
+            String query = "?owner=" + URLEncoder.encode(ownerUsername, StandardCharsets.UTF_8)
+                    + "&tenant=" + URLEncoder.encode(tenantId, StandardCharsets.UTF_8);
+            HttpResponse<String> response = http.send(
+                    HttpRequest.newBuilder(URI.create(link.internalUrl() + SANDBOX_LOCATION_STATUS + query))
+                            .timeout(Duration.ofSeconds(3))
+                            .header(SIGNATURE, LinkSignature.header(link.secret(), Instant.now(), payload))
+                            .header(VERSION, version)
+                            .GET()
+                            .build(),
+                    HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            if (response.statusCode() != 200 || response.body() == null || response.body().isBlank()) {
+                return Optional.empty();
+            }
+            var tree = json.readTree(response.body());
+            boolean exists = tree.has("exists") && tree.get("exists").asBoolean(false);
+            boolean hidden = tree.has("hidden") && tree.get("hidden").asBoolean(false);
+            boolean archived = tree.has("archived") && tree.get("archived").asBoolean(false);
+            String pruningStage = tree.hasNonNull("pruningStage") ? tree.get("pruningStage").asString() : null;
+            Instant lastActivity = null;
+            if (tree.hasNonNull("lastActivityAt")) {
+                try {
+                    lastActivity = Instant.parse(tree.get("lastActivityAt").asString());
+                } catch (Exception ignored) {
+                }
+            }
+            return Optional.of(new SandboxLocationStatus(exists, hidden, archived, pruningStage, lastActivity));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return Optional.empty();
+        } catch (Exception e) {
+            log.debug("Sandbox location status unavailable for {}: {}", tenantId, e.getMessage());
+            return Optional.empty();
+        }
+    }
+
+    @Override
+    public void propagateOwnerDeletion(
+            String ownerUsername,
+            PendingSandboxOwnerDeletionPort.Action action,
+            Instant eraseAfter) {
+        if (!link.linked()) {
+            throw new Unavailable(Reason.UNREACHABLE, "No sandbox is linked");
+        }
+        var body = json.createObjectNode()
+                .put("ownerUsername", ownerUsername)
+                .put("action", action.name());
+        if (eraseAfter != null) {
+            body.put("eraseAfter", eraseAfter.toString());
+        }
+        postSignedJson(OWNER_DELETION, json.writeValueAsBytes(body), "propagating owner deletion " + action);
     }
 
     private void postSignedLocationAction(String path, String tenantId, String ownerUsername, Instant eraseAfter, String description) {

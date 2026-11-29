@@ -1,5 +1,6 @@
 package es.brasatech.fastbite.controller;
 
+import es.brasatech.fastbite.application.platform.AdminAuditPort;
 import es.brasatech.fastbite.application.platform.PlatformAdmins;
 import es.brasatech.fastbite.application.platform.PlatformEnvironment;
 import es.brasatech.fastbite.application.platform.PlatformLink;
@@ -89,6 +90,12 @@ public class PlatformExceptionsController {
     private final MessageSource messages;
     private final Clock clock;
     private final ZoneId ordersTimeZone;
+    private AdminAuditPort auditPort;
+
+    @Autowired(required = false)
+    public void setAuditPort(AdminAuditPort auditPort) {
+        this.auditPort = auditPort;
+    }
 
     @Autowired
     public PlatformExceptionsController(
@@ -119,6 +126,8 @@ public class PlatformExceptionsController {
     @GetMapping("/owner/platform/exceptions")
     public String exceptionsPage(
             @RequestParam(name = "q", required = false) String query,
+            @RequestParam(name = "locPage", required = false) Integer locPage,
+            @RequestParam(name = "exPage", required = false) Integer exPage,
             Authentication auth,
             Model model) {
         String admin = requirePlatformAdmin(auth);
@@ -127,6 +136,7 @@ public class PlatformExceptionsController {
         model.addAttribute("locations", ownerLocations);
         model.addAttribute("selected", ownerLocations.isEmpty() ? null : ownerLocations.getFirst());
         model.addAttribute("view", "settings");
+        AdminConsoleSupport.populateShellAttributes(model, "exceptions", environment, link);
 
         String cleanQuery = query == null ? "" : query.strip();
         String lowerQuery = cleanQuery.toLowerCase(Locale.ROOT);
@@ -183,10 +193,14 @@ public class PlatformExceptionsController {
             historyRows.add(row);
         }
 
+        var matchedPage = AdminConsoleSupport.paginate(matchedLocations, locPage);
+        var historyPage = AdminConsoleSupport.paginate(historyRows, exPage);
         model.addAttribute("query", cleanQuery);
-        model.addAttribute("matchedLocations", matchedLocations);
+        model.addAttribute("matchedLocations", matchedPage.items());
+        model.addAttribute("matchedLocationsPage", matchedPage);
         model.addAttribute("activeExceptions", activeRows);
-        model.addAttribute("historyExceptions", historyRows);
+        model.addAttribute("historyExceptions", historyPage.items());
+        model.addAttribute("historyExceptionsPage", historyPage);
         model.addAttribute("defaultUndoDays", locationLifecycle.undoDays());
         model.addAttribute("defaultNameHoldDays", locationLifecycle.nameHoldDays());
         model.addAttribute("isProduction", environment.production());
@@ -222,6 +236,12 @@ public class PlatformExceptionsController {
             AdminExceptionTargetType targetType = AdminExceptionTargetType.valueOf(targetTypeRaw.strip().toUpperCase(Locale.ROOT));
             Instant expiresAt = parseExpiry(expiresAtRaw);
             AdminException created = adminExceptions.createException(type, targetType, targetId, days, reason, expiresAt, admin);
+            if (auditPort != null) {
+                auditPort.record(admin, "EXCEPTION_CREATE",
+                        targetType == AdminExceptionTargetType.OWNER ? created.targetId() : null,
+                        targetType == AdminExceptionTargetType.LOCATION ? created.targetId() : null,
+                        "none", created.type().name() + (days != null ? " (" + days + "d)" : ""), reason, clock.instant());
+            }
             flash.addFlashAttribute("notice", msg("workspace.exceptions.flash.created", created.type().name(), created.targetId()));
         } catch (IllegalArgumentException e) {
             flash.addFlashAttribute("error", e.getMessage());
@@ -242,6 +262,12 @@ public class PlatformExceptionsController {
         }
         try {
             AdminException removed = adminExceptions.removeException(id, admin);
+            if (auditPort != null) {
+                auditPort.record(admin, "EXCEPTION_REMOVE",
+                        removed.targetType() == AdminExceptionTargetType.OWNER ? removed.targetId() : null,
+                        removed.targetType() == AdminExceptionTargetType.LOCATION ? removed.targetId() : null,
+                        removed.type().name() + " (active)", "removed", removed.reason(), clock.instant());
+            }
             flash.addFlashAttribute("notice", msg("workspace.exceptions.flash.removed", removed.type().name(), removed.targetId()));
         } catch (IllegalArgumentException e) {
             flash.addFlashAttribute("error", e.getMessage());
@@ -266,12 +292,18 @@ public class PlatformExceptionsController {
             String cleanAction = action == null ? "" : action.strip().toUpperCase(Locale.ROOT);
             if ("RESET".equals(cleanAction)) {
                 NifTrialPort.NifTrial updated = adminExceptions.resetNifTrial(nif, reason, admin);
+                if (auditPort != null) {
+                    auditPort.record(admin, "NIF_TRIAL_RESET", null, updated.nif(), "previous", "reset 30d", reason, clock.instant());
+                }
                 flash.addFlashAttribute("notice", msg("workspace.exceptions.flash.nif.reset", updated.nif()));
             } else if ("GRANT_DAYS".equals(cleanAction)) {
                 if (days == null) {
                     throw new IllegalArgumentException("Days is required.");
                 }
                 NifTrialPort.NifTrial updated = adminExceptions.grantNifTrialDays(nif, days, reason, admin);
+                if (auditPort != null) {
+                    auditPort.record(admin, "NIF_TRIAL_GRANT", null, updated.nif(), "previous", "+" + days + "d", reason, clock.instant());
+                }
                 flash.addFlashAttribute("notice", msg("workspace.exceptions.flash.nif.granted", updated.nif(), days));
             } else {
                 throw new IllegalArgumentException("Unsupported NIF trial action.");
@@ -291,6 +323,7 @@ public class PlatformExceptionsController {
             RedirectAttributes flash) {
         String admin = requirePlatformAdmin(auth);
         try {
+            TenantLocation targetBefore = locations.getLocation(tenantId).orElse(null);
             String lang = LocaleContextHolder.getLocale().getLanguage();
             LocationLifecycleService.OnBehalfResult result = locationLifecycle.deleteOnBehalf(admin, tenantId, reason, lang);
             switch (result.outcome()) {
@@ -299,10 +332,20 @@ public class PlatformExceptionsController {
                     String deadline = result.eraseAfter() != null
                             ? DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm").withZone(ordersTimeZone).format(result.eraseAfter())
                             : "";
+                    if (auditPort != null) {
+                        auditPort.record(admin, "LOCATION_DELETE_ON_BEHALF",
+                                targetBefore == null ? null : targetBefore.ownerUsername(), tenantId,
+                                "ACTIVE", "PENDING_DELETE until " + result.eraseAfter(), reason, clock.instant());
+                    }
                     flash.addFlashAttribute("notice", msg("workspace.exceptions.flash.behalf.deleted", tenantId, deadline));
                 }
                 case CLOSED -> {
                     evictTenantRoutes(tenantId, result.customDomain());
+                    if (auditPort != null) {
+                        auditPort.record(admin, "LOCATION_CLOSE_ON_BEHALF",
+                                targetBefore == null ? null : targetBefore.ownerUsername(), tenantId,
+                                "ACTIVE", "CLOSED", reason, clock.instant());
+                    }
                     flash.addFlashAttribute("notice", msg("workspace.exceptions.flash.behalf.closed", tenantId));
                 }
                 case LEGAL_HOLD -> flash.addFlashAttribute("error", msg("workspace.flash.location.legal_hold"));

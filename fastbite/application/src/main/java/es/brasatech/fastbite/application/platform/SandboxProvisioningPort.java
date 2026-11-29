@@ -65,4 +65,8 @@ public interface SandboxProvisioningPort {
     void done(String tenantId, Instant now);
 
     void failed(String tenantId, String error, Instant nextAttempt);
+
+    default long countPending() {
+        return 0L;
+    }
 }

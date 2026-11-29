@@ -32,4 +32,8 @@ public interface PendingSandboxExceptionSyncPort {
     void reschedule(UUID exceptionId, int attempts, Instant nextAttemptAt, String lastError, Instant now);
 
     void markDone(UUID exceptionId);
+
+    default long countPending() {
+        return 0L;
+    }
 }

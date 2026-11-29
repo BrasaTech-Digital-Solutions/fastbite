@@ -3,12 +3,18 @@ package es.brasatech.fastbite.controller;
 import es.brasatech.fastbite.application.office.ProductService;
 import es.brasatech.fastbite.application.platform.LinkSignature;
 import es.brasatech.fastbite.application.platform.LinkedLocationService;
+import es.brasatech.fastbite.application.platform.OwnerDeletionPort;
+import es.brasatech.fastbite.application.platform.PendingSandboxOwnerDeletionPort;
+import es.brasatech.fastbite.application.platform.PlatformAdminQueryPort;
 import es.brasatech.fastbite.application.platform.PlatformEnvironment;
 import es.brasatech.fastbite.application.platform.PlatformLink;
 import es.brasatech.fastbite.application.platform.SandboxLinkPort;
 import es.brasatech.fastbite.application.tenant.AdminExceptionService;
 import es.brasatech.fastbite.application.tenant.AdminExceptionStore;
 import es.brasatech.fastbite.application.tenant.SandboxPruningService;
+import es.brasatech.fastbite.application.tenant.SandboxPruningStore;
+import es.brasatech.fastbite.domain.tenant.SandboxPruningStage;
+import es.brasatech.fastbite.domain.tenant.SandboxPruningState;
 import es.brasatech.fastbite.application.tenant.TenantBackupRestorePort;
 import es.brasatech.fastbite.application.tenant.TenantDeletionPort;
 import es.brasatech.fastbite.application.tenant.TenantLocationService;
@@ -80,6 +86,24 @@ public class LinkController {
     private final AccountSessionInvalidator sessionInvalidator;
     private final Clock clock;
     private final ZoneId ordersTimeZone;
+    private OwnerDeletionPort ownerDeletionPort;
+    private SandboxPruningStore sandboxPruningStore;
+    private PlatformAdminQueryPort adminQueryPort;
+
+    @Autowired(required = false)
+    public void setOwnerDeletionPort(OwnerDeletionPort ownerDeletionPort) {
+        this.ownerDeletionPort = ownerDeletionPort;
+    }
+
+    @Autowired(required = false)
+    public void setSandboxPruningStore(SandboxPruningStore sandboxPruningStore) {
+        this.sandboxPruningStore = sandboxPruningStore;
+    }
+
+    @Autowired(required = false)
+    public void setAdminQueryPort(PlatformAdminQueryPort adminQueryPort) {
+        this.adminQueryPort = adminQueryPort;
+    }
 
     @Autowired
     public LinkController(PlatformEnvironment environment, PlatformLink link, LinkedLocationService locations,
@@ -777,6 +801,142 @@ public class LinkController {
             return ResponseEntity.ok(Map.of("status", "removed"));
         } catch (IllegalArgumentException | NullPointerException e) {
             return ResponseEntity.badRequest().body(Map.of("message", "Invalid exception removal payload"));
+        }
+    }
+
+    /**
+     * Sandbox-only read-only status endpoint queried by linked production's admin console to display
+     * the sandbox side of a location.
+     */
+    @GetMapping("/internal/link/sandbox-location-status")
+    public ResponseEntity<?> sandboxLocationStatus(
+            @RequestParam("owner") String owner,
+            @RequestParam("tenant") String tenant,
+            @RequestHeader(value = "X-FastBite-Signature", required = false) String signature,
+            @RequestHeader(value = "X-FastBite-Version", required = false) String senderVersion) {
+        if (!environment.sandbox() || !link.linked()) {
+            return ResponseEntity.notFound().build();
+        }
+        if (owner == null || owner.isBlank() || tenant == null || tenant.isBlank()) {
+            return ResponseEntity.badRequest().body(Map.of("message", "owner and tenant are required"));
+        }
+        byte[] payload = LinkSignature.locationStatusPayload(owner, tenant);
+        if (!LinkSignature.verify(link.secret(), signature, payload, clock.instant())) {
+            log.warn("Refused a sandbox-location-status link call without a valid signature");
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("message", "Not signed by production"));
+        }
+        if (!version.equals(senderVersion)) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("message",
+                    "The sandbox runs FastBite " + version + ", production " + senderVersion));
+        }
+        Optional<TenantLocation> location = tenantLocationService.getLocation(tenant);
+        if (location.isEmpty()) {
+            return ResponseEntity.ok(SandboxLinkPort.SandboxLocationStatus.ABSENT);
+        }
+        TenantLocation loc = location.get();
+        if (!tenantLocationService.isOwnerOf(owner, tenant)) {
+            return ResponseEntity.notFound().build();
+        }
+        Optional<SandboxPruningState> pruning = sandboxPruningStore == null
+                ? Optional.empty()
+                : sandboxPruningStore.findState(tenant);
+        String pruningStage = pruning.map(SandboxPruningState::lastStage).map(Enum::name).orElse(null);
+        boolean archived = pruning.map(SandboxPruningState::lastStage).orElse(null) == SandboxPruningStage.ARCHIVED;
+        Instant lastActivity = pruning.map(SandboxPruningState::lastLoginAt).orElse(null);
+        if (lastActivity == null && adminQueryPort != null) {
+            lastActivity = adminQueryPort.findLocationMetadata(tenant)
+                    .map(PlatformAdminQueryPort.LocationMetadata::lastActivityAt)
+                    .orElse(null);
+        }
+        return ResponseEntity.ok(new SandboxLinkPort.SandboxLocationStatus(
+                true, loc.isPendingDelete(), archived, pruningStage, lastActivity));
+    }
+
+    /**
+     * Sandbox-only receiver for owner-account deletion lifecycle actions (HIDE, UNDO, ERASE)
+     * propagated from production (J59). Signed, version-checked, idempotent.
+     */
+    @PostMapping("/internal/link/owner-deletion")
+    public ResponseEntity<Map<String, String>> propagateOwnerDeletion(
+            @RequestBody(required = false) byte[] content,
+            @RequestHeader(value = "X-FastBite-Signature", required = false) String signature,
+            @RequestHeader(value = "X-FastBite-Version", required = false) String senderVersion) {
+        if (!environment.sandbox() || !link.linked()) {
+            return ResponseEntity.notFound().build();
+        }
+        if (content == null || content.length == 0 || !LinkSignature.verify(link.secret(), signature, content, clock.instant())) {
+            log.warn("Refused an owner-deletion link call that is not signed with the shared secret, or too old");
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("message", "Not signed by production"));
+        }
+        if (!version.equals(senderVersion)) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("message",
+                    "The sandbox runs FastBite " + version + ", production " + senderVersion));
+        }
+        try {
+            JsonNode body = json.readTree(content);
+            String ownerUsername = text(body, "ownerUsername");
+            String actionRaw = text(body, "action");
+            String eraseAfterRaw = text(body, "eraseAfter");
+            if (ownerUsername == null || ownerUsername.isBlank() || actionRaw == null || actionRaw.isBlank()) {
+                return ResponseEntity.badRequest().body(Map.of("message", "ownerUsername and action are required"));
+            }
+            PendingSandboxOwnerDeletionPort.Action action =
+                    PendingSandboxOwnerDeletionPort.Action.valueOf(actionRaw.strip().toUpperCase(Locale.ROOT));
+            Instant now = clock.instant();
+            switch (action) {
+                case HIDE -> {
+                    Instant eraseAfter = now.plus(7, ChronoUnit.DAYS);
+                    if (eraseAfterRaw != null && !eraseAfterRaw.isBlank()) {
+                        try {
+                            eraseAfter = Instant.parse(eraseAfterRaw);
+                        } catch (Exception ignored) {
+                        }
+                    }
+                    if (sessionInvalidator != null) {
+                        sessionInvalidator.invalidate(ownerUsername, null, null);
+                    }
+                    for (TenantLocation loc : tenantLocationService.getLocationsByOwner(ownerUsername)) {
+                        if (deletionPort != null && deletionPort.isProtectedTenant(loc.tenantId())) {
+                            continue;
+                        }
+                        if (!loc.isPendingDelete()) {
+                            tenantLocationService.markPendingDelete(loc.tenantId(), ownerUsername, now, eraseAfter);
+                            if (routingResolver != null) {
+                                routingResolver.evictTenant(loc.tenantId());
+                            }
+                        }
+                    }
+                }
+                case UNDO -> {
+                    for (TenantLocation loc : tenantLocationService.getLocationsByOwner(ownerUsername)) {
+                        if (loc.isPendingDelete()) {
+                            tenantLocationService.clearPendingDelete(loc.tenantId());
+                            if (routingResolver != null) {
+                                routingResolver.evictTenant(loc.tenantId());
+                            }
+                        }
+                    }
+                }
+                case ERASE -> {
+                    if (sessionInvalidator != null) {
+                        sessionInvalidator.invalidate(ownerUsername, null, null);
+                    }
+                    for (TenantLocation loc : tenantLocationService.getLocationsByOwner(ownerUsername)) {
+                        if (deletionPort != null && !deletionPort.isProtectedTenant(loc.tenantId())) {
+                            deletionPort.deleteTenantCompletely(loc.tenantId());
+                            if (routingResolver != null) {
+                                routingResolver.evictTenant(loc.tenantId());
+                            }
+                        }
+                    }
+                    if (ownerDeletionPort != null) {
+                        ownerDeletionPort.eraseOwnerAccount(ownerUsername);
+                    }
+                }
+            }
+            return ResponseEntity.ok(Map.of("status", action.name().toLowerCase(Locale.ROOT)));
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(Map.of("message", "Invalid owner-deletion payload"));
         }
     }
 

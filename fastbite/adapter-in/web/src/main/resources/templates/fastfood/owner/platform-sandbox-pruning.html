@@ -6,13 +6,13 @@
 <title th:text="#{workspace.pruning.title}">Sandbox pruning — FastBite</title>
 <link rel="stylesheet" th:href="@{/css/platform.css}">
 <link rel="stylesheet" th:href="@{/css/workspace.css}">
+<link rel="stylesheet" th:href="@{/css/platform-admin.css}">
 </head>
 <body class="workspace">
 <div th:replace="~{fastfood/fragments/environment :: banner}"></div><a class="skip-link" href="#workspace-main" th:text="#{workspace.rebuild.more.51}">Skip to content</a>
-<aside th:replace="~{fastfood/owner/workspace-shell :: sidebar}"></aside>
-<div class="workspace-content"><header th:replace="~{fastfood/owner/workspace-shell :: topbar}"></header>
+<aside th:replace="~{fastfood/owner/platform-shell :: sidebar}"></aside>
+<div class="workspace-content admin-content"><nav th:replace="~{fastfood/owner/platform-shell :: mobile-nav}"></nav><header th:replace="~{fastfood/owner/workspace-shell :: topbar}"></header>
 <main class="workspace-main" id="workspace-main">
-<a class="text-link" href="/owner/console?view=settings" th:text="#{workspace.rebuild.more.52}">← Account &amp; billing</a>
 <p class="eyebrow" th:text="#{workspace.rebuild.more.70}">BRASATECH PLATFORM ADMINISTRATION</p>
 <h1 th:text="#{workspace.pruning.heading}">Sandbox pruning</h1>
 <p th:text="#{workspace.pruning.intro}">Monitor and configure automatic cleanup of never-promoted sandbox locations. Live production restaurants are never touched here.</p>
@@ -38,7 +38,7 @@
 
 <p class="fine ws-mt" th:if="${#lists.isEmpty(pruningLocations)}" th:text="#{workspace.pruning.locations.empty}">No sandbox locations match this filter.</p>
 <div class="table-scroll ws-mt" th:unless="${#lists.isEmpty(pruningLocations)}">
-<table>
+<table class="admin-table">
 <thead>
 <tr>
 <th th:text="#{workspace.pruning.col.location}">Location</th>
@@ -53,25 +53,25 @@
 </thead>
 <tbody>
 <tr th:each="loc : ${pruningLocations}">
-<td><strong th:text="${loc.tenantId()}">tenant</strong></td>
-<td th:text="${loc.ownerUsername()}">owner</td>
-<td th:text="${loc.createdAtFormatted() ?: '—'}">—</td>
-<td th:text="${loc.lastLoginAtFormatted() ?: #messages.msg('workspace.pruning.never_logged_in')}">Never</td>
-<td>
+<td th:attr="data-label=#{workspace.pruning.col.location}"><a class="text-link" th:href="@{/owner/platform/locations/{tenant}(tenant=${loc.tenantId()})}"><strong th:text="${loc.tenantId()}">tenant</strong></a></td>
+<td th:attr="data-label=#{workspace.pruning.col.owner}" th:text="${loc.ownerUsername()}">owner</td>
+<td th:attr="data-label=#{workspace.pruning.col.created}" th:text="${loc.createdAtFormatted() ?: '—'}">—</td>
+<td th:attr="data-label=#{workspace.pruning.col.last_login}" th:text="${loc.lastLoginAtFormatted() ?: #messages.msg('workspace.pruning.never_logged_in')}">Never</td>
+<td th:attr="data-label=#{workspace.pruning.col.stage}">
 <span class="status-pill" th:classappend="${loc.stage() == 'IDLE_HIDE_DUE' || loc.stage() == 'PROMOTE_HIDE_DUE' || loc.stage() == 'IDLE_WARNING' || loc.stage() == 'PROMOTE_DEADLINE' || loc.stage() == 'LIVE_IDLE_DROP' || loc.stage() == 'LIVE_IDLE_ARCHIVE'} ? ' pending' : (${loc.stage() == 'EXEMPT' || loc.stage() == 'PROMOTED' || loc.stage() == 'ARCHIVED'} ? ' done' : '')" th:text="${#messages.msg('workspace.pruning.stage.' + loc.stage())}">Active</span>
 <span th:if="${loc.stage() == 'ARCHIVED' && loc.archiveExpiresAtFormatted() != null}" class="fine" th:text="${#messages.msg('workspace.pruning.archive.expires_on', loc.archiveExpiresAtFormatted())}">Expires on —</span>
 </td>
-<td>
+<td th:attr="data-label=#{workspace.pruning.col.next_action}">
 <span th:if="${loc.nextAction() == 'NONE'}" class="fine">—</span>
 <span th:unless="${loc.nextAction() == 'NONE'}" th:text="${#messages.msg('workspace.pruning.action.' + loc.nextAction()) + (loc.nextActionAtFormatted() != null ? ' · ' + loc.nextActionAtFormatted() : '')}">—</span>
 </td>
-<td>
+<td th:attr="data-label=#{workspace.pruning.col.exception}">
 <span th:if="${loc.legalHold()}" class="status-pill pending" th:text="#{workspace.exceptions.badge.legal_hold}">Legal hold</span>
 <span th:if="${loc.pruningExempt() && !loc.legalHold()}" class="status-pill done" th:text="#{workspace.exceptions.badge.pruning_exempt}">Pruning exempt</span>
 <span th:if="${loc.customPruningDays() != null}" class="status-pill done" th:text="${loc.customPruningDays() + 'd'}">90d</span>
 <a class="text-link" th:href="${loc.exceptionsUrl()}" th:text="#{workspace.pruning.exceptions.link}">Exceptions →</a>
 </td>
-<td>
+<td th:attr="data-label=#{workspace.pruning.col.dry_run}">
 <span th:if="${loc.dryRunWouldAction() == null || loc.dryRunWouldAction() == 'NONE'}" class="fine">—</span>
 <span th:unless="${loc.dryRunWouldAction() == null || loc.dryRunWouldAction() == 'NONE'}" th:text="${#messages.msg('workspace.pruning.would', #messages.msg('workspace.pruning.action.' + loc.dryRunWouldAction()), loc.dryRunWouldAtFormatted() ?: '—')}">—</span>
 </td>
@@ -79,6 +79,7 @@
 </tbody>
 </table>
 </div>
+<div th:replace="~{fastfood/owner/platform-shell :: pager(${pruningLocationsPage}, ${#strings.isEmpty(stageFilter) ? '/owner/platform/sandbox-pruning' : '/owner/platform/sandbox-pruning?stage=' + stageFilter}, 'page')}"></div>
 </section>
 
 <section class="panel ws-mt">

@@ -1,7 +1,9 @@
 package es.brasatech.fastbite.controller;
 
+import es.brasatech.fastbite.application.platform.AdminAuditPort;
 import es.brasatech.fastbite.application.platform.PlatformAdmins;
 import es.brasatech.fastbite.application.platform.PlatformEnvironment;
+import es.brasatech.fastbite.application.platform.PlatformLink;
 import es.brasatech.fastbite.application.tenant.SandboxPruningService;
 import es.brasatech.fastbite.application.tenant.TenantLocationService;
 import es.brasatech.fastbite.domain.exception.LocalizedRejection;
@@ -68,6 +70,18 @@ public class PlatformSandboxPruningController {
     private final PlatformAdmins admins;
     private final MessageSource messages;
     private final ZoneId ordersTimeZone;
+    private PlatformLink link;
+    private AdminAuditPort auditPort;
+
+    @Autowired(required = false)
+    public void setLink(PlatformLink link) {
+        this.link = link;
+    }
+
+    @Autowired(required = false)
+    public void setAuditPort(AdminAuditPort auditPort) {
+        this.auditPort = auditPort;
+    }
 
     @Autowired
     public PlatformSandboxPruningController(
@@ -88,6 +102,7 @@ public class PlatformSandboxPruningController {
     @GetMapping("/owner/platform/sandbox-pruning")
     public String pruningPage(
             @RequestParam(name = "stage", required = false) String stageFilter,
+            @RequestParam(name = "page", required = false) Integer page,
             Authentication auth,
             Model model) {
         String admin = requireSandboxPlatformAdmin(auth);
@@ -96,6 +111,7 @@ public class PlatformSandboxPruningController {
         model.addAttribute("locations", ownerLocations);
         model.addAttribute("selected", ownerLocations.isEmpty() ? null : ownerLocations.getFirst());
         model.addAttribute("view", "settings");
+        AdminConsoleSupport.populateShellAttributes(model, "pruning", environment, link);
 
         SandboxPruningStage parsedFilter = parseStage(stageFilter);
         DateTimeFormatter fmt = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm").withZone(ordersTimeZone);
@@ -111,11 +127,13 @@ public class PlatformSandboxPruningController {
                 .map(a -> toAuditRow(a, fmt))
                 .toList();
 
+        var rowSlice = AdminConsoleSupport.paginate(rows, page);
         model.addAttribute("settings", settings);
         model.addAttribute("liveAllowed", pruningService.isLiveAllowed());
         model.addAttribute("stageFilter", parsedFilter == null ? "" : parsedFilter.name());
         model.addAttribute("stages", SandboxPruningStage.values());
-        model.addAttribute("pruningLocations", rows);
+        model.addAttribute("pruningLocations", rowSlice.items());
+        model.addAttribute("pruningLocationsPage", rowSlice);
         model.addAttribute("totalLocationCount", allViews.size());
         model.addAttribute("auditRows", auditRows);
         return "fastfood/owner/platform-sandbox-pruning";
@@ -151,6 +169,11 @@ public class PlatformSandboxPruningController {
                     liveIdleDays,
                     archiveRetentionMonths,
                     admin);
+            if (auditPort != null) {
+                auditPort.record(admin, "SANDBOX_PRUNING_SETTINGS", null, "sandbox-pruning",
+                        "settings", "dryRun=" + Boolean.TRUE.equals(dryRun) + ", idleHide=" + idleHideDays + "d",
+                        "Updated sandbox pruning settings", Instant.now());
+            }
             flash.addFlashAttribute("notice", msg("workspace.pruning.flash.saved"));
         } catch (LocalizedRejection e) {
             flash.addFlashAttribute("error", msg(e.key(), e.args()));
