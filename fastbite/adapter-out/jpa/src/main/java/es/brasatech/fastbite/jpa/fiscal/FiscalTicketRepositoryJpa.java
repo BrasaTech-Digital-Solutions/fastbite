@@ -9,6 +9,7 @@ import es.brasatech.fastbite.domain.fiscal.PaymentMethod;
 import es.brasatech.fastbite.domain.fiscal.TicketCancellation;
 import es.brasatech.fastbite.domain.fiscal.TicketKind;
 import es.brasatech.fastbite.domain.fiscal.TicketLine;
+import es.brasatech.fastbite.domain.fiscal.RecipientIdType;
 import es.brasatech.fastbite.domain.fiscal.TicketRecipient;
 import es.brasatech.fastbite.domain.fiscal.VatBreakdown;
 import jakarta.persistence.EntityManager;
@@ -207,6 +208,8 @@ public class FiscalTicketRepositoryJpa implements FiscalTicketRepository {
             entity.setRecipientCountry(ticket.recipient().country());
             entity.setRecipientName(ticket.recipient().name());
             entity.setRecipientAddress(ticket.recipient().address());
+            var idType = ticket.recipient().idType();
+            entity.setRecipientIdType(idType == null ? null : idType.code());
         }
         entity.setLines(write(ticket.lines()));
         entity.setVatLines(write(ticket.vat().lines()));
@@ -235,8 +238,10 @@ public class FiscalTicketRepositoryJpa implements FiscalTicketRepository {
         var vat = new VatBreakdown(vatLines, entity.getTotal(),
                 vatLines.stream().map(VatBreakdown.Line::base).reduce(java.math.BigDecimal.ZERO, java.math.BigDecimal::add),
                 entity.getVatTotal());
+        // A ticket from before V56 has no document type: the recipient keeps none (see TicketRecipient.idTypeCode)
         var recipient = entity.getRecipientTaxId() == null ? null : new TicketRecipient(entity.getRecipientTaxId(),
-                entity.getRecipientCountry(), entity.getRecipientName(), entity.getRecipientAddress());
+                entity.getRecipientCountry(), entity.getRecipientName(), entity.getRecipientAddress(),
+                RecipientIdType.fromCode(entity.getRecipientIdType()));
         var corrects = entity.getCorrectsTicketId() == null ? null : new FiscalTicket.Correction(
                 entity.getCorrectsTicketId(), entity.getCorrectsFullNumber(), entity.getCorrectsIssuedOn(),
                 entity.getCorrectionReason());

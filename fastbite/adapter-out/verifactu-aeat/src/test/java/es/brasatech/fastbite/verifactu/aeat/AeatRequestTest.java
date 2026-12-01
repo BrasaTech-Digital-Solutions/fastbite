@@ -1,7 +1,9 @@
 package es.brasatech.fastbite.verifactu.aeat;
 
 import es.brasatech.fastbite.domain.fiscal.FiscalTicket;
+import es.brasatech.fastbite.domain.fiscal.RecipientIdType;
 import es.brasatech.fastbite.domain.fiscal.TicketKind;
+import es.brasatech.fastbite.domain.fiscal.TicketRecipient;
 import org.junit.jupiter.api.Test;
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
@@ -82,6 +84,41 @@ class AeatRequestTest {
         assertThat(doc.getElementsByTagNameNS("*", "IDDestinatario").getLength()).isEqualTo(3);
         assertThat(texts(doc, "IDType")).containsExactly("02");
         assertThat(texts(doc, "CodigoPais")).containsExactly("FR");
+    }
+
+    @Test
+    void eachCustomerGoesAsNifOrAsIDOtroWithTheirDocumentType() throws Exception {
+        var spanish = AeatFixtures.ticket(TicketKind.FULL, "KH-F26-000020",
+                new TicketRecipient("12345678Z", "ES", "Luis Pérez", null), null, "10.00", "10");
+        var s1 = AeatFixtures.submission(spanish, "F1", null);
+        var eu = AeatFixtures.ticket(TicketKind.FULL, "KH-F26-000021",
+                new TicketRecipient("DE123456789", "DE", "Müller GmbH", null), null, "10.00", "10");
+        var s2 = AeatFixtures.submission(eu, "F1", s1.record());
+        var passport = AeatFixtures.ticket(TicketKind.FULL, "KH-F26-000022",
+                new TicketRecipient("X1234567", "US", "John Smith", null, RecipientIdType.PASSPORT), null, "10.00", "10");
+        var s3 = AeatFixtures.submission(passport, "F1", s2.record());
+        // The refund names the original customer: the service copies the recipient, document type included
+        var refund = AeatFixtures.ticket(TicketKind.RECTIFYING, "KH-R26-000020", passport.recipient(),
+                new FiscalTicket.Correction(passport.id(), passport.fullNumber(), passport.issuedOn(), "Wrong"), "-10.00", "10");
+        var s4 = AeatFixtures.submission(refund, "R1", s3.record());
+        var sale = AeatFixtures.ticket(TicketKind.SIMPLIFIED, "KH-T26-000020", null, null, "10.00", "10");
+        var s5 = AeatFixtures.submission(sale, "F2", s4.record());
+        var replacement = AeatFixtures.ticket(TicketKind.REPLACEMENT, "KH-F26-000023",
+                new TicketRecipient("RC-998877", "MA", "Karim Alaoui", null, RecipientIdType.RESIDENCE_CERTIFICATE),
+                new FiscalTicket.Correction(sale.id(), sale.fullNumber(), sale.issuedOn(), null), "10.00", "10");
+        var s6 = AeatFixtures.submission(replacement, "F3", s5.record());
+
+        Document doc = parse(AeatRequest.envelope(SYSTEM, INSTALLATION, List.of(s1, s2, s3, s4, s5, s6)));
+
+        schema().newValidator().validate(new DOMSource(body(doc)));
+        assertThat(texts(doc, "TipoFactura")).containsExactly("F1", "F1", "F1", "R1", "F2", "F3");
+        assertThat(texts(doc, "NIF")).as("the Spanish customer, besides the issuer and producer")
+                .contains("12345678Z");
+        assertThat(doc.getElementsByTagNameNS("*", "IDDestinatario").getLength()).isEqualTo(5);
+        assertThat(texts(doc, "CodigoPais")).containsExactly("DE", "US", "US", "MA");
+        assertThat(texts(doc, "IDType")).as("EU default, passport, the refund's passport, residence certificate")
+                .containsExactly("02", "03", "03", "05");
+        assertThat(texts(doc, "ID")).containsExactly("DE123456789", "X1234567", "X1234567", "RC998877");
     }
 
     @Test

@@ -43,6 +43,8 @@ public class FiscalTicketEntity {
     private String recipientCountry;
     private String recipientName;
     private String recipientAddress;
+    /** AEAT list L7 code of a foreign customer's document; null for a Spanish NIF and for tickets from before V56. */
+    private String recipientIdType;
     @Column(columnDefinition = "text")
     private String lines;
     @Column(columnDefinition = "text")

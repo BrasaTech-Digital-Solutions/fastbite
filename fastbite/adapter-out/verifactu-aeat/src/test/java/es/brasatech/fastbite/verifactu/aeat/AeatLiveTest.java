@@ -63,6 +63,46 @@ class AeatLiveTest {
     }
 
     /**
+     * Sends, in one message, two full invoices to foreign customers: an EU customer by VAT number (IDType
+     * 02) and a non-EU customer by passport (IDType 03). The AEAT checks an NIF-IVA: a made-up one is
+     * refused with error 1239, so set VERIFACTU_LIVE_EU_VAT (country prefix included) to a registered
+     * number to see the 02 record accepted too.
+     */
+    @Test
+    void theAeatTestEnvironmentTakesForeignCustomersDocumentTypes() {
+        String nif = env("VERIFACTU_LIVE_NIF");
+        String name = env("VERIFACTU_LIVE_NAME");
+        VerifactuSystem system = new VerifactuSystem(name, nif, "FastBite", "FB", "1.0", "Servicios de restauración");
+        var submitter = new AeatVerifactuSubmitter(env("VERIFACTU_CERTIFICATE_PATH"),
+                env("VERIFACTU_CERTIFICATE_PASSWORD"), false, false, "", system, (issuer, at) -> false);
+        String euVat = System.getenv().getOrDefault("VERIFACTU_LIVE_EU_VAT", "FR12345678901");
+        String series = "FBIDT" + LocalDateTime.now().format(DateTimeFormatter.ofPattern("MMddHHmmss"));
+        var installation = new VerifactuSubmitter.Installation("live-" + series, false);
+        OffsetDateTime now = OffsetDateTime.now(ZoneId.of("Europe/Madrid")).truncatedTo(ChronoUnit.SECONDS);
+        var issuer = new FiscalTicket.Issuer(name, null, nif, "Calle de prueba 1", "28013", "Madrid", "Madrid", null);
+        FiscalTicket eu = AeatFixtures.ticket(now, issuer, TicketKind.FULL, series + "-000001",
+                new es.brasatech.fastbite.domain.fiscal.TicketRecipient(euVat, euVat.substring(0, 2), "Cliente de prueba UE", null),
+                null, "12.10", "10");
+        FiscalTicket passport = AeatFixtures.ticket(now, issuer, TicketKind.FULL, series + "-000002",
+                new es.brasatech.fastbite.domain.fiscal.TicketRecipient("X1234567", "US", "Cliente de prueba EEUU", null,
+                        es.brasatech.fastbite.domain.fiscal.RecipientIdType.PASSPORT),
+                null, "12.10", "10");
+        VerifactuSubmitter.Submission first = AeatFixtures.submission(eu, "F1", null, now);
+        VerifactuSubmitter.Submission second = AeatFixtures.submission(passport, "F1", first.record(), now);
+
+        List<VerifactuSubmitter.Result> results = submitter.submit(system, installation, List.of(first, second), false);
+
+        System.out.println("AEAT test environment answered the foreign customers (02, 03): " + results);
+        assertThat(results).hasSize(2);
+        assertThat(results.get(1).status()).as("IDType 03, passport")
+                .isIn(VerifactuStatus.ACCEPTED, VerifactuStatus.ACCEPTED_WITH_ERRORS);
+        if (System.getenv("VERIFACTU_LIVE_EU_VAT") != null) {
+            assertThat(results.get(0).status()).as("IDType 02, a registered EU VAT number")
+                    .isIn(VerifactuStatus.ACCEPTED, VerifactuStatus.ACCEPTED_WITH_ERRORS);
+        }
+    }
+
+    /**
      * Sends a record under a wrong issuer name, then amends it with the right one (subsanación),
      * flagged as the AEAT's first answer requires. Waits a minute between the two, as the AEAT asks.
      */

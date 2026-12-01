@@ -63,7 +63,8 @@ function printTicket(ticketId, requested = false) {
 function invoiceDetails() {
     if (!document.getElementById('type-invoice').checked) return null;
     const value = id => document.getElementById(`pay-${id}`).value.trim();
-    return { taxId: value('taxId'), country: value('country'), name: value('name'), address: value('address') };
+    return { taxId: value('taxId'), country: value('country'), name: value('name'), address: value('address'),
+        idType: value('idType') || null };
 }
 
 // Cash handed over, so the ticket can show the change
@@ -1153,7 +1154,11 @@ function resetPaymentModal() {
         if (el) el.value = '';
     });
     const country = document.getElementById('pay-country');
-    if (country) country.value = 'ES';
+    if (country) {
+        country.value = 'ES';
+        // Hides the document type again (recipient-id-type.js)
+        country.dispatchEvent(new Event('change'));
+    }
     
     // Hide details section just in case
     const details = document.getElementById('invoice-details');

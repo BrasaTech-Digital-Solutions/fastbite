@@ -12,6 +12,7 @@ import es.brasatech.fastbite.domain.fiscal.FiscalTicket;
 import es.brasatech.fastbite.domain.fiscal.PaymentMethod;
 import es.brasatech.fastbite.domain.fiscal.TicketCancellation;
 import es.brasatech.fastbite.domain.fiscal.TicketKind;
+import es.brasatech.fastbite.domain.fiscal.RecipientIdType;
 import es.brasatech.fastbite.domain.fiscal.TicketRecipient;
 import es.brasatech.fastbite.domain.order.CartItem;
 import es.brasatech.fastbite.domain.order.Order;
@@ -260,6 +261,30 @@ class FiscalTicketServiceTest {
                 .isInstanceOf(LocalizedRejection.class).extracting(e -> ((LocalizedRejection) e).key())
                 .isEqualTo("recipient.error.taxIdInvalid");
         assertThat(tickets.issued).isEmpty();
+    }
+
+    @Test
+    void aCustomerFromOutsideTheEuNeedsADocumentTypeWhichTheReplacementAndItsRefundCarry() {
+        assertThatThrownBy(() -> production.settle(List.of(kebab.id()), FiscalTicketService.Payment.of(PaymentMethod.CARD, null),
+                new TicketRecipient("X1234567", "US", "John Smith", null), "carla"))
+                .isInstanceOf(LocalizedRejection.class).extracting(e -> ((LocalizedRejection) e).key())
+                .isEqualTo("recipient.error.idType");
+        assertThat(tickets.issued).isEmpty();
+
+        FiscalTicket full = production.settle(List.of(beer.id()), FiscalTicketService.Payment.of(PaymentMethod.CARD, null),
+                new TicketRecipient("X1234567", "US", "John Smith", null, RecipientIdType.PASSPORT), "carla");
+        FiscalTicket refund = production.refund(full.id(), "Wrong dish", "manager");
+        assertThat(full.recipient().idType()).isEqualTo(RecipientIdType.PASSPORT);
+        assertThat(refund.kind()).isEqualTo(TicketKind.RECTIFYING);
+        assertThat(refund.recipient()).as("R1 names the original customer, document included").isEqualTo(full.recipient());
+
+        FiscalTicket sale = production.settle(List.of(kebab.id()), FiscalTicketService.Payment.of(PaymentMethod.CARD, null),
+                null, "carla");
+        FiscalTicket replacement = production.replace(sale.id(),
+                new TicketRecipient("A9876543", "CH", "Hans Muster", null, RecipientIdType.OTHER_DOCUMENT), "carla");
+        FiscalTicket replacementRefund = production.refund(replacement.id(), "Wrong", "manager");
+        assertThat(replacement.recipient().idTypeCode()).isEqualTo("06");
+        assertThat(replacementRefund.recipient().idType()).isEqualTo(RecipientIdType.OTHER_DOCUMENT);
     }
 
     @Test

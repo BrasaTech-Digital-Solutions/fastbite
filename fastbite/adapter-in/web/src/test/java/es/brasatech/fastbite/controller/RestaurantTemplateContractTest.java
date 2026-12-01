@@ -55,9 +55,10 @@ class RestaurantTemplateContractTest {
             "menu.js", "allergen-filter.js", "guest-ui.js", "payment-selection.js", "order-progress.js",
             "guest-ticket.js", "live-updates.js"};
     /** The latter two are shared with Bootstrap pages, but neither path sets inline styles or names a theme. */
-    private static final String[] COUNTER_SCRIPTS = {"counter.js", "cash-check.js", "kitchen-audio.js", "confirm-dialog.js"};
+    private static final String[] COUNTER_SCRIPTS = {"counter.js", "cash-check.js", "kitchen-audio.js", "confirm-dialog.js",
+            "recipient-id-type.js"};
     private static final String[] KITCHEN_SCRIPTS = {"dashboard.js", "kitchen-audio.js", "live-updates.js", "guest-ui.js"};
-    private static final String[] TICKETS_SCRIPTS = {"guest-ui.js", "tickets.js", "cash-check.js"};
+    private static final String[] TICKETS_SCRIPTS = {"guest-ui.js", "tickets.js", "cash-check.js", "recipient-id-type.js"};
     private static final String[] BACKOFFICE_SCRIPTS = {"guest-ui.js", "backOffice.js", "confirm-dialog.js"};
     static final Pattern BOOTSTRAP_OR_FONT_AWESOME = Pattern.compile(
             "/webjars/|bootstrap|\\bfa[srb]? fa-|data-bs-toggle|data-bs-target|class=\"[^\"]*(?<![\\w-])(?:row|col-[a-z0-9-]+|d-flex|d-none|text-(?:primary|success|danger|warning|info|muted|dark)|bg-(?:primary|light|white|success)|btn|modal|alert)(?![\\w-])");

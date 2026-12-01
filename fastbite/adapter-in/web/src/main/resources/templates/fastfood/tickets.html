@@ -216,6 +216,7 @@
 <div id="toastContainer" class="toast-container tickets-toast-container" role="status" aria-live="polite"></div>
 <iframe id="print-frame" class="tickets-print-frame" title="Print" aria-hidden="true"></iframe>
 <script th:src="@{/js/guest-ui.js}" defer></script>
+<script th:src="@{/js/recipient-id-type.js}" defer></script>
 <script th:src="@{/js/tickets.js}" defer></script>
 <th:block th:if="${handlesTill}">
     <div th:replace="~{fastfood/fragments/cashCheck :: counterModal(${day})}"></div>

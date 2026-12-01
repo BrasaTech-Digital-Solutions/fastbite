@@ -362,4 +362,48 @@ class GuestTicketEndpointTest {
                 .andExpect(content().string(containsString("too long for the invoice")));
     }
 
+    @Test void guestInvoiceFormOffersTheDocumentTypeHiddenForSpain() throws Exception {
+        String sig = signatures.sign("kebab", "abc");
+        mvc.perform(get("/kebab/ticket/abc").param("s", sig).locale(java.util.Locale.forLanguageTag("es")))
+                .andExpect(status().isOk())
+                .andExpect(content().string(allOf(containsString("name=\"idType\""), containsString("Tipo de documento"),
+                        containsString("Pasaporte"), containsString("data-recipient-id-type-field hidden"),
+                        containsString("/js/recipient-id-type.js"))));
+    }
+
+    @Test void guestInvoiceForAForeignCustomerCarriesTheirDocumentType() throws Exception {
+        String sig = signatures.sign("kebab", "abc");
+        when(invoiceLimit.tryAcquire(anyString(), anyString())).thenReturn(true);
+        FiscalTicket replacement = mock(FiscalTicket.class);
+        when(replacement.id()).thenReturn("full-invoice");
+        when(tickets.replace(eq("abc"), any(), eq("cliente online"))).thenReturn(replacement);
+
+        mvc.perform(post("/kebab/ticket/abc/invoice").with(csrf()).param("s", sig)
+                        .param("name", "John Smith").param("taxId", "X1234567").param("country", "us").param("idType", "03"))
+                .andExpect(status().is3xxRedirection());
+
+        var recipient = ArgumentCaptor.forClass(TicketRecipient.class);
+        verify(tickets).replace(eq("abc"), recipient.capture(), eq("cliente online"));
+        assertThat(recipient.getValue().country()).isEqualTo("US");
+        assertThat(recipient.getValue().idType()).isEqualTo(RecipientIdType.PASSPORT);
+    }
+
+    @Test void guestInvoiceWithoutADocumentTypeOutsideTheEuShowsTheErrorBesideIt() throws Exception {
+        String sig = signatures.sign("kebab", "abc");
+        when(invoiceLimit.tryAcquire(anyString(), anyString())).thenReturn(true);
+        // The real service validates the recipient: a customer from the US must say which document it is
+        when(tickets.replace(eq("abc"), any(), eq("cliente online")))
+                .thenAnswer(call -> { call.getArgument(1, TicketRecipient.class).validated(); return null; });
+
+        mvc.perform(post("/kebab/ticket/abc/invoice").with(csrf()).param("s", sig).locale(java.util.Locale.forLanguageTag("es"))
+                        .param("name", "John Smith").param("taxId", "X1234567").param("country", "US"))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().string(allOf(containsString("Elige el tipo de documento del cliente."),
+                        not(containsString("data-recipient-id-type-field hidden")))));
+        mvc.perform(post("/kebab/ticket/abc/invoice").with(csrf()).param("s", sig).locale(java.util.Locale.forLanguageTag("es"))
+                        .param("name", "John Smith").param("taxId", "X1234567").param("country", "US").param("idType", "99"))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().string(containsString("El tipo de documento del cliente no es válido.")));
+    }
+
 }

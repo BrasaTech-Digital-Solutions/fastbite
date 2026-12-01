@@ -81,6 +81,8 @@ public class WebAdapterHints implements RuntimeHintsRegistrar {
                 es.brasatech.fastbite.domain.fiscal.TicketLine.class,
                 es.brasatech.fastbite.domain.fiscal.TicketLine.Option.class,
                 es.brasatech.fastbite.domain.fiscal.TicketRecipient.class,
+                // ticket.html prints a foreign customer's document type (idType().code())
+                es.brasatech.fastbite.domain.fiscal.RecipientIdType.class,
                 es.brasatech.fastbite.domain.fiscal.TicketKind.class,
                 es.brasatech.fastbite.domain.fiscal.PaymentMethod.class,
                 es.brasatech.fastbite.domain.allergen.Allergen.class,

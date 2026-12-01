@@ -9,13 +9,16 @@ import es.brasatech.fastbite.config.WebConfig;
 import es.brasatech.fastbite.domain.exception.LocalizedRejection;
 import es.brasatech.fastbite.domain.fiscal.FiscalTicket;
 import es.brasatech.fastbite.domain.fiscal.PaymentMethod;
+import es.brasatech.fastbite.domain.fiscal.RecipientIdType;
 import es.brasatech.fastbite.domain.fiscal.TicketKind;
 import es.brasatech.fastbite.domain.fiscal.TicketLine;
+import es.brasatech.fastbite.domain.fiscal.TicketRecipient;
 import es.brasatech.fastbite.domain.fiscal.VatBreakdown;
 import es.brasatech.fastbite.security.SecurityConfig;
 import es.brasatech.fastbite.security.TenantUser;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.http.MediaType;
@@ -35,6 +38,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.allOf;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
@@ -202,6 +206,74 @@ class TicketEndpointTest {
                         .content("{\"orderIds\":[\"o1\"],\"paymentMethod\":\"GOLD\"}"))
                 .andExpect(status().isBadRequest());
         verify(tickets, never()).settle(any(), any(), any(), any());
+    }
+
+    @Test
+    void aCounterInvoiceForAForeignCustomerCarriesTheirDocumentType() throws Exception {
+        when(tickets.settle(any(), any(), any(), eq("carla"))).thenReturn(SALE);
+
+        mockMvc.perform(as("ROLE_CASHIER", post("/counter/api/settle")).content("""
+                        {"orderIds":["o1"],"paymentMethod":"CARD","invoice":{"taxId":"X1234567","country":"US",
+                         "name":"John Smith","address":"Main St 1","idType":"03"}}"""))
+                .andExpect(status().isOk());
+        mockMvc.perform(as("ROLE_CASHIER", post("/counter/api/settle")).content("""
+                        {"orderIds":["o1"],"paymentMethod":"CARD","invoice":{"taxId":"B12345674","country":"ES",
+                         "name":"Acme SL","idType":"03"}}"""))
+                .andExpect(status().isOk());
+
+        var recipients = ArgumentCaptor.forClass(TicketRecipient.class);
+        verify(tickets, org.mockito.Mockito.times(2)).settle(any(), any(), recipients.capture(), eq("carla"));
+        assertThat(recipients.getAllValues().get(0).idType()).isEqualTo(RecipientIdType.PASSPORT);
+        assertThat(recipients.getAllValues().get(1).idType()).as("a Spanish NIF has no document type").isNull();
+    }
+
+    @Test
+    void anUnknownDocumentTypeIsRefusedBeforeAnythingIsCharged() throws Exception {
+        mockMvc.perform(as("ROLE_CASHIER", post("/counter/api/settle")).locale(Locale.forLanguageTag("es")).content("""
+                        {"orderIds":["o1"],"paymentMethod":"CARD","invoice":{"taxId":"X1234567","country":"US",
+                         "name":"John Smith","idType":"01"}}"""))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().string("El tipo de documento del cliente no es válido."));
+        verify(tickets, never()).settle(any(), any(), any(), any());
+    }
+
+    @Test
+    void aFullInvoiceInPlaceOfATicketCarriesTheDocumentTypeOrTheEuDefault() throws Exception {
+        when(tickets.replace(eq("t1"), any(), eq("carla"))).thenReturn(SALE);
+
+        mockMvc.perform(as("ROLE_CASHIER", post("/counter/api/tickets/t1/invoice")).content("""
+                        {"taxId":"FR12345678901","country":"FR","name":"Café de Paris SARL"}"""))
+                .andExpect(status().isOk());
+        mockMvc.perform(as("ROLE_CASHIER", post("/counter/api/tickets/t1/invoice")).content("""
+                        {"taxId":"A9876543","country":"CH","name":"Hans Muster","idType":"07"}"""))
+                .andExpect(status().isOk());
+
+        var recipients = ArgumentCaptor.forClass(TicketRecipient.class);
+        verify(tickets, org.mockito.Mockito.times(2)).replace(eq("t1"), recipients.capture(), eq("carla"));
+        assertThat(recipients.getAllValues().get(0).idType()).isEqualTo(RecipientIdType.VAT_NUMBER);
+        assertThat(recipients.getAllValues().get(1).idType()).isEqualTo(RecipientIdType.NOT_REGISTERED);
+    }
+
+    @Test
+    void thePrintedInvoiceNamesAForeignCustomersDocument() throws Exception {
+        FiscalTicket invoice = new FiscalTicket("t2", TicketKind.FULL, "KH-F26", 1, "KH-F26-000001", false,
+                SALE.issuedAt(), "carla", SALE.issuer(),
+                new TicketRecipient("X1234567", "US", "John Smith", null, RecipientIdType.PASSPORT), SALE.lines(),
+                SALE.discount(), SALE.total(), SALE.vat(), SALE.tip(), PaymentMethod.CARD, null, null, null,
+                SALE.orderIds(), SALE.orderNumbers(), SALE.tableName(), null);
+        FiscalTicket legacy = new FiscalTicket("t3", TicketKind.FULL, "KH-F26", 2, "KH-F26-000002", false,
+                SALE.issuedAt(), "carla", SALE.issuer(), new TicketRecipient("A9876543", "CH", "Hans Muster", null),
+                SALE.lines(), SALE.discount(), SALE.total(), SALE.vat(), SALE.tip(), PaymentMethod.CARD, null, null, null,
+                SALE.orderIds(), SALE.orderNumbers(), SALE.tableName(), null);
+        when(tickets.findById("t2")).thenReturn(Optional.of(invoice));
+        when(tickets.findById("t3")).thenReturn(Optional.of(legacy));
+
+        mockMvc.perform(as("ROLE_CASHIER", get("/kebab/counter/tickets/t2")).locale(Locale.forLanguageTag("es")))
+                .andExpect(status().isOk())
+                .andExpect(content().string(containsString("Pasaporte US X1234567")));
+        mockMvc.perform(as("ROLE_CASHIER", get("/kebab/counter/tickets/t3")).locale(Locale.forLanguageTag("es")))
+                .andExpect(status().isOk())
+                .andExpect(content().string(containsString("NIF CH A9876543")));
     }
 
     @Test

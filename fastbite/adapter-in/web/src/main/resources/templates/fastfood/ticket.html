@@ -39,7 +39,10 @@
 <div class="box" th:if="${ticket.recipient() != null}">
     <h2 th:text="#{ticket.customer}">Customer</h2>
     <p th:text="${ticket.recipient().name()}">Acme SL</p>
-    <p th:text="#{ticket.taxId} + ' ' + ${ticket.recipient().country() == 'ES' ? '' : ticket.recipient().country() + ' '} + ${ticket.recipient().taxId()}">NIF B12345674</p>
+    <p th:if="${ticket.recipient().spanish()}" th:text="#{ticket.taxId} + ' ' + ${ticket.recipient().taxId()}">NIF B12345674</p>
+    <!-- A foreign customer: the document type (AEAT list L7); tickets from before it was recorded say NIF -->
+    <p th:unless="${ticket.recipient().spanish()}"
+       th:text="${ticket.recipient().idType() == null ? #messages.msg('ticket.taxId') : #messages.msg('recipient.idType.' + ticket.recipient().idType().code())} + ' ' + ${ticket.recipient().country()} + ' ' + ${ticket.recipient().taxId()}">NIF-IVA FR FR12345678901</p>
     <p th:if="${ticket.recipient().address() != null && !ticket.recipient().address().isBlank()}" th:text="${ticket.recipient().address()}">Calle Real 1</p>
 </div>
 
@@ -167,6 +170,14 @@
             <label for="invoice-country" th:text="#{guest.invoice.country}">Tax number country code</label>
             <input id="invoice-country" name="country" maxlength="2" th:value="${invoiceCountry == null ? 'ES' : invoiceCountry}">
             <p class="invoice-error" th:if="${invoiceErrorField == 'country'}" th:text="${invoiceError}"></p>
+            <div class="guest-invoice-id-type" data-recipient-id-type-field
+                 th:hidden="${invoiceCountry == null or #strings.isEmpty(#strings.trim(invoiceCountry)) or #strings.equalsIgnoreCase(#strings.trim(invoiceCountry), 'ES')}">
+                <label for="invoice-id-type" th:text="#{recipient.idType.label}">Document type</label>
+                <select id="invoice-id-type" name="idType" data-recipient-id-type data-country-field="invoice-country">
+                    <th:block th:replace="~{fastfood/fragments/invoice-fields :: idTypeOptions(${invoiceIdType})}"></th:block>
+                </select>
+                <p class="invoice-error" th:if="${invoiceErrorField == 'idType'}" th:text="${invoiceError}"></p>
+            </div>
             <label for="invoice-address" th:text="#{guest.invoice.address}">Address</label>
             <input id="invoice-address" name="address" maxlength="200" th:value="${invoiceAddress}">
             <p class="invoice-error" th:if="${invoiceErrorField == 'address'}" th:text="${invoiceError}"></p>
@@ -189,6 +200,7 @@
     </details>
 </section>
 
+<script th:if="${guestInvoiceAction != null}" th:src="@{/js/recipient-id-type.js}" defer></script>
 <div class="print-bar"><button type="button" onclick="window.print()" th:text="${guestTicket == true} ? #{guest.ticket.print} : #{ticket.print}">Print</button></div>
 </body>
 </html>

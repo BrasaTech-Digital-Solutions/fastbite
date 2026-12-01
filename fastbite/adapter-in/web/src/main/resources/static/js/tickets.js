@@ -53,7 +53,8 @@ async function post(url, body) {
 
 function invoiceDetails(idPrefix) {
   const value = id => document.getElementById(`${idPrefix}-${id}`).value.trim();
-  return { taxId: value('taxId'), country: value('country'), name: value('name'), address: value('address') };
+  return { taxId: value('taxId'), country: value('country'), name: value('name'), address: value('address'),
+    idType: value('idType') || null };
 }
 
 function done(template, ticket) {

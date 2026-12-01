@@ -25,6 +25,14 @@
             <option value="US">US · United States</option>
         </select>
     </div>
+    <!-- Foreign customers only (AEAT list L7): recipient-id-type.js shows it and preselects 02 for EU countries -->
+    <div class="counter-invoice-line" data-recipient-id-type-field hidden>
+        <label class="counter-field-label" th:for="${prefix + '-idType'}" th:text="#{recipient.idType.label}">Document type</label>
+        <select class="counter-field" th:id="${prefix + '-idType'}" data-recipient-id-type
+                th:attr="data-country-field=${prefix + '-country'}">
+            <th:block th:replace="~{fastfood/fragments/invoice-fields :: idTypeOptions(null)}"></th:block>
+        </select>
+    </div>
     <div class="counter-invoice-line">
         <label class="counter-field-label" th:for="${prefix + '-name'}" th:text="#{tickets.customer.name}">Name or company</label>
         <input type="text" class="counter-field" th:id="${prefix + '-name'}" maxlength="120" autocomplete="organization">
@@ -34,5 +42,12 @@
         <input type="text" class="counter-field" th:id="${prefix + '-address'}" maxlength="200" autocomplete="street-address">
     </div>
 </div>
+
+<!-- The document types of a foreign customer (AEAT list L7), with the one already chosen selected -->
+<th:block th:fragment="idTypeOptions(selected)">
+    <option value="" th:text="#{recipient.idType.choose}">Choose the document</option>
+    <option th:each="code : ${ {'02', '03', '04', '05', '06', '07'} }" th:value="${code}"
+            th:selected="${selected == code}" th:text="${#messages.msg('recipient.idType.' + code)}">EU VAT number</option>
+</th:block>
 </body>
 </html>

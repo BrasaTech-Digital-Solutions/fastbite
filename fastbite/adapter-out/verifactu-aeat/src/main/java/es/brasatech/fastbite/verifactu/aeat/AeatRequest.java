@@ -15,7 +15,6 @@ import java.io.StringWriter;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.List;
-import java.util.Set;
 
 /**
  * The SOAP message that sends billing records to the AEAT (RegFactuSistemaFacturacion), as the
@@ -30,10 +29,6 @@ final class AeatRequest {
     static final String LR = BASE + "SuministroLR.xsd";
     /** SuministroInformacion.xsd: everything inside them. */
     static final String SF = BASE + "SuministroInformacion.xsd";
-
-    /** Countries whose customers are identified by their EU VAT number (IDType 02). */
-    private static final Set<String> EU = Set.of("AT", "BE", "BG", "CY", "CZ", "DE", "DK", "EE", "FI", "FR", "GR",
-            "HR", "HU", "IE", "IT", "LT", "LU", "LV", "MT", "NL", "PL", "PT", "RO", "SE", "SI", "SK", "XI");
 
     private static final BigDecimal MACRODATO = new BigDecimal("100000000");
 
@@ -204,13 +199,13 @@ final class AeatRequest {
     private static void recipient(XMLStreamWriter xml, TicketRecipient recipient) throws XMLStreamException {
         xml.writeStartElement(SF, "IDDestinatario");
         text(xml, "NombreRazon", max(recipient.name(), 120));
-        if ("ES".equals(recipient.country())) {
+        if (recipient.spanish()) {
             text(xml, "NIF", recipient.taxId());
         } else {
             xml.writeStartElement(SF, "IDOtro");
             text(xml, "CodigoPais", recipient.country());
-            // 02: EU VAT number; 04: an official identity document of another country
-            text(xml, "IDType", EU.contains(recipient.country()) ? "02" : "04");
+            // The customer's document (AEAT list L7); tickets from before it was recorded keep 02 (EU) or 04
+            text(xml, "IDType", recipient.idTypeCode());
             text(xml, "ID", max(recipient.taxId(), 20));
             xml.writeEndElement();
         }

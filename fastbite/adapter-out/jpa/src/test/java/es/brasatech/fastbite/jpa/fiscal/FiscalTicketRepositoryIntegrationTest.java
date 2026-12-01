@@ -5,6 +5,7 @@ import es.brasatech.fastbite.domain.fiscal.FiscalTicket;
 import es.brasatech.fastbite.domain.fiscal.PaymentMethod;
 import es.brasatech.fastbite.domain.fiscal.TicketKind;
 import es.brasatech.fastbite.domain.fiscal.TicketLine;
+import es.brasatech.fastbite.domain.fiscal.RecipientIdType;
 import es.brasatech.fastbite.domain.fiscal.TicketRecipient;
 import es.brasatech.fastbite.domain.fiscal.VatBreakdown;
 import es.brasatech.fastbite.domain.tenant.TenantContext;
@@ -33,6 +34,7 @@ class FiscalTicketRepositoryIntegrationTest {
     @Autowired FiscalTicketRepository tickets;
     @Autowired TenantProvisionerAdapter provisioner;
     @Autowired TransactionTemplate transactions;
+    @Autowired javax.sql.DataSource dataSource;
 
     @AfterEach void clear() { TenantContext.clear(); }
 
@@ -115,6 +117,46 @@ class FiscalTicketRepositoryIntegrationTest {
         assertThat(read.issuedOn()).isEqualTo(java.time.LocalDate.of(2026, 10, 9));
         assertThat(in(tenant, () -> tickets.findSaleByOrderId("order-1"))).map(FiscalTicket::id).hasValue(issued.id());
         assertThat(in(tenant, tickets::anyRealTicket)).isTrue();
+    }
+
+    private static FiscalTicket invoiceTo(TicketRecipient recipient, int number, String orderId) {
+        FiscalTicket t = ticket(TicketKind.FULL, number, orderId, null);
+        return new FiscalTicket(t.id(), t.kind(), t.series(), t.number(), t.fullNumber(), t.training(), t.issuedAt(),
+                t.issuedBy(), t.issuer(), recipient, t.lines(), t.discount(), t.total(), t.vat(), t.tip(),
+                t.paymentMethod(), t.cashReceived(), t.change(), t.corrects(), t.orderIds(), t.orderNumbers(),
+                t.tableName(), t.paymentReference());
+    }
+
+    private String storedIdType(String tenant, String ticketId) {
+        return new org.springframework.jdbc.core.JdbcTemplate(dataSource).queryForObject(
+                "SELECT recipient_id_type FROM tenant_" + tenant + ".fiscal_tickets WHERE id = ?", String.class, ticketId);
+    }
+
+    @Test
+    void aForeignCustomersDocumentTypeIsStoredAndReadBack() {
+        String tenant = tenant();
+        FiscalTicket passport = invoiceTo(new TicketRecipient("X1234567", "US", "John Smith", null,
+                RecipientIdType.PASSPORT), 1, "order-1");
+        FiscalTicket eu = invoiceTo(new TicketRecipient("FR12345678901", "FR", "Café de Paris SARL", null), 2, "order-2");
+        FiscalTicket spanish = invoiceTo(new TicketRecipient("B12345674", "ES", "Acme SL", null), 3, "order-3");
+        // As a ticket from before V56 reads: a non-EU customer without a type
+        FiscalTicket legacy = invoiceTo(new TicketRecipient("A9876543", "CH", "Hans Muster", null), 4, "order-4");
+        for (FiscalTicket ticket : List.of(passport, eu, spanish, legacy)) {
+            in(tenant, () -> tickets.add(ticket));
+        }
+
+        assertThat(storedIdType(tenant, passport.id())).isEqualTo("03");
+        assertThat(storedIdType(tenant, eu.id())).isEqualTo("02");
+        assertThat(storedIdType(tenant, spanish.id())).isNull();
+        assertThat(storedIdType(tenant, legacy.id())).isNull();
+        assertThat(in(tenant, () -> tickets.findById(passport.id())).orElseThrow().recipient())
+                .isEqualTo(passport.recipient());
+        assertThat(in(tenant, () -> tickets.findById(eu.id())).orElseThrow().recipient().idType())
+                .isEqualTo(RecipientIdType.VAT_NUMBER);
+        assertThat(in(tenant, () -> tickets.findById(spanish.id())).orElseThrow().recipient().idType()).isNull();
+        TicketRecipient old = in(tenant, () -> tickets.findById(legacy.id())).orElseThrow().recipient();
+        assertThat(old.idType()).isNull();
+        assertThat(old.idTypeCode()).as("sent again as it always was").isEqualTo("04");
     }
 
     @Test

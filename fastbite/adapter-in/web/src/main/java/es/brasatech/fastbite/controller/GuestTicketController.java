@@ -105,7 +105,7 @@ public class GuestTicketController {
     public String requestInvoice(@PathVariable String ticketId, @RequestParam(name = "s", required = false) String signature,
             @RequestParam(required = false) String name, @RequestParam(required = false) String taxId,
             @RequestParam(required = false) String country, @RequestParam(required = false) String address,
-            HttpServletRequest request, HttpServletResponse response, Model model, Locale locale) {
+            @RequestParam(required = false) String idType, HttpServletRequest request, HttpServletResponse response, Model model, Locale locale) {
         privateHeaders(response);
         String tenant = TenantContext.getCurrentTenant();
         if (!signatures.valid(tenant, ticketId, signature) || tickets.findById(ticketId).isEmpty()) {
@@ -115,6 +115,7 @@ public class GuestTicketController {
         model.addAttribute("invoiceTaxId", taxId);
         model.addAttribute("invoiceCountry", country);
         model.addAttribute("invoiceAddress", address);
+        model.addAttribute("invoiceIdType", idType);
         if (!verifactuGate.mayIssueTickets(tenant)) {
             response.setStatus(HttpStatus.FORBIDDEN.value());
             model.addAttribute("invoiceError", messages.getMessage("guest.invoice.unavailable", null,
@@ -129,7 +130,7 @@ public class GuestTicketController {
             return ticket(ticketId, signature, request, response, model);
         }
         try {
-            FiscalTicket invoice = tickets.replace(ticketId, new InvoiceDetails(taxId, country, name, address).toRecipient(), "cliente online");
+            FiscalTicket invoice = tickets.replace(ticketId, new InvoiceDetails(taxId, country, name, address, idType).toRecipient(), "cliente online");
             Object attribute = request.getAttribute(TenantRoutingResolver.TENANT_URL_PREFIX);
             String prefix = attribute == null ? "" : attribute.toString();
             return "redirect:" + url(prefix, tenant, invoice.id());
@@ -145,6 +146,7 @@ public class GuestTicketController {
                 case "recipient.error.name" -> "name";
                 case "recipient.error.taxId", "recipient.error.taxIdInvalid" -> "taxId";
                 case "recipient.error.country" -> "country";
+                case "recipient.error.idType", "recipient.error.idTypeInvalid" -> "idType";
                 case "recipient.error.length" -> name != null && name.strip().length() > 120 ? "name" : "address";
                 default -> "form";
             };
