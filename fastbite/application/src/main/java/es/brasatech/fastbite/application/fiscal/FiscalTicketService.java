@@ -248,27 +248,32 @@ public class FiscalTicketService {
                 original.orderIds(), original.orderNumbers(), original.tableName(), issuedBy);
     }
 
-    /** The invoice that stands for a ticket: its latest customer correction, or the ticket itself. */
-    private FiscalTicket currentVersion(FiscalTicket ticket) {
-        FiscalTicket current = ticket;
-        for (Optional<FiscalTicket> next = tickets.findCorrection(current.id(), TicketKind.CUSTOMER_CORRECTION);
-                next.isPresent(); next = tickets.findCorrection(current.id(), TicketKind.CUSTOMER_CORRECTION)) {
+    /**
+     * Walks the customer-correction chain in strict oldest-to-newest order, locking each link
+     * before checking for the next one. Because every operation on a chain acquires locks only in
+     * that direction (never backwards), concurrent refunds and corrections cannot deadlock, and
+     * any correction that commits while this transaction waits on a lock is seen on the next step.
+     */
+    private FiscalTicket lockCurrentVersion(String ticketId) {
+        tickets.lock(ticketId);
+        FiscalTicket current = find(ticketId);
+        while (true) {
+            Optional<FiscalTicket> next = tickets.findCorrection(current.id(), TicketKind.CUSTOMER_CORRECTION);
+            if (next.isEmpty()) {
+                return current;
+            }
             current = next.get();
+            tickets.lock(current.id());
         }
-        return current;
     }
 
     /**
      * Refunds a ticket in full by issuing a rectifying ticket that reverses it, and marks its orders refunded.
      */
     public FiscalTicket refund(String ticketId, String reason, String issuedBy) {
-        tickets.lock(ticketId);
         // An invoice whose customer was corrected is refunded through its latest correction, so the
         // refund names the corrected customer and corrects the invoice that stands
-        FiscalTicket original = currentVersion(find(ticketId));
-        if (!original.id().equals(ticketId)) {
-            tickets.lock(original.id());
-        }
+        FiscalTicket original = lockCurrentVersion(ticketId);
         requireNotCancelled(original);
         if (original.kind() == TicketKind.RECTIFYING) {
             throw new LocalizedRejection("ticket.error.refundRefund", "A refund cannot be refunded");

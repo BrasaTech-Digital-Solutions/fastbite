@@ -1,6 +1,16 @@
 package es.brasatech.fastbite.jpa.fiscal;
 
+import es.brasatech.fastbite.application.fiscal.FiscalProfileService;
 import es.brasatech.fastbite.application.fiscal.FiscalTicketRepository;
+import es.brasatech.fastbite.application.fiscal.FiscalTicketService;
+import es.brasatech.fastbite.application.order.OrderService;
+import es.brasatech.fastbite.application.platform.PlatformEnvironment;
+import es.brasatech.fastbite.application.table.TableService;
+import es.brasatech.fastbite.application.verifactu.VerifactuAuthorizationGate;
+import es.brasatech.fastbite.application.verifactu.VerifactuAuthorizationService;
+import es.brasatech.fastbite.application.verifactu.VerifactuService;
+import es.brasatech.fastbite.domain.exception.LocalizedRejection;
+import es.brasatech.fastbite.domain.fiscal.FiscalProfile;
 import es.brasatech.fastbite.domain.fiscal.FiscalTicket;
 import es.brasatech.fastbite.domain.fiscal.PaymentMethod;
 import es.brasatech.fastbite.domain.fiscal.TicketKind;
@@ -18,15 +28,23 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
+import java.time.Clock;
+import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.time.ZoneId;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 @SpringBootTest(classes = TestConfig.class)
 class FiscalTicketRepositoryIntegrationTest {
@@ -247,5 +265,116 @@ class FiscalTicketRepositoryIntegrationTest {
         assertThat(in(tenant, () -> tickets.findSaleByOrderId("order-1"))).map(FiscalTicket::id).hasValue(again.id());
         assertThatThrownBy(() -> in(tenant, () -> { tickets.cancel(cancellation); return null; }))
                 .as("cancelled once only").isInstanceOf(RuntimeException.class);
+    }
+
+    private FiscalTicketService ticketService() {
+        FiscalProfileService profiles = mock(FiscalProfileService.class);
+        when(profiles.get()).thenReturn(new FiscalProfile("Ana García López", "Kebab House", "12345678Z",
+                "Calle Mayor 12", "28013", "Madrid", "Madrid", null, null, "KH", new BigDecimal("10")));
+        PlatformEnvironment sandbox = new PlatformEnvironment("sandbox");
+        VerifactuAuthorizationGate gate = new VerifactuAuthorizationGate(sandbox, profiles,
+                mock(VerifactuAuthorizationService.class));
+        return new FiscalTicketService(mock(OrderService.class), tickets, profiles, sandbox, mock(TableService.class),
+                mock(VerifactuService.class), gate,
+                Clock.fixed(Instant.parse("2026-10-09T11:00:00Z"), ZoneId.of("Europe/Madrid")));
+    }
+
+    @Test
+    void concurrentRefundAndRecipientCorrectionNeverRefundSupersededVersionOrDoubleRefund() throws Exception {
+        String tenant = tenant();
+        FiscalTicketService service = ticketService();
+        FiscalTicket full = in(tenant, () -> tickets.add(ticket(TicketKind.FULL, 1, "race-order", null)));
+        FiscalTicket first = in(tenant, () -> service.correctRecipient(full.id(),
+                new TicketRecipient("B09767898", "ES", "Halfway SL", "Calle Real 1"), "WRONG_TAX_ID", null, "manager"));
+        TicketRecipient finalCustomer = new TicketRecipient("B09767898", "ES", "Final SL", "Calle Real 1");
+
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            Future<FiscalTicket> refundFuture = pool.submit(() -> {
+                ready.countDown();
+                start.await(5, TimeUnit.SECONDS);
+                return in(tenant, () -> service.refund(full.id(), "Wrong dish", "manager"));
+            });
+            Future<Object> correctFuture = pool.submit(() -> {
+                ready.countDown();
+                start.await(5, TimeUnit.SECONDS);
+                try {
+                    return in(tenant, () -> service.correctRecipient(first.id(), finalCustomer,
+                            "WRONG_CUSTOMER", null, "manager"));
+                } catch (LocalizedRejection rejection) {
+                    return rejection;
+                }
+            });
+            assertThat(ready.await(5, TimeUnit.SECONDS)).isTrue();
+            start.countDown();
+
+            FiscalTicket refund = refundFuture.get(15, TimeUnit.SECONDS);
+            Object correctionOutcome = correctFuture.get(15, TimeUnit.SECONDS);
+
+            if (correctionOutcome instanceof FiscalTicket second) {
+                assertThat(refund.corrects().ticketId())
+                        .as("if correction won first, refund must target the new latest correction")
+                        .isEqualTo(second.id());
+                assertThat(refund.recipient()).isEqualTo(finalCustomer);
+            } else {
+                assertThat(correctionOutcome).isInstanceOf(LocalizedRejection.class);
+                assertThat(((LocalizedRejection) correctionOutcome).key()).isEqualTo("ticket.error.alreadyRefunded");
+                assertThat(refund.corrects().ticketId()).isEqualTo(first.id());
+            }
+
+            List<FiscalTicket> all = in(tenant, tickets::findAll);
+            assertThat(all).filteredOn(t -> t.kind() == TicketKind.RECTIFYING).hasSize(1);
+            assertThat(in(tenant, () -> tickets.findCorrection(refund.corrects().ticketId(),
+                    TicketKind.CUSTOMER_CORRECTION)))
+                    .as("the refunded ticket is never superseded by a later correction")
+                    .isEmpty();
+        }
+    }
+
+    @Test
+    void concurrentRecipientCorrectionsNeverForkTheChain() throws Exception {
+        String tenant = tenant();
+        FiscalTicketService service = ticketService();
+        FiscalTicket full = in(tenant, () -> tickets.add(ticket(TicketKind.FULL, 1, "fork-order", null)));
+
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        Callable<Object> correctA = () -> {
+            ready.countDown();
+            start.await(5, TimeUnit.SECONDS);
+            try {
+                return in(tenant, () -> service.correctRecipient(full.id(),
+                        new TicketRecipient("B09767898", "ES", "Branch A SL", "Calle Real 1"),
+                        "WRONG_CUSTOMER", null, "manager"));
+            } catch (LocalizedRejection rejection) {
+                return rejection;
+            }
+        };
+        Callable<Object> correctB = () -> {
+            ready.countDown();
+            start.await(5, TimeUnit.SECONDS);
+            try {
+                return in(tenant, () -> service.correctRecipient(full.id(),
+                        new TicketRecipient("B09767898", "ES", "Branch B SL", "Calle Real 2"),
+                        "WRONG_CUSTOMER", null, "manager"));
+            } catch (LocalizedRejection rejection) {
+                return rejection;
+            }
+        };
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            Future<Object> f1 = pool.submit(correctA);
+            Future<Object> f2 = pool.submit(correctB);
+            assertThat(ready.await(5, TimeUnit.SECONDS)).isTrue();
+            start.countDown();
+
+            List<Object> outcomes = List.of(f1.get(15, TimeUnit.SECONDS), f2.get(15, TimeUnit.SECONDS));
+            assertThat(outcomes).filteredOn(FiscalTicket.class::isInstance).hasSize(1);
+            assertThat(outcomes).filteredOn(LocalizedRejection.class::isInstance)
+                    .extracting(o -> ((LocalizedRejection) o).key())
+                    .containsExactly("ticket.error.alreadyCorrected");
+            List<FiscalTicket> all = in(tenant, tickets::findAll);
+            assertThat(all).filteredOn(t -> t.kind() == TicketKind.CUSTOMER_CORRECTION).hasSize(1);
+        }
     }
 }

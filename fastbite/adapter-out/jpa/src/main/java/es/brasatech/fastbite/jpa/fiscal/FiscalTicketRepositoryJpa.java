@@ -13,7 +13,6 @@ import es.brasatech.fastbite.domain.fiscal.RecipientIdType;
 import es.brasatech.fastbite.domain.fiscal.TicketRecipient;
 import es.brasatech.fastbite.domain.fiscal.VatBreakdown;
 import jakarta.persistence.EntityManager;
-import jakarta.persistence.LockModeType;
 import jakarta.persistence.PersistenceContext;
 import org.hibernate.Session;
 import org.springframework.stereotype.Repository;
@@ -69,7 +68,10 @@ public class FiscalTicketRepositoryJpa implements FiscalTicketRepository {
 
     @Override
     public void lock(String id) {
-        entityManager.find(FiscalTicketEntity.class, id, LockModeType.PESSIMISTIC_WRITE);
+        // Native FOR UPDATE avoids Hibernate refusing PESSIMISTIC_WRITE on an @Immutable entity already in L1 cache
+        entityManager.createNativeQuery("SELECT id FROM fiscal_tickets WHERE id = :id FOR UPDATE")
+                .setParameter("id", id)
+                .getResultList();
     }
 
     @Override

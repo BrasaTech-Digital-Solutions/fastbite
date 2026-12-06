@@ -38,6 +38,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Consumer;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -54,6 +55,9 @@ class FiscalTicketServiceTest {
         final Map<String, Integer> series = new HashMap<>();
         final List<FiscalTicket> issued = new ArrayList<>();
         final Map<String, TicketCancellation> cancelled = new HashMap<>();
+        Consumer<String> onLock = id -> { };
+
+        @Override public void lock(String id) { onLock.accept(id); }
 
         public int nextNumber(String name) { return series.merge(name, 1, Integer::sum); }
         public FiscalTicket add(FiscalTicket ticket) { issued.add(ticket); return ticket; }
@@ -453,6 +457,35 @@ class FiscalTicketServiceTest {
         production.refund(corr2.id(), "Wrong dish", "manager");
 
         assertThatThrownBy(() -> production.refund(full2.id(), "Again on original", "manager"))
+                .isInstanceOf(LocalizedRejection.class).extracting(e -> ((LocalizedRejection) e).key())
+                .isEqualTo("ticket.error.alreadyRefunded");
+    }
+
+    @Test
+    void aRefundReResolvesCurrentVersionIfAnotherCorrectionCommitsWhileWaitingForTheLock() {
+        FiscalTicket full = production.settle(List.of(kebab.id()), FiscalTicketService.Payment.of(PaymentMethod.CARD, null),
+                new TicketRecipient("12345678Z", "ES", "Wrong SL", null), "carla");
+        FiscalTicket first = production.correctRecipient(full.id(),
+                new TicketRecipient("B12345674", "ES", "Halfway SL", null), "WRONG_TAX_ID", null, "manager");
+        TicketRecipient latest = new TicketRecipient("B12345674", "ES", "Final SL", null);
+
+        // Simulate a concurrent correctRecipient(first) committing while refund(full) waits on lock(first)
+        List<FiscalTicket> concurrent = new ArrayList<>();
+        tickets.onLock = id -> {
+            if (id.equals(first.id()) && concurrent.isEmpty()) {
+                tickets.onLock = ignored -> { };
+                concurrent.add(production.correctRecipient(first.id(), latest, "WRONG_CUSTOMER", null, "manager"));
+            }
+        };
+
+        FiscalTicket refund = production.refund(full.id(), "Wrong dish", "manager");
+
+        assertThat(concurrent).hasSize(1);
+        FiscalTicket second = concurrent.getFirst();
+        assertThat(refund.corrects().ticketId()).as("must refund the latest correction, not the superseded one")
+                .isEqualTo(second.id());
+        assertThat(refund.recipient()).isEqualTo(latest);
+        assertThatThrownBy(() -> production.refund(second.id(), "Again", "manager"))
                 .isInstanceOf(LocalizedRejection.class).extracting(e -> ((LocalizedRejection) e).key())
                 .isEqualTo("ticket.error.alreadyRefunded");
     }
