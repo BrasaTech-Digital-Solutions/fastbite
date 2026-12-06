@@ -70,4 +70,23 @@ class BrasatechInvoicePdfTest {
         assertThat(corrective).contains("(FACTURA RETIFICATIVA)".replace("RETI", "RECTI"), "Retifica a fatura FB-2026-000001",
                 "Devolução".substring(0, 4), "-49,00 \u0080", "Rectificación por diferencias");
     }
+
+    @Test
+    void testEnvironmentInvoicesCarryNoFiscalValidityLineInAllLanguagesAndProductionOmitsIt() {
+        BrasatechInvoicePdf pdf = new BrasatechInvoicePdf();
+        BrasatechInvoice testInvoice = invoice("F1",
+                new BrasatechInvoice.Party("12345678Z", "Bistro SL", "Madrid"), 4900, null);
+        assertThat(text(pdf.render(testInvoice, null, "es"))).contains("SIN VALIDEZ FISCAL \u0096 PRUEBAS");
+        assertThat(text(pdf.render(testInvoice, null, "en"))).contains("NO FISCAL VALIDITY \u0096 TEST");
+        assertThat(text(pdf.render(testInvoice, null, "pt"))).contains("SEM VALIDADE FISCAL \u0096 TESTES");
+
+        BrasatechInvoice prodInvoice = new BrasatechInvoice("inv-2", "in_2", "in_2", "F1", "FB-2026", 2, "FB-2026-000002",
+                OffsetDateTime.parse("2026-11-29T11:00:00+01:00"), "bistro", "alice", ISSUER,
+                new BrasatechInvoice.Party("12345678Z", "Bistro SL", "Madrid"), null,
+                "Suscripción FastBite - plan Restaurante",
+                LocalDate.parse("2026-11-29"), LocalDate.parse("2026-12-29"), 4050, 850, 4900,
+                new BigDecimal("21.00"), true, "EUR", null, false);
+        String prodEs = text(pdf.render(prodInvoice, null, "es"));
+        assertThat(prodEs).doesNotContain("SIN VALIDEZ FISCAL").doesNotContain("entorno de pruebas");
+    }
 }

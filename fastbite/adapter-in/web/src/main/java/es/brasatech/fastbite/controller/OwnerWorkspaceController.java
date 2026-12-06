@@ -520,7 +520,9 @@ public class OwnerWorkspaceController {
             Optional<String> oldNif = SpanishTaxId.parse(previous == null ? null : previous.taxId()).map(SpanishTaxId::value);
             String warning = null;
             if (!environment.sandbox() && newNif.isPresent() && !newNif.equals(oldNif)) {
-                if (verifactuAuthorizations == null || !verifactuAuthorizations.hasValidAuthorization(newNif.get())) {
+                if (verifactuAuthorizations == null
+                        || (!verifactuAuthorizations.hasValidAuthorization(newNif.get())
+                                && !verifactuAuthorizations.hasRehearsalAuthorization(newNif.get()))) {
                     warning = messages.getMessage("owner.legal.nif.authorization_needed", null,
                             "Business details saved. The VERI*FACTU authorisation for this NIF is not valid yet. Check or complete signing before issuing tickets.", locale);
                 } else if (!verifactuAuthorizations.isCollaborationActive()) {
@@ -1227,7 +1229,8 @@ public class OwnerWorkspaceController {
                     null, true, false, false, false, List.of());
         }
         VerifactuAuthorization auth = currentOpt.get();
-        if (auth.isCurrentlyValid()) {
+        if (auth.isCurrentlyValid()
+                || (verifactuAuthorizations.isRehearsalMode() && auth.isCurrentlyValidForRehearsal())) {
             List<String> affected = locationsSharingNif(ownerUsername, selectedTenantId, nif);
             if (environment.sandbox() || verifactuAuthorizations.isCollaborationActive()) {
                 return new VerifactuStepView(

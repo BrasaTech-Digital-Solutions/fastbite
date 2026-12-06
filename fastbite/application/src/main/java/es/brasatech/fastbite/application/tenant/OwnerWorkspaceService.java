@@ -129,7 +129,8 @@ public class OwnerWorkspaceService {
             boolean verifactuAuthorized = !environment.sandbox()
                     && fiscal.complete()
                     && verifactuAuthorizations != null
-                    && verifactuAuthorizations.hasValidAuthorization(fiscal.taxId());
+                    && (verifactuAuthorizations.hasValidAuthorization(fiscal.taxId())
+                            || verifactuAuthorizations.hasRehearsalAuthorization(fiscal.taxId()));
             boolean verifactuCollaborationActive = !environment.sandbox()
                     && verifactuAuthorizations != null
                     && verifactuAuthorizations.isCollaborationActive();

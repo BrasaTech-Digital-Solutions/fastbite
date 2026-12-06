@@ -928,6 +928,87 @@ class VerifactuAuthorizationServiceTest {
         verify(client, times(1)).createRequest(any(CreateRequestCommand.class), anyString());
     }
 
+    @Test
+    void rehearsalModeSignsTestRequestVerifiesNifDownloadsPdfsRecordsTestEnvironmentAndAllowsRevoke() {
+        properties.setApiToken("test-token");
+        properties.getVerifactu().setTemplateId("tpl-anexo-1");
+        properties.getVerifactu().setSignerRole("Representante");
+        properties.getVerifactu().getFields().setNif("fld_nif");
+
+        VerifactuAuthorizationService rehearsalService = new VerifactuAuthorizationService(
+                store, storage, client, properties,
+                new PlatformEnvironment("production"), Clock.fixed(NOW, ZoneOffset.UTC), true, false,
+                "BRASATECH DIGITAL SOLUTIONS, S.L.U.", "B09767898",
+                "Calle Ganaderos, 24, bajo, 03130 Santa Pola (Alicante), España");
+        assertThat(rehearsalService.isRehearsalMode()).isTrue();
+
+        when(store.findValidByNif("B09767898")).thenReturn(Optional.empty());
+        when(store.findActiveByNif("B09767898")).thenReturn(Optional.empty());
+        when(store.findLatestByNif("B09767898")).thenReturn(Optional.empty());
+        when(store.nextAttemptForNif("B09767898")).thenReturn(1);
+        when(client.getTemplate("tpl-anexo-1")).thenReturn(new DigitalSignTemplate(
+                "tpl-anexo-1", "Anexo I",
+                List.of(new TemplateSigner(0, "Representante", true, List.of())),
+                List.of(new TemplateField("fld_nif", "NIF", "TEXT", true, "NONE"))));
+        RequestSigner pendingSigner = new RequestSigner(
+                "Representante", "Ana Lopez", "ana@example.es", "es", "PENDING", null,
+                "https://sign.test/rehearsal-1", List.of(), "CERTIFICATE", "B09767898", "PENDING", null);
+        when(client.createRequest(any(CreateRequestCommand.class), eq("verifactu-B09767898-1")))
+                .thenReturn(new CreateRequestResult(
+                        new DigitalSignRequest("req-rehearsal-1", "IN_PROGRESS", "ext-1", "Anexo I",
+                                NOW, NOW.plusSeconds(3600), null, List.of(pendingSigner),
+                                new RequestDocuments(false, false), true),
+                        false));
+
+        StartSigningResult started = rehearsalService.startSigning(
+                completeProfile("B09767898"), "ana", "Ana Lopez", "ana@example.es", "es");
+        assertThat(started.outcome()).isEqualTo(StartSigningResult.Outcome.SIGNING_URL);
+        assertThat(started.signingUrl()).isEqualTo("https://sign.test/rehearsal-1");
+        assertThat(started.authorization().status()).isEqualTo(VerifactuAuthorizationStatus.IN_PROGRESS);
+
+        // Complete with test=true, matching certificate NIF, and both PDFs
+        VerifactuAuthorization inProgress = started.authorization();
+        when(store.recordWebhookEventIfNew(eq("evt-reh-1"), eq("request.completed"), eq("req-rehearsal-1"), any())).thenReturn(true);
+        when(store.findByDigitalSignRequestId("req-rehearsal-1")).thenReturn(Optional.of(inProgress));
+        RequestSigner signedSigner = new RequestSigner(
+                "Representante", "Ana Lopez", null, "es", "SIGNED", NOW, null, List.of(),
+                "CERTIFICATE", "B09767898", "READY",
+                Map.of("subject", "CN=ANA LOPEZ, OID.2.5.4.97=VATES-B09767898"));
+        when(client.getRequest(eq("req-rehearsal-1"), any())).thenReturn(new DigitalSignRequest(
+                "req-rehearsal-1", "COMPLETED", inProgress.id().toString(), "Anexo I",
+                NOW, NOW.plusSeconds(3600), NOW,
+                List.of(signedSigner),
+                new RequestDocuments(true, true), true));
+        when(client.downloadSignedDocument(eq("req-rehearsal-1"), any())).thenReturn("%PDF-signed".getBytes());
+        when(client.downloadEvidenceReport(eq("req-rehearsal-1"), any())).thenReturn("%PDF-evidence".getBytes());
+        when(storage.storeSignedPdf(eq("B09767898"), eq(inProgress.id()), any()))
+                .thenReturn(new StoredDocument("B09767898/signed.pdf", "a".repeat(64)));
+        when(storage.storeEvidencePdf(eq("B09767898"), eq(inProgress.id()), any()))
+                .thenReturn(new StoredDocument("B09767898/evidence.pdf", "b".repeat(64)));
+
+        WebhookOutcome outcome = rehearsalService.handleWebhook("evt-reh-1", "request.completed", "req-rehearsal-1");
+        assertThat(outcome).isEqualTo(WebhookOutcome.PROCESSED);
+
+        ArgumentCaptor<VerifactuAuthorization> updatedCaptor = ArgumentCaptor.forClass(VerifactuAuthorization.class);
+        verify(store).compareAndSet(updatedCaptor.capture());
+        VerifactuAuthorization completed = updatedCaptor.getValue();
+        assertThat(completed.status()).isEqualTo(VerifactuAuthorizationStatus.TEST_ENVIRONMENT);
+        assertThat(completed.failureReason()).isEqualTo("TEST_ENVIRONMENT");
+        assertThat(completed.validFrom()).isEqualTo(NOW);
+        assertThat(completed.hasStoredDocuments()).isTrue();
+        assertThat(completed.isCurrentlyValid()).isFalse();
+        assertThat(completed.isCurrentlyValidForRehearsal()).isTrue();
+        assertThat(completed.wasValidAt(NOW)).isFalse();
+
+        // Revoking a TEST_ENVIRONMENT row works in rehearsal mode and still never counts as valid for live AEAT
+        when(store.findLatestByNif("B09767898")).thenReturn(Optional.of(completed));
+        var revokeResult = rehearsalService.revoke("B09767898", "ana");
+        assertThat(revokeResult.outcome()).isEqualTo(VerifactuAuthorizationService.RevokeResult.Outcome.REVOKED);
+        assertThat(revokeResult.authorization().status()).isEqualTo(VerifactuAuthorizationStatus.REVOKED);
+        assertThat(revokeResult.authorization().failureReason()).isEqualTo("TEST_ENVIRONMENT");
+        assertThat(revokeResult.authorization().wasValidAt(NOW)).isFalse();
+    }
+
     private static FiscalProfile completeProfile(String nif) {
         return new FiscalProfile("Restaurante Prueba SL", "Prueba", nif,
                 "Calle Mayor 1", "28013", "Madrid", "Madrid", "600123456", "ana@example.es", "RP", new BigDecimal("10"));

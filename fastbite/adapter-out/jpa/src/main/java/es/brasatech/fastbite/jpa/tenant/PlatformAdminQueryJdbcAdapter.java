@@ -2,6 +2,8 @@ package es.brasatech.fastbite.jpa.tenant;
 
 import es.brasatech.fastbite.application.platform.PlatformAdminQueryPort;
 import es.brasatech.fastbite.domain.tenant.SubscriptionPlan;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import javax.sql.DataSource;
@@ -25,9 +27,18 @@ import static es.brasatech.fastbite.jpa.tenant.RegistrationJdbc.transaction;
 public class PlatformAdminQueryJdbcAdapter implements PlatformAdminQueryPort {
 
     private final DataSource source;
+    private final boolean verifactuProductionEnabled;
 
     public PlatformAdminQueryJdbcAdapter(DataSource source) {
+        this(source, true);
+    }
+
+    @Autowired
+    public PlatformAdminQueryJdbcAdapter(
+            DataSource source,
+            @Value("${fastbite.verifactu.aeat.production-enabled:false}") boolean verifactuProductionEnabled) {
         this.source = Objects.requireNonNull(source, "source");
+        this.verifactuProductionEnabled = verifactuProductionEnabled;
     }
 
     @Override
@@ -423,7 +434,7 @@ public class PlatformAdminQueryJdbcAdapter implements PlatformAdminQueryPort {
                             LEFT JOIN public.tenant_billing tb ON tb.tenant_id = tl.tenant_id
                             WHERE tb.closed_at IS NULL
                             """);
-                } else {
+                } else if (verifactuProductionEnabled) {
                     verifactuHolds = queryLong(c,
                             """
                             SELECT COUNT(*) FROM public.tenant_locations tl
@@ -433,6 +444,37 @@ public class PlatformAdminQueryJdbcAdapter implements PlatformAdminQueryPort {
                                   SELECT 1 FROM public.fiscal_issuers fi
                                   JOIN public.verifactu_authorizations va
                                     ON va.valid_nif = fi.tax_id AND va.status = 'VALID'
+                                  WHERE fi.tenant_id = tl.tenant_id
+                              )
+                            """);
+                } else {
+                    verifactuHolds = queryLong(c,
+                            """
+                            SELECT COUNT(*) FROM public.tenant_locations tl
+                            LEFT JOIN public.tenant_billing tb ON tb.tenant_id = tl.tenant_id
+                            WHERE tb.closed_at IS NULL
+                              AND NOT EXISTS (
+                                  SELECT 1 FROM public.fiscal_issuers fi
+                                  JOIN public.verifactu_authorizations va
+                                    ON va.nif = fi.tax_id
+                                   AND va.revoked_at IS NULL
+                                   AND va.valid_from IS NOT NULL
+                                   AND va.signed_pdf_path IS NOT NULL
+                                   AND va.signed_pdf_sha256 IS NOT NULL
+                                   AND va.evidence_pdf_path IS NOT NULL
+                                   AND va.evidence_pdf_sha256 IS NOT NULL
+                                   AND (
+                                       (va.valid_nif = fi.tax_id AND va.status = 'VALID')
+                                       OR (
+                                           va.status = 'TEST_ENVIRONMENT'
+                                           AND NOT EXISTS (
+                                               SELECT 1 FROM public.verifactu_authorizations newer
+                                               WHERE newer.nif = fi.tax_id
+                                                 AND (newer.created_at > va.created_at
+                                                      OR (newer.created_at = va.created_at AND newer.attempt > va.attempt))
+                                           )
+                                       )
+                                   )
                                   WHERE fi.tenant_id = tl.tenant_id
                               )
                             """);

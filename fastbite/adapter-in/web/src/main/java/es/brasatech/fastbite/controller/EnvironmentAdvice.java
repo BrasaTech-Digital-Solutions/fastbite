@@ -33,8 +33,12 @@ public class EnvironmentAdvice {
      * @param sandbox       pages of the sandbox
      * @param productionUrl where a linked sandbox sends people to production; null when standalone
      * @param practice      production with a sandbox its owners can enter
+     * @param rehearsal     production while AEAT production sending is off (J79 rehearsal mode)
      */
-    public record PlatformView(boolean sandbox, String productionUrl, boolean practice) {
+    public record PlatformView(boolean sandbox, String productionUrl, boolean practice, boolean rehearsal) {
+        public PlatformView(boolean sandbox, String productionUrl, boolean practice) {
+            this(sandbox, productionUrl, practice, false);
+        }
     }
 
     /**
@@ -71,7 +75,10 @@ public class EnvironmentAdvice {
             ObjectProvider<TenantLocationService> locationsProvider) {
         boolean sandbox = !"production".equalsIgnoreCase(configuration.getProperty("fastbite.environment", "sandbox").strip());
         String link = configuration.getProperty("fastbite.link.url", "").strip();
-        this.view = new PlatformView(sandbox, sandbox && !link.isEmpty() ? link : null, !sandbox && !link.isEmpty());
+        boolean productionEnabled = Boolean.parseBoolean(
+                configuration.getProperty("fastbite.verifactu.aeat.production-enabled", "false").strip());
+        boolean rehearsal = !sandbox && !productionEnabled;
+        this.view = new PlatformView(sandbox, sandbox && !link.isEmpty() ? link : null, !sandbox && !link.isEmpty(), rehearsal);
         this.gateProvider = gateProvider;
         this.locationsProvider = locationsProvider;
     }
@@ -79,6 +86,18 @@ public class EnvironmentAdvice {
     @ModelAttribute("platform")
     public PlatformView platform() {
         return view;
+    }
+
+    @ModelAttribute("rehearsalBanner")
+    public boolean rehearsalBanner(HttpServletRequest request) {
+        if (!view.rehearsal() || request == null || !"GET".equalsIgnoreCase(request.getMethod())) {
+            return false;
+        }
+        String uri = request.getRequestURI();
+        if (uri == null || uri.isBlank() || isExcludedPath(uri) || isNonHtmlAccept(request)) {
+            return false;
+        }
+        return uri.startsWith("/owner/") || isStaffPath(uri);
     }
 
     @ModelAttribute("verifactuBanner")

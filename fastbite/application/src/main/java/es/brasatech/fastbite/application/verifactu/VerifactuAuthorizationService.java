@@ -149,6 +149,7 @@ public class VerifactuAuthorizationService {
     private final PlatformEnvironment environment;
     private final Clock clock;
     private final boolean collaborationActive;
+    private final boolean verifactuProductionEnabled;
     private final String brasatechLegalName;
     private final String brasatechTaxId;
     private final String brasatechAddress;
@@ -166,9 +167,24 @@ public class VerifactuAuthorizationService {
             DigitalSignProperties digitalSignProperties,
             Clock clock) {
         this(store, documentStorage, digitalSignClient, digitalSignProperties,
-                new PlatformEnvironment("production"), clock, false,
+                new PlatformEnvironment("production"), clock, false, true,
                 "BRASATECH DIGITAL SOLUTIONS, S.L.U.", "B09767898",
                 "Calle Ganaderos, 24, bajo, 03130 Santa Pola (Alicante), España");
+    }
+
+    public VerifactuAuthorizationService(
+            VerifactuAuthorizationStore store,
+            VerifactuAuthorizationDocumentStorage documentStorage,
+            DigitalSignClient digitalSignClient,
+            DigitalSignProperties digitalSignProperties,
+            PlatformEnvironment environment,
+            Clock clock,
+            boolean collaborationActive,
+            String brasatechLegalName,
+            String brasatechTaxId,
+            String brasatechAddress) {
+        this(store, documentStorage, digitalSignClient, digitalSignProperties, environment, clock,
+                collaborationActive, true, brasatechLegalName, brasatechTaxId, brasatechAddress);
     }
 
     @Autowired
@@ -180,6 +196,7 @@ public class VerifactuAuthorizationService {
             PlatformEnvironment environment,
             Clock clock,
             @Value("${fastbite.verifactu.collaboration-active:false}") boolean collaborationActive,
+            @Value("${fastbite.verifactu.aeat.production-enabled:false}") boolean verifactuProductionEnabled,
             @Value("${fastbite.legal.company-name:BRASATECH DIGITAL SOLUTIONS, S.L.U.}") String brasatechLegalName,
             @Value("${fastbite.legal.tax-id:B09767898}") String brasatechTaxId,
             @Value("${fastbite.legal.address:Calle Ganaderos, 24, bajo, 03130 Santa Pola (Alicante), España}") String brasatechAddress) {
@@ -190,9 +207,15 @@ public class VerifactuAuthorizationService {
         this.environment = environment == null ? new PlatformEnvironment("production") : environment;
         this.clock = clock == null ? Clock.systemUTC() : clock;
         this.collaborationActive = collaborationActive;
+        this.verifactuProductionEnabled = verifactuProductionEnabled;
         this.brasatechLegalName = brasatechLegalName == null ? "" : brasatechLegalName.strip();
         this.brasatechTaxId = brasatechTaxId == null ? "" : brasatechTaxId.strip();
         this.brasatechAddress = brasatechAddress == null ? "" : brasatechAddress.strip();
+    }
+
+    /** True on production while AEAT production submission is off (J79 rehearsal mode). */
+    public boolean isRehearsalMode() {
+        return environment.production() && !verifactuProductionEnabled;
     }
 
     /** True only when Brasatech has enabled VERI*FACTU social collaboration ({@code VERIFACTU_COLLABORATION_ACTIVE=true}). */
@@ -211,9 +234,40 @@ public class VerifactuAuthorizationService {
         return normalized != null && store.hasValidAuthorization(normalized);
     }
 
+    /**
+     * True in J79 rehearsal mode ({@code production} with {@code production-enabled=false}) when
+     * the NIF's current authorisation is a complete, unrevoked {@code TEST_ENVIRONMENT} row with
+     * both PDFs stored.
+     */
+    public boolean hasRehearsalAuthorization(String nif) {
+        if (!isRehearsalMode()) {
+            return false;
+        }
+        return findCurrentForNif(nif)
+                .map(VerifactuAuthorization::isCurrentlyValidForRehearsal)
+                .orElse(false);
+    }
+
+    /**
+     * True when the NIF has a currently effective authorisation for the active mode: strictly
+     * {@code VALID} when AEAT production is enabled, or also a complete unrevoked
+     * {@code TEST_ENVIRONMENT} authorisation in J79 rehearsal mode.
+     */
+    public boolean hasEffectiveAuthorization(String nif) {
+        return hasValidAuthorization(nif) || hasRehearsalAuthorization(nif);
+    }
+
+    /** True when the given authorisation counts as currently valid in the active mode. */
+    public boolean isEffectiveForCurrentMode(VerifactuAuthorization auth) {
+        if (auth == null) {
+            return false;
+        }
+        return auth.isCurrentlyValid() || (isRehearsalMode() && auth.isCurrentlyValidForRehearsal());
+    }
+
     /** True when a production location with this NIF satisfies both VERI*FACTU authorisation and the platform switch. */
     public boolean isAuthorizedToOpen(String nif) {
-        return collaborationActive && hasValidAuthorization(nif);
+        return collaborationActive && hasEffectiveAuthorization(nif);
     }
 
     /** True when the NIF had a valid authorisation with both PDFs stored at {@code issuedAt}. */
@@ -244,11 +298,16 @@ public class VerifactuAuthorizationService {
         if (normalized == null || ownerUsername == null || ownerUsername.isBlank()) {
             return RevokeResult.notValid();
         }
-        Optional<VerifactuAuthorization> validOpt = store.findValidByNif(normalized);
-        if (validOpt.isEmpty() || !validOpt.get().isCurrentlyValid()) {
+        Optional<VerifactuAuthorization> currentOpt = store.findValidByNif(normalized)
+                .filter(VerifactuAuthorization::isCurrentlyValid);
+        if (currentOpt.isEmpty() && isRehearsalMode()) {
+            currentOpt = store.findLatestByNif(normalized)
+                    .filter(VerifactuAuthorization::isCurrentlyValidForRehearsal);
+        }
+        if (currentOpt.isEmpty()) {
             return RevokeResult.notValid();
         }
-        VerifactuAuthorization current = validOpt.get();
+        VerifactuAuthorization current = currentOpt.get();
         Instant now = clock.instant();
         VerifactuAuthorization revoked = current.withRevoked(now, truncate(ownerUsername.strip(), 160));
         UpdateResult result = store.compareAndSet(revoked);
@@ -347,6 +406,13 @@ public class VerifactuAuthorizationService {
         if (valid.isPresent() && valid.get().isCurrentlyValid()) {
             return StartSigningResult.alreadyValid(valid.get());
         }
+        if (isRehearsalMode()) {
+            Optional<VerifactuAuthorization> rehearsalValid = store.findLatestByNif(nif)
+                    .filter(VerifactuAuthorization::isCurrentlyValidForRehearsal);
+            if (rehearsalValid.isPresent()) {
+                return StartSigningResult.alreadyValid(rehearsalValid.get());
+            }
+        }
 
         if (!isSigningConfigured()) {
             log.warn("VERI*FACTU signing unavailable: Digital Sign API token or templateId is not configured");
@@ -373,7 +439,7 @@ public class VerifactuAuthorizationService {
             } else if (active.status() == VerifactuAuthorizationStatus.DOWNLOAD_FAILED) {
                 Optional<VerifactuAuthorization> refreshed = refreshForNif(nif);
                 if (refreshed.isPresent()) {
-                    if (refreshed.get().isCurrentlyValid()) {
+                    if (isEffectiveForCurrentMode(refreshed.get())) {
                         return StartSigningResult.alreadyValid(refreshed.get());
                     }
                     if (refreshed.get().status().isActive()) {
@@ -469,7 +535,7 @@ public class VerifactuAuthorizationService {
         }
 
         Instant now = clock.instant();
-        if (environment.production() && remoteRequest.test()) {
+        if (environment.production() && remoteRequest.test() && !isRehearsalMode()) {
             String remoteId = truncate(remoteRequest.id().strip(), 64);
             log.warn("Refusing Digital Sign test-environment request {} on create for VERI*FACTU authorisation {} (nif={})",
                     remoteId, authorizationId, maskNif(nif));
@@ -614,7 +680,7 @@ public class VerifactuAuthorizationService {
                 Optional<VerifactuAuthorization> synced = syncRequest(
                         active.digitalSignRequestId(), clock.instant().plus(WEBHOOK_BUDGET), false, false);
                 if (synced.isPresent()) {
-                    if (synced.get().isCurrentlyValid()) {
+                    if (isEffectiveForCurrentMode(synced.get())) {
                         return StartSigningResult.alreadyValid(synced.get());
                     }
                     if (synced.get().status().isTerminal()) {
@@ -892,7 +958,7 @@ public class VerifactuAuthorizationService {
         RequestSigner configuredSigner = findConfiguredSigner(remote.signers());
         String signerName = resolveSignerName(configuredSigner, current.signerName());
 
-        if (environment.production() && remote.test()) {
+        if (environment.production() && remote.test() && !isRehearsalMode()) {
             log.warn("Refusing Digital Sign test-environment request {} for VERI*FACTU authorisation {} (nif={}, remoteStatus={})",
                     current.digitalSignRequestId(), current.id(), maskNif(current.nif()), remoteStatus);
             VerifactuAuthorization candidate = current.withSync(
@@ -1240,15 +1306,20 @@ public class VerifactuAuthorizationService {
 
         Instant validTimestamp = clock.instant();
         Instant validFrom = current.validFrom() != null ? current.validFrom() : validTimestamp;
+        boolean rehearsalTestRequest = environment.production() && remote.test();
+        VerifactuAuthorizationStatus targetStatus = rehearsalTestRequest
+                ? VerifactuAuthorizationStatus.TEST_ENVIRONMENT
+                : VerifactuAuthorizationStatus.VALID;
+        String failureReason = rehearsalTestRequest ? "TEST_ENVIRONMENT" : null;
         return current.withSync(
-                VerifactuAuthorizationStatus.VALID,
+                targetStatus,
                 signerName,
                 matchedNif,
                 signedPath,
                 signedSha,
                 evidencePath,
                 evidenceSha,
-                null,
+                failureReason,
                 validFrom,
                 validTimestamp,
                 0);

@@ -18,6 +18,7 @@
     <a th:if="${guestCorrectionUrl != null}" th:href="${guestCorrectionUrl}" th:text="#{guest.ticket.correction}">View correction</a>
 </div>
 <div class="training" th:if="${ticket.training()}" th:text="#{ticket.training}">TRAINING TICKET — NOT VALID AS AN INVOICE</div>
+<div class="rehearsal-mark" th:if="${platform != null && platform.rehearsal() && !ticket.training()}" th:text="#{ticket.rehearsal}">NO FISCAL VALIDITY – TEST</div>
 
 <header class="center">
     <p class="trade" th:text="${issuer.displayName() ?: #messages.msg('ticket.missing')}">Kebab House</p>
@@ -152,10 +153,11 @@
     <div class="tax-qr-code" th:utext="${qrSvg}"></div>
     <p class="verifactu-mark">VERI*FACTU</p>
     <p class="muted" th:text="#{ticket.qr.legend}">Invoice verifiable at the AEAT website</p>
-    <p class="muted" th:if="${verifactu.training()}" th:text="#{ticket.qr.test}">AEAT test environment</p>
+    <p class="muted" th:if="${verifactu.training() || (platform != null && platform.rehearsal())}" th:text="#{ticket.qr.test}">AEAT test environment</p>
 </div>
 
 <div class="training" th:if="${ticket.training()}" th:text="#{ticket.training}">TRAINING TICKET — NOT VALID AS AN INVOICE</div>
+<div class="rehearsal-mark" th:if="${platform != null && platform.rehearsal() && !ticket.training()}" th:text="#{ticket.rehearsal}">NO FISCAL VALIDITY – TEST</div>
 
 <footer class="footer">
     <p th:if="${guestTicket != true && ticket.issuedBy() != null && ticket.issuedBy() != 'online'}" th:text="#{ticket.served.by(${ticket.issuedBy()})}">Served by ana</p>

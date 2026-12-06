@@ -9,6 +9,7 @@
 </head>
 <body class="paper">
 <div th:replace="~{fastfood/fragments/environment :: banner}"></div>
+<div class="rehearsal-mark" th:if="${platform != null && platform.rehearsal()}" th:text="#{ticket.rehearsal}">NO FISCAL VALIDITY – TEST</div>
 
 <header class="center">
     <p class="trade" th:text="${profile.displayName() ?: #messages.msg('ticket.missing')}">Kebab House</p>
@@ -67,6 +68,8 @@
 </div>
 
 <hr class="rule">
+
+<div class="rehearsal-mark" th:if="${platform != null && platform.rehearsal()}" th:text="#{ticket.rehearsal}">NO FISCAL VALIDITY – TEST</div>
 
 <footer class="footer">
     <p th:text="#{ticket.proforma.note}">Your invoice is printed when you pay.</p>

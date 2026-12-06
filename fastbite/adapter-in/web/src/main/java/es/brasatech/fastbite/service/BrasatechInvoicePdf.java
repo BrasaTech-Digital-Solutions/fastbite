@@ -40,7 +40,8 @@ public class BrasatechInvoicePdf implements BrasatechInvoicePdfRenderer {
                     Map.entry("paid", "Pagado con tarjeta a través de Stripe. Referencia"),
                     Map.entry("qr", "QR tributario"),
                     Map.entry("verifiable", "Factura verificable en la sede electrónica de la AEAT"),
-                    Map.entry("test", "Registro enviado al entorno de pruebas de la AEAT")),
+                    Map.entry("test", "Registro enviado al entorno de pruebas de la AEAT"),
+                    Map.entry("noFiscal", "SIN VALIDEZ FISCAL – PRUEBAS")),
             "en", Map.ofEntries(
                     Map.entry("number", "Number"), Map.entry("date", "Issue date"),
                     Map.entry("issuer", "Issuer"), Map.entry("recipient", "Recipient"),
@@ -52,7 +53,8 @@ public class BrasatechInvoicePdf implements BrasatechInvoicePdfRenderer {
                     Map.entry("paid", "Paid by card through Stripe. Reference"),
                     Map.entry("qr", "Tax QR code"),
                     Map.entry("verifiable", "Factura verificable en la sede electrónica de la AEAT"),
-                    Map.entry("test", "Record sent to the AEAT test environment")),
+                    Map.entry("test", "Record sent to the AEAT test environment"),
+                    Map.entry("noFiscal", "NO FISCAL VALIDITY – TEST")),
             "pt", Map.ofEntries(
                     Map.entry("number", "Número"), Map.entry("date", "Data de emissão"),
                     Map.entry("issuer", "Emitente"), Map.entry("recipient", "Destinatário"),
@@ -64,13 +66,19 @@ public class BrasatechInvoicePdf implements BrasatechInvoicePdfRenderer {
                     Map.entry("paid", "Pago com cartão através da Stripe. Referência"),
                     Map.entry("qr", "QR tributário"),
                     Map.entry("verifiable", "Factura verificable en la sede electrónica de la AEAT"),
-                    Map.entry("test", "Registo enviado para o ambiente de testes da AEAT")));
+                    Map.entry("test", "Registo enviado para o ambiente de testes da AEAT"),
+                    Map.entry("noFiscal", "SEM VALIDADE FISCAL – TESTES")));
 
     @Override
     public byte[] render(BrasatechInvoice invoice, String qrUrl, String language) {
         Map<String, String> l = LABELS.getOrDefault(language == null ? "es" : language, LABELS.get("es"));
         Page page = new Page();
         float y = HEIGHT - MARGIN;
+
+        if (invoice.testEnvironment()) {
+            page.text(MARGIN, y, 11, true, l.get("noFiscal"));
+            y -= 18;
+        }
 
         String title = switch (invoice.invoiceType()) {
             case BrasatechInvoice.SIMPLIFIED -> "FACTURA SIMPLIFICADA";

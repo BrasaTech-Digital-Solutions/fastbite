@@ -4,6 +4,8 @@ import com.sun.net.httpserver.HttpServer;
 import es.brasatech.fastbite.application.verifactu.VerifactuSubmitter;
 import es.brasatech.fastbite.domain.fiscal.FiscalTicket;
 import es.brasatech.fastbite.domain.fiscal.TicketKind;
+import es.brasatech.fastbite.domain.verifactu.VerifactuAuthorization;
+import es.brasatech.fastbite.domain.verifactu.VerifactuAuthorizationStatus;
 import es.brasatech.fastbite.domain.verifactu.VerifactuRecord;
 import es.brasatech.fastbite.domain.verifactu.VerifactuStatus;
 import org.junit.jupiter.api.AfterEach;
@@ -21,6 +23,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 import java.util.function.BiPredicate;
 
 import static es.brasatech.fastbite.verifactu.aeat.AeatFixtures.SYSTEM;
@@ -273,5 +276,38 @@ class AeatVerifactuSubmitterTest {
         assertThatThrownBy(() -> submitter.submit(SYSTEM, AeatFixtures.INSTALLATION, AeatFixtures.chain().subList(0, 1), false))
                 .hasMessageContaining("4102").hasMessageContaining("HTTP 500");
         assertThat(submitter.submit(SYSTEM, AeatFixtures.INSTALLATION, AeatFixtures.chain().subList(0, 1), false)).as("not resent at once").isEmpty();
+    }
+
+    @Test
+    void testEnvironmentAuthorisationIsNeverSentToProductionHostEvenWhenProductionEnabled() {
+        var first = AeatFixtures.chain().get(0);
+        Instant issuedAt = first.ticket().issuedAt().toInstant();
+        Instant validFrom = issuedAt.minusSeconds(60);
+        VerifactuAuthorization testEnvAuth = new VerifactuAuthorization(
+                UUID.randomUUID(), first.record().issuerNif(), "Kebab House SL",
+                VerifactuAuthorizationStatus.TEST_ENVIRONMENT, "req-test-1", "verifactu-test-1", 1,
+                "tpl-1", "Ana", first.record().issuerNif(),
+                "signed.pdf", "a".repeat(64), "evidence.pdf", "b".repeat(64),
+                "TEST_ENVIRONMENT", "ana", validFrom, validFrom, validFrom, null, validFrom, 1);
+        VerifactuAuthorization revokedTestEnvAuth = testEnvAuth.withRevoked(issuedAt.plusSeconds(60), "ana");
+        BiPredicate<String, Instant> authorizedAt = (nif, at) ->
+                (testEnvAuth.nif().equals(nif) && testEnvAuth.wasValidAt(at))
+                        || (revokedTestEnvAuth.nif().equals(nif) && revokedTestEnvAuth.wasValidAt(at));
+
+        answer = AeatResponseTest.answer("Correcto", "60",
+                AeatResponseTest.line(first.record().invoiceNumber(), "Correcto", null, null));
+
+        // Even when productionEnabled=true, a TEST_ENVIRONMENT location's record is NEVER sent to /production
+        var prodResults = submitter(true, Set.of(), authorizedAt)
+                .submit(SYSTEM, AeatFixtures.INSTALLATION, List.of(first), true);
+        assertThat(prodResults).isEmpty();
+        assertThat(requests).isEmpty();
+        assertThat(paths).isEmpty();
+
+        // While productionEnabled=false, sending to the AEAT test host (/test) succeeds
+        var testResults = submitter(false, Set.of(), authorizedAt)
+                .submit(SYSTEM, AeatFixtures.INSTALLATION, List.of(first), false);
+        assertThat(testResults).hasSize(1);
+        assertThat(paths).containsExactly("/test");
     }
 }

@@ -167,12 +167,27 @@ public record VerifactuAuthorization(
                 && hasStoredDocuments();
     }
 
+    /** True when this authorisation is a complete, unrevoked TEST_ENVIRONMENT authorisation with both PDFs stored. */
+    public boolean isCurrentlyValidForRehearsal() {
+        return status == VerifactuAuthorizationStatus.TEST_ENVIRONMENT
+                && validFrom != null
+                && revokedAt == null
+                && hasStoredDocuments();
+    }
+
+    /** True when this authorisation originated from Digital Sign's test environment (even if later revoked). */
+    public boolean isTestEnvironmentOrigin() {
+        return status == VerifactuAuthorizationStatus.TEST_ENVIRONMENT
+                || "TEST_ENVIRONMENT".equals(failureReason);
+    }
+
     /**
      * True when this authorisation was valid at {@code issuedAt}:
      * {@code validFrom <= issuedAt && (revokedAt == null || issuedAt < revokedAt)} with both PDFs stored.
+     * Authorisations originating from Digital Sign's test environment never count as valid for live AEAT submission.
      */
     public boolean wasValidAt(Instant issuedAt) {
-        if (issuedAt == null || validFrom == null || !hasStoredDocuments()) {
+        if (issuedAt == null || validFrom == null || !hasStoredDocuments() || isTestEnvironmentOrigin()) {
             return false;
         }
         return !issuedAt.isBefore(validFrom) && (revokedAt == null || issuedAt.isBefore(revokedAt));
@@ -258,6 +273,7 @@ public record VerifactuAuthorization(
         if (revoker == null || revoker.isBlank()) {
             throw new IllegalArgumentException("revoker must not be blank");
         }
+        String preservedReason = isTestEnvironmentOrigin() ? "TEST_ENVIRONMENT" : null;
         return new VerifactuAuthorization(
                 id,
                 nif,
@@ -273,7 +289,7 @@ public record VerifactuAuthorization(
                 signedPdfSha256,
                 evidencePdfPath,
                 evidencePdfSha256,
-                null,
+                preservedReason,
                 createdBy,
                 createdAt,
                 revokedTimestamp,

@@ -254,6 +254,7 @@ public class VerifactuAuthorizationJdbcAdapter implements VerifactuAuthorization
                 FROM public.verifactu_authorizations
                 WHERE nif = ?
                   AND status IN ('VALID', 'REVOKED')
+                  AND (failure_reason IS NULL OR failure_reason <> 'TEST_ENVIRONMENT')
                   AND valid_from IS NOT NULL
                   AND valid_from <= ?
                   AND (revoked_at IS NULL OR ? < revoked_at)

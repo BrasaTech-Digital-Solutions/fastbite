@@ -23,6 +23,18 @@
         })();
     </script>
 </div>
+<!--/* Production rehearsal mode banner: shown on owner, staff and admin pages while AEAT production is off */-->
+<div th:if="${platform != null && platform.rehearsal() && rehearsalBanner == true}"
+     class="fb-rehearsal-banner"
+     role="status">
+    <style>
+        .fb-rehearsal-banner{position:sticky;top:0;z-index:1950;display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:.25rem .75rem;
+            padding:.5rem 1rem;font:700 13px/1.35 system-ui,-apple-system,"Segoe UI",sans-serif;text-align:center;
+            color:var(--fb-rehearsal-ink,#5c1d0c);background:var(--fb-rehearsal-bg,#fde8d8);border-bottom:2px solid var(--fb-rehearsal-border,var(--orange,#d64d2d))}
+        @media print{.fb-rehearsal-banner{display:none}}
+    </style>
+    <span class="fb-rehearsal-banner__text" th:text="#{rehearsal.banner.text}">TEST MODE – tickets have no fiscal validity</span>
+</div>
 <!--/* Production VERI*FACTU hold banner: shown when the location cannot issue tickets yet */-->
 <div th:if="${platform != null && !platform.sandbox() && verifactuBanner != null}"
      th:class="${'fb-verifactu-banner fb-verifactu-banner--' + verifactuBanner.audience()}"

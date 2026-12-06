@@ -273,6 +273,7 @@
 .workspace-location-card small,.workspace-location-card a{font-size:12px;color:#58655e}
 .workspace-practice{margin-top:auto;background:#f3d88b;color:#1c3029}
 .workspace-environment{border-radius:99px;padding:8px 12px;background:#edf3e9;color:#375e47;font-size:12px;font-weight:700}
+.workspace-environment--rehearsal{background:var(--fb-rehearsal-bg,#fde8d8);color:var(--fb-rehearsal-ink,#5c1d0c);border:1px solid var(--fb-rehearsal-border,var(--orange,#d64d2d))}
 .workspace-mobile-back,.workspace-mobile-tabs{display:none}
 .workspace :focus-visible{outline:3px solid #d64d2d;outline-offset:3px}
 .workspace .quiet-button,.workspace a.text-link{min-height:44px}

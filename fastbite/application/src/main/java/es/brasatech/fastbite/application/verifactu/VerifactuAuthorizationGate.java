@@ -6,6 +6,8 @@ import es.brasatech.fastbite.domain.fiscal.FiscalProfile;
 import es.brasatech.fastbite.domain.fiscal.SpanishTaxId;
 import es.brasatech.fastbite.domain.tenant.TenantContext;
 import es.brasatech.fastbite.domain.verifactu.VerifactuAuthorization;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.util.Objects;
@@ -15,10 +17,11 @@ import java.util.Optional;
  * Single server-side gate deciding whether a location may issue tickets/invoices now.
  *
  * <p>In sandbox deployments every location may issue training tickets. In production deployments,
- * there is no bypass of any kind: a location may issue tickets only when
- * {@code fastbite.verifactu.collaboration-active} is {@code true}, its fiscal profile has a valid
- * Spanish NIF, and {@code public.verifactu_authorizations} holds a currently {@code VALID}
- * authorisation for that NIF with both PDFs stored.
+ * a location may issue tickets only when {@code fastbite.verifactu.collaboration-active} is
+ * {@code true}, its fiscal profile has a valid Spanish NIF, and {@code public.verifactu_authorizations}
+ * holds a currently {@code VALID} authorisation for that NIF with both PDFs stored (or, in J79
+ * rehearsal mode while {@code fastbite.verifactu.aeat.production-enabled} is {@code false}, a
+ * complete unrevoked {@code TEST_ENVIRONMENT} authorisation with both PDFs stored).
  */
 @Service
 public class VerifactuAuthorizationGate {
@@ -43,14 +46,30 @@ public class VerifactuAuthorizationGate {
     private final PlatformEnvironment environment;
     private final FiscalProfileService fiscalProfiles;
     private final VerifactuAuthorizationService authorizations;
+    private final boolean verifactuProductionEnabled;
 
     public VerifactuAuthorizationGate(
             PlatformEnvironment environment,
             FiscalProfileService fiscalProfiles,
             VerifactuAuthorizationService authorizations) {
+        this(environment, fiscalProfiles, authorizations, true);
+    }
+
+    @Autowired
+    public VerifactuAuthorizationGate(
+            PlatformEnvironment environment,
+            FiscalProfileService fiscalProfiles,
+            VerifactuAuthorizationService authorizations,
+            @Value("${fastbite.verifactu.aeat.production-enabled:false}") boolean verifactuProductionEnabled) {
         this.environment = Objects.requireNonNull(environment, "environment");
         this.fiscalProfiles = Objects.requireNonNull(fiscalProfiles, "fiscalProfiles");
         this.authorizations = Objects.requireNonNull(authorizations, "authorizations");
+        this.verifactuProductionEnabled = verifactuProductionEnabled;
+    }
+
+    /** True on production while AEAT production submission is off (J79 rehearsal mode). */
+    public boolean isRehearsalMode() {
+        return environment.production() && !verifactuProductionEnabled;
     }
 
     /** True only when the given tenant may issue tickets/invoices right now. */
@@ -112,6 +131,12 @@ public class VerifactuAuthorizationGate {
                     : HoldReason.SIGNING_UNAVAILABLE);
         }
         VerifactuAuthorization auth = currentOpt.get();
+        if (isRehearsalMode() && auth.isCurrentlyValidForRehearsal()) {
+            if (!authorizations.isCollaborationActive()) {
+                return Optional.of(HoldReason.COLLABORATION_INACTIVE);
+            }
+            return Optional.empty();
+        }
         return Optional.of(switch (auth.status()) {
             case IN_PROGRESS -> HoldReason.IN_PROGRESS;
             case DOWNLOAD_FAILED -> HoldReason.DOWNLOAD_FAILED;

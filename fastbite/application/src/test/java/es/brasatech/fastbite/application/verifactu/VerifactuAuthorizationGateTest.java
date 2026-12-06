@@ -13,6 +13,7 @@ import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -195,5 +196,82 @@ class VerifactuAuthorizationGateTest {
         assertThat(gate.holdReason("bistro-south")).contains(HoldReason.REVOKED);
         assertThat(authorizations.wasAuthorizedAt("B09767898", Instant.parse("2026-11-20T11:00:00Z"))).isTrue();
         assertThat(authorizations.wasAuthorizedAt("B09767898", revokedAt)).isFalse();
+    }
+
+    @Test
+    void rehearsalModeOpensCompleteTestEnvironmentAuthorisationAndHoldsWhenProductionEnabled() {
+        when(authorizations.isCollaborationActive()).thenReturn(true);
+        when(authorizations.hasValidAuthorization("B09767898")).thenReturn(false);
+        Instant now = Instant.parse("2026-12-06T10:00:00Z");
+        VerifactuAuthorization completeTestEnv = new VerifactuAuthorization(
+                UUID.randomUUID(), "B09767898", "Kebab House SL", VerifactuAuthorizationStatus.TEST_ENVIRONMENT,
+                "req-test-ok", "verifactu-B09767898-1", 1, "tpl-1", "Ana", "B09767898",
+                "B09767898/signed.pdf", "a".repeat(64), "B09767898/evidence.pdf", "b".repeat(64),
+                "TEST_ENVIRONMENT", "ana", now, now, now, null, now, 1);
+        when(authorizations.findCurrentForNif("B09767898")).thenReturn(Optional.of(completeTestEnv));
+
+        // production-enabled=false -> open in rehearsal mode
+        VerifactuAuthorizationGate rehearsalGate = new VerifactuAuthorizationGate(
+                new PlatformEnvironment("production"), fiscalProfiles, authorizations, false);
+        assertThat(rehearsalGate.isRehearsalMode()).isTrue();
+        assertThat(rehearsalGate.mayIssueTickets("bistro")).isTrue();
+        assertThat(rehearsalGate.holdReason("bistro")).isEmpty();
+        rehearsalGate.requireMayIssueTickets("bistro");
+
+        // production-enabled=true -> still on hold with TEST_ENVIRONMENT
+        VerifactuAuthorizationGate liveGate = new VerifactuAuthorizationGate(
+                new PlatformEnvironment("production"), fiscalProfiles, authorizations, true);
+        assertThat(liveGate.isRehearsalMode()).isFalse();
+        assertThat(liveGate.mayIssueTickets("bistro")).isFalse();
+        assertThat(liveGate.holdReason("bistro")).contains(HoldReason.TEST_ENVIRONMENT);
+
+        // collaboration-active=false -> still on hold even in rehearsal mode
+        when(authorizations.isCollaborationActive()).thenReturn(false);
+        assertThat(rehearsalGate.mayIssueTickets("bistro")).isFalse();
+        assertThat(rehearsalGate.holdReason("bistro")).contains(HoldReason.COLLABORATION_INACTIVE);
+
+        // incomplete TEST_ENVIRONMENT (missing PDFs / validFrom) -> still on hold in rehearsal mode
+        when(authorizations.isCollaborationActive()).thenReturn(true);
+        VerifactuAuthorization incompleteTestEnv = new VerifactuAuthorization(
+                UUID.randomUUID(), "B09767898", "Kebab House SL", VerifactuAuthorizationStatus.TEST_ENVIRONMENT,
+                "req-test-no-pdfs", "verifactu-B09767898-2", 2, "tpl-1", "Ana", null,
+                null, null, null, null, "TEST_ENVIRONMENT", "ana", now, now, null, null, now, 1);
+        when(authorizations.findCurrentForNif("B09767898")).thenReturn(Optional.of(incompleteTestEnv));
+        assertThat(rehearsalGate.mayIssueTickets("bistro")).isFalse();
+        assertThat(rehearsalGate.holdReason("bistro")).contains(HoldReason.TEST_ENVIRONMENT);
+    }
+
+    @Test
+    void rehearsalModeKeepsEveryOtherHoldReasonUnchanged() {
+        when(authorizations.isCollaborationActive()).thenReturn(true);
+        when(authorizations.hasValidAuthorization("B09767898")).thenReturn(false);
+        Instant now = Instant.parse("2026-12-06T10:00:00Z");
+        VerifactuAuthorizationGate rehearsalGate = new VerifactuAuthorizationGate(
+                new PlatformEnvironment("production"), fiscalProfiles, authorizations, false);
+
+        when(authorizations.findCurrentForNif("B09767898")).thenReturn(Optional.empty());
+        assertThat(rehearsalGate.holdReason("bistro")).contains(HoldReason.NOT_SIGNED);
+
+        for (var entry : Map.of(
+                VerifactuAuthorizationStatus.IN_PROGRESS, HoldReason.IN_PROGRESS,
+                VerifactuAuthorizationStatus.DOWNLOAD_FAILED, HoldReason.DOWNLOAD_FAILED,
+                VerifactuAuthorizationStatus.DECLINED, HoldReason.DECLINED,
+                VerifactuAuthorizationStatus.EXPIRED, HoldReason.EXPIRED,
+                VerifactuAuthorizationStatus.CANCELLED, HoldReason.CANCELLED,
+                VerifactuAuthorizationStatus.NIF_MISMATCH, HoldReason.NIF_MISMATCH,
+                VerifactuAuthorizationStatus.NIF_UNVERIFIED, HoldReason.NIF_UNVERIFIED,
+                VerifactuAuthorizationStatus.DOCUMENTS_GONE, HoldReason.DOCUMENTS_GONE,
+                VerifactuAuthorizationStatus.REVOKED, HoldReason.REVOKED).entrySet()) {
+            VerifactuAuthorization auth = new VerifactuAuthorization(
+                    UUID.randomUUID(), "B09767898", "Kebab House SL", entry.getKey(),
+                    "req-" + entry.getKey(), "verifactu-B09767898-1", 1, "tpl-1", "Ana", null,
+                    null, null, null, null, entry.getKey().name(), "ana", now, now, null,
+                    entry.getKey() == VerifactuAuthorizationStatus.REVOKED ? now : null, now, 1);
+            when(authorizations.findCurrentForNif("B09767898")).thenReturn(Optional.of(auth));
+            assertThat(rehearsalGate.holdReason("bistro")).as("status %s", entry.getKey()).contains(entry.getValue());
+        }
+
+        when(fiscalProfiles.get()).thenReturn(FiscalProfile.EMPTY);
+        assertThat(rehearsalGate.holdReason("bistro")).contains(HoldReason.FISCAL_INCOMPLETE);
     }
 }
