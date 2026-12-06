@@ -214,9 +214,18 @@ final class AeatRequest {
             text(xml, "NIF", recipient.taxId());
         } else {
             xml.writeStartElement(SF, "IDOtro");
-            text(xml, "CodigoPais", recipient.country());
             // The customer's document (AEAT list L7); tickets from before it was recorded keep 02 (EU) or 04
-            text(xml, "IDType", recipient.idTypeCode());
+            String idType = recipient.idTypeCode();
+            // Northern Ireland (XI) is not in AEAT CountryType2 (SuministroInformacion.xsd:963-1212):
+            // for NIF-IVA (IDType=02), CodigoPais is optional (minOccurs="0"; AEAT Validaciones y errores
+            // Error 1111 only requires it when IDType != 02) and the XI prefix in ID identifies the territory;
+            // for non-VAT documents, Northern Ireland's ISO country code in CountryType2 is GB.
+            if (!"XI".equals(recipient.country())) {
+                text(xml, "CodigoPais", recipient.country());
+            } else if (!"02".equals(idType)) {
+                text(xml, "CodigoPais", "GB");
+            }
+            text(xml, "IDType", idType);
             text(xml, "ID", max(recipient.taxId(), 20));
             xml.writeEndElement();
         }

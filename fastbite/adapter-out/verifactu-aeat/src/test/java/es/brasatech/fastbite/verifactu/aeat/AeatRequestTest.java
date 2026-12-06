@@ -123,6 +123,27 @@ class AeatRequestTest {
     }
 
     @Test
+    void northernIrelandRecipientProducesXsdValidXml() throws Exception {
+        var vat = AeatFixtures.ticket(TicketKind.FULL, "KH-F26-000024",
+                new TicketRecipient("XI123456789", "XI", "Belfast Goods Ltd", null, RecipientIdType.VAT_NUMBER),
+                null, "10.00", "10");
+        var s1 = AeatFixtures.submission(vat, "F1", null);
+        var passport = AeatFixtures.ticket(TicketKind.FULL, "KH-F26-000025",
+                new TicketRecipient("NI998877", "XI", "Jane Doe", null, RecipientIdType.PASSPORT),
+                null, "10.00", "10");
+        var s2 = AeatFixtures.submission(passport, "F1", s1.record());
+
+        Document doc = parse(AeatRequest.envelope(SYSTEM, INSTALLATION, List.of(s1, s2)));
+
+        schema().newValidator().validate(new DOMSource(body(doc)));
+        assertThat(texts(doc, "CodigoPais"))
+                .as("omitted for XI NIF-IVA (IDType=02) and GB for non-VAT documents")
+                .containsExactly("GB");
+        assertThat(texts(doc, "IDType")).containsExactly("02", "03");
+        assertThat(texts(doc, "ID")).containsExactly("XI123456789", "NI998877");
+    }
+
+    @Test
     void aCustomerCorrectionIsAnR4BySubstitutionWithTheCorrectedCustomerAndTheRectifiedAmounts() throws Exception {
         var wrong = AeatFixtures.ticket(TicketKind.FULL, "KH-F26-000030",
                 new TicketRecipient("12345678Z", "ES", "Luis Pérez", null), null, "11.00", "10", "3.63", "21");
