@@ -43,10 +43,10 @@
     </div>
 </div>
 
-<!-- The document types of a foreign customer (AEAT list L7), with the one already chosen selected -->
+<!-- The document types of a foreign customer (AEAT list L7; 07 No censado is ES-only per AEAT 1126/1131) -->
 <th:block th:fragment="idTypeOptions(selected)">
     <option value="" th:text="#{recipient.idType.choose}">Choose the document</option>
-    <option th:each="code : ${ {'02', '03', '04', '05', '06', '07'} }" th:value="${code}"
+    <option th:each="code : ${ {'02', '03', '04', '05', '06'} }" th:value="${code}"
             th:selected="${selected == code}" th:text="${#messages.msg('recipient.idType.' + code)}">EU VAT number</option>
 </th:block>
 </body>

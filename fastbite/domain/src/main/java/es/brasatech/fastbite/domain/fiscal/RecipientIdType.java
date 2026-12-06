@@ -56,6 +56,15 @@ public enum RecipientIdType {
         throw new LocalizedRejection("recipient.error.idTypeInvalid", "The type of the customer's identity document is not valid");
     }
 
+    /**
+     * Whether AEAT allows this document type for a foreign customer ({@code CodigoPais != ES}).
+     * AEAT VERI*FACTU Validaciones y errores 1126 and 1131 restrict {@link #NOT_REGISTERED} (07) to
+     * {@code CodigoPais = ES} with a Spanish natural-person NIF.
+     */
+    public boolean allowedForForeign() {
+        return this != NOT_REGISTERED;
+    }
+
     public static boolean isEu(String country) {
         return country != null && EU_COUNTRIES.contains(country);
     }

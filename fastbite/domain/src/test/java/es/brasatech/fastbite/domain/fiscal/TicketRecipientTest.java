@@ -79,6 +79,24 @@ class TicketRecipientTest {
     }
 
     @Test
+    void notRegisteredIdTypeIsRejectedForForeignCustomersWhileOtherTypesAreAccepted() {
+        for (String country : new String[]{"US", "CH", "DE", "GB"}) {
+            assertThatThrownBy(() -> new TicketRecipient("X1234567", country, "John Smith", null,
+                    RecipientIdType.NOT_REGISTERED).validated())
+                    .as("country=%s with IDType 07", country)
+                    .isInstanceOfSatisfying(LocalizedRejection.class,
+                            rejection -> assertThat(rejection.key()).isEqualTo("recipient.error.idTypeNotRegistered"));
+        }
+        for (RecipientIdType allowed : new RecipientIdType[]{RecipientIdType.PASSPORT, RecipientIdType.OFFICIAL_ID,
+                RecipientIdType.RESIDENCE_CERTIFICATE, RecipientIdType.OTHER_DOCUMENT}) {
+            var ok = new TicketRecipient("X1234567", "US", "John Smith", null, allowed).validated();
+            assertThat(ok.idType()).isEqualTo(allowed);
+        }
+        var euVat = new TicketRecipient("DE113866163", "DE", "Müller GmbH", null, RecipientIdType.VAT_NUMBER).validated();
+        assertThat(euVat.idTypeCode()).isEqualTo("02");
+    }
+
+    @Test
     void everyAeatCodeIsKnownAndNothingElse() {
         assertThat(RecipientIdType.values()).extracting(RecipientIdType::code)
                 .containsExactly("02", "03", "04", "05", "06", "07");

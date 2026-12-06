@@ -148,7 +148,7 @@ public class GuestTicketController {
                 case "recipient.error.name" -> "name";
                 case "recipient.error.taxId", "recipient.error.taxIdInvalid", "recipient.error.vatInvalid" -> "taxId";
                 case "recipient.error.country" -> "country";
-                case "recipient.error.idType", "recipient.error.idTypeInvalid" -> "idType";
+                case "recipient.error.idType", "recipient.error.idTypeInvalid", "recipient.error.idTypeNotRegistered" -> "idType";
                 case "recipient.error.length" -> name != null && name.strip().length() > 120 ? "name" : "address";
                 default -> "form";
             };

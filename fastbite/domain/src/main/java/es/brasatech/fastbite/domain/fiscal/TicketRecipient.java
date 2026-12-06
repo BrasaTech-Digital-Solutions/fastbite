@@ -80,6 +80,10 @@ public record TicketRecipient(String taxId, String country, String name, String 
         if (!spanish() && idType == null) {
             throw new LocalizedRejection("recipient.error.idType", "Choose the type of the customer's identity document");
         }
+        if (!spanish() && !idType.allowedForForeign()) {
+            throw new LocalizedRejection("recipient.error.idTypeNotRegistered",
+                    "Not registered (07) is only valid for Spanish tax IDs. Choose another document type.");
+        }
         if (name.length() > 120 || (address != null && address.length() > 200)) {
             throw new LocalizedRejection("recipient.error.length", "The customer's details are too long for the invoice");
         }

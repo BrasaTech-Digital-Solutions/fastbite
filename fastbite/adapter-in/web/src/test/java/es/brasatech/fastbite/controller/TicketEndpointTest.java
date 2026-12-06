@@ -268,13 +268,34 @@ class TicketEndpointTest {
                         {"taxId":"FR04409414364","country":"FR","name":"Café de Paris SARL"}"""))
                 .andExpect(status().isOk());
         mockMvc.perform(as("ROLE_CASHIER", post("/counter/api/tickets/t1/invoice")).content("""
-                        {"taxId":"A9876543","country":"CH","name":"Hans Muster","idType":"07"}"""))
+                        {"taxId":"A9876543","country":"CH","name":"Hans Muster","idType":"06"}"""))
                 .andExpect(status().isOk());
 
         var recipients = ArgumentCaptor.forClass(TicketRecipient.class);
         verify(tickets, org.mockito.Mockito.times(2)).replace(eq("t1"), recipients.capture(), eq("carla"));
         assertThat(recipients.getAllValues().get(0).idType()).isEqualTo(RecipientIdType.VAT_NUMBER);
-        assertThat(recipients.getAllValues().get(1).idType()).isEqualTo(RecipientIdType.NOT_REGISTERED);
+        assertThat(recipients.getAllValues().get(1).idType()).isEqualTo(RecipientIdType.OTHER_DOCUMENT);
+    }
+
+    @Test
+    void foreignNotRegisteredDocumentTypeIsRejectedAndNotOfferedInTheForm() throws Exception {
+        when(tickets.replace(eq("t1"), any(), eq("carla")))
+                .thenAnswer(call -> { ((TicketRecipient) call.getArgument(1)).validated(); return SALE; });
+
+        mockMvc.perform(as("ROLE_CASHIER", post("/counter/api/tickets/t1/invoice")).locale(Locale.ENGLISH)
+                        .content("{\"taxId\":\"X1234567\",\"country\":\"US\",\"name\":\"John Smith\",\"idType\":\"07\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().string("Not registered (07) is only valid for Spanish tax IDs. Choose another document type."));
+        mockMvc.perform(as("ROLE_CASHIER", post("/counter/api/tickets/t1/invoice")).locale(Locale.forLanguageTag("es"))
+                        .content("{\"taxId\":\"X1234567\",\"country\":\"US\",\"name\":\"John Smith\",\"idType\":\"07\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().string("No censado (07) solo es válido para NIF españoles. Elige otro tipo de documento."));
+
+        String html = mockMvc.perform(as("ROLE_CASHIER", get("/kebab/counter/tickets")).locale(Locale.ENGLISH))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        assertThat(html).contains("value=\"02\"", "value=\"03\"", "value=\"04\"", "value=\"05\"", "value=\"06\"");
+        assertThat(html).doesNotContain("value=\"07\"");
     }
 
     @Test
