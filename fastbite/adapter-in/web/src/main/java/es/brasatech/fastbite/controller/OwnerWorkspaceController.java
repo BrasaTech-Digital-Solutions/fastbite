@@ -249,7 +249,9 @@ public class OwnerWorkspaceController {
             }
             if(locationClosed) {
                 model.addAttribute("verifactu",workspace.verifactuSummary(owner.getName(),selected.tenantId(),environment.sandbox()));
-                model.addAttribute("closedTickets",workspace.fiscalTickets(owner.getName(),selected.tenantId()));
+                var closedTickets = workspace.fiscalTickets(owner.getName(), selected.tenantId());
+                model.addAttribute("closedTickets", closedTickets);
+                model.addAttribute("substitutedBy", es.brasatech.fastbite.domain.fiscal.FiscalTicket.substitutions(closedTickets));
                 model.addAttribute("fiscal",workspace.fiscalProfile(owner.getName(),selected.tenantId()));
             } else if (!locationPendingDelete) {
                 model.addAttribute("selectedTheme",themes.resolve(appearance.effectiveTheme(selected.tenantId())));
@@ -337,7 +339,9 @@ public class OwnerWorkspaceController {
                     model.addAttribute("taxIdLocked",workspace.taxIdLocked(owner.getName(),selected.tenantId()));
                     model.addAttribute("verifactuStep", buildVerifactuStep(owner.getName(), selected.tenantId(), setup.fiscal()));
                     model.addAttribute("verifactu",workspace.verifactuSummary(owner.getName(),selected.tenantId(),environment.sandbox()));
-                    model.addAttribute("issuedTickets", workspace.fiscalTickets(owner.getName(), selected.tenantId()));
+                    var issuedTickets = workspace.fiscalTickets(owner.getName(), selected.tenantId());
+                    model.addAttribute("issuedTickets", issuedTickets);
+                    model.addAttribute("substitutedBy", es.brasatech.fastbite.domain.fiscal.FiscalTicket.substitutions(issuedTickets));
                     model.addAttribute("activePrivacyNotice",privacyNotices.findActive(selected.tenantId()).orElse(null));
                     model.addAttribute("privacyNoticeHistory",privacyNotices.history(selected.tenantId()));
                 }

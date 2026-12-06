@@ -47,6 +47,9 @@ class WebAdapterHintsTest {
         for (Class<?> type : new Class<?>[]{es.brasatech.fastbite.domain.fiscal.FiscalTicket.class,
                 es.brasatech.fastbite.domain.fiscal.FiscalTicket.Issuer.class,
                 es.brasatech.fastbite.domain.fiscal.FiscalTicket.Correction.class,
+                es.brasatech.fastbite.domain.fiscal.CustomerCorrectionReason.class,
+                es.brasatech.fastbite.domain.fiscal.CustomerCorrectionReason.Code.class,
+                es.brasatech.fastbite.controller.TicketController.CorrectRecipientRequest.class,
                 es.brasatech.fastbite.domain.fiscal.TicketCancellation.class,
                 es.brasatech.fastbite.domain.verifactu.VerifactuRecord.class}) {
             for (var method : type.getDeclaredMethods()) {

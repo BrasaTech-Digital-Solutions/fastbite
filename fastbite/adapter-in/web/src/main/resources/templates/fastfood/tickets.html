@@ -88,19 +88,28 @@
                     <td colspan="7" class="tickets-empty" th:text="#{tickets.empty}">No tickets on this day.</td>
                 </tr>
                 <tr th:each="ticket : ${tickets}"
-                    th:classappend="${ticket.refund()} ? 'ticket-refund' : (${#maps.containsKey(cancelled, ticket.id())} ? 'ticket-cancelled tickets-cancelled-row')">
+                    th:classappend="${ticket.refund()} ? 'ticket-refund' : (${#maps.containsKey(cancelled, ticket.id())} ? 'ticket-cancelled tickets-cancelled-row' : (${#maps.containsKey(substitutedBy, ticket.id())} ? 'tickets-substituted-row'))">
                     <td class="tickets-number" th:text="${ticket.fullNumber()}">KHC-T26-000001</td>
                     <td th:text="${#temporals.format(ticket.issuedAt(), 'HH:mm')}">13:45</td>
                     <td>
                         <span class="tickets-badge"
                               th:classappend="${ticket.refund()} ? 'tickets-badge-refund' : (${ticket.kind().namesRecipient()} ? 'tickets-badge-full' : 'tickets-badge-simplified')"
                               th:text="#{${ticket.kind().messageKey()}}">Simplified invoice</span>
-                        <div class="tickets-meta" th:if="${#maps.containsKey(correctedBy, ticket.id())}"
+                        <div class="tickets-meta tickets-substituted" th:if="${#maps.containsKey(substitutedBy, ticket.id())}"
+                             th:with="correction=${substitutedBy.get(ticket.id())}">
+                            <strong th:text="#{tickets.substitutedBy(${correction.fullNumber()})}">Replaced by KHC-R26-000001</strong>
+                            <span class="tickets-trail"><th:block th:replace="~{fastfood/fragments/correction :: trail(${correction})}"></th:block></span>
+                        </div>
+                        <div class="tickets-meta" th:if="${#maps.containsKey(correctedBy, ticket.id()) && !#maps.containsKey(substitutedBy, ticket.id())}"
                              th:text="#{tickets.corrected(${correctedBy.get(ticket.id())})}">Corrected by KHC-R26-000001</div>
                         <div class="tickets-meta" th:if="${ticket.issuedBy() == 'cliente online'}"
                              th:text="#{tickets.invoice.online}">Requested online</div>
-                        <div class="tickets-meta" th:if="${ticket.corrects() != null}"
+                        <div class="tickets-meta" th:if="${ticket.corrects() != null && !ticket.customerCorrection()}"
                              th:text="${ticket.corrects().fullNumber()}">KHC-T26-000001</div>
+                        <div class="tickets-meta tickets-substitutes" th:if="${ticket.customerCorrection() && ticket.corrects() != null}">
+                            <strong th:text="#{tickets.substitutes(${ticket.corrects().fullNumber()})}">Replaces KHC-F26-000001 · 0 € net</strong>
+                            <span class="tickets-trail"><th:block th:replace="~{fastfood/fragments/correction :: trail(${ticket})}"></th:block></span>
+                        </div>
                         <div class="tickets-cancelled-note" th:if="${#maps.containsKey(cancelled, ticket.id())}">
                             <span class="tickets-badge tickets-badge-cancelled" th:text="#{tickets.cancelled}">Cancelled</span>
                             <span class="tickets-meta" th:text="${cancelled.get(ticket.id()).reason()}">Wrong table</span>
@@ -182,6 +191,16 @@
         <div class="dialog-body">
             <p class="tickets-dialog-intro" id="correctIntro" th:data-template="#{tickets.correct.intro('{0}')}"></p>
             <div th:replace="~{fastfood/fragments/invoice-fields :: counterFields('cor')}"></div>
+            <label for="correctReason" class="counter-field-label" th:text="#{tickets.correct.reason}">Reason</label>
+            <select id="correctReason" class="counter-field" required>
+                <option value="" th:text="#{tickets.correct.reason.choose}">Choose a reason</option>
+                <option th:each="code : ${correctionReasons}"
+                        th:value="${code.name()}" th:text="#{${code.messageKey()}}">Wrong tax ID</option>
+            </select>
+            <label for="correctNote" class="counter-field-label" th:text="#{tickets.correct.note}">Note (required for “Other”)</label>
+            <input id="correctNote" class="counter-field"
+                   th:maxlength="${correctionNoteMax}"
+                   th:placeholder="#{tickets.correct.note.placeholder}">
             <div class="notice notice-danger tickets-form-error" role="alert" id="correctError" hidden></div>
         </div>
         <footer class="dialog-footer">

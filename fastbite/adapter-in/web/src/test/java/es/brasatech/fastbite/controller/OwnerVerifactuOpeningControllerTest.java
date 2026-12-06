@@ -215,6 +215,30 @@ class OwnerVerifactuOpeningControllerTest {
     }
 
     @Test
+    void theLegalTicketListLabelsAnInvoiceReplacedByACustomerCorrectionWithItsReasonWhoAndWhen() throws Exception {
+        var at = java.time.OffsetDateTime.parse("2026-10-09T13:00:05+02:00");
+        var invoice = new es.brasatech.fastbite.domain.fiscal.FiscalTicket("f1",
+                es.brasatech.fastbite.domain.fiscal.TicketKind.FULL, "BA-F26", 1, "BA-F26-000001", false, at, "carla",
+                null, null, List.of(), BigDecimal.ZERO, new BigDecimal("11.00"), null, BigDecimal.ZERO,
+                es.brasatech.fastbite.domain.fiscal.PaymentMethod.CARD, null, null, null, List.of("o1"), "1", null, null);
+        var correction = new es.brasatech.fastbite.domain.fiscal.FiscalTicket("c1",
+                es.brasatech.fastbite.domain.fiscal.TicketKind.CUSTOMER_CORRECTION, "BA-R26", 1, "BA-R26-000001", false,
+                at.plusDays(3), "ana", null, null, List.of(), BigDecimal.ZERO, new BigDecimal("11.00"), null, BigDecimal.ZERO,
+                es.brasatech.fastbite.domain.fiscal.PaymentMethod.CARD, null, null,
+                new es.brasatech.fastbite.domain.fiscal.FiscalTicket.Correction("f1", "BA-F26-000001", at.toLocalDate(),
+                        "Nombre o dirección erróneos: portal 2"), List.of("o1"), "1", null, null);
+        when(workspace.fiscalTickets(OWNER, TENANT)).thenReturn(List.of(invoice, correction));
+
+        String html = mockMvc.perform(get("/owner/console?view=location-settings&section=legal&location=" + TENANT)
+                        .locale(Locale.ENGLISH).with(user(ownerPrincipal())))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+
+        assertThat(html).contains("Replaced by BA-R26-000001", "Replaces BA-F26-000001 · 0 € net",
+                "Reason: Wrong name or address — portal 2 · ", "Issued by ana on 12/10/2026 13:00");
+        assertThat(html.split("Reason: Wrong name or address", -1)).as("on both invoices").hasSize(3);
+    }
+
+    @Test
     void changedNifBeforeFirstTicketExplainsMissingAuthorization() throws Exception {
         when(workspace.fiscalLocked(OWNER, TENANT)).thenReturn(false);
         when(workspace.saveFiscalProfile(eq(OWNER), eq(TENANT), any())).thenReturn(java.util.Map.of());

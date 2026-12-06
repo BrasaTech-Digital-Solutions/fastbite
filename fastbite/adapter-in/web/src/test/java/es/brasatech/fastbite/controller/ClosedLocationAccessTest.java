@@ -212,4 +212,31 @@ class ClosedLocationAccessTest {
                         .param("takeaway", "true"))
                 .andExpect(status().isConflict());
     }
+
+    @Test
+    void theClosedLocationsTicketListLabelsAnInvoiceReplacedByACustomerCorrectionAndTheCorrection() throws Exception {
+        OffsetDateTime at = OffsetDateTime.of(2026, 10, 1, 13, 0, 0, 0, ZoneOffset.UTC);
+        FiscalTicket invoice = new FiscalTicket("f-1", TicketKind.FULL, "BIS-F26", 1, "BIS-F26-000001", false, at, "ana",
+                null, null, List.of(), BigDecimal.ZERO, new BigDecimal("11.00"), null, BigDecimal.ZERO, PaymentMethod.CARD,
+                null, null, null, List.of("ord-1"), "1", null, null);
+        FiscalTicket correction = new FiscalTicket("c-1", TicketKind.CUSTOMER_CORRECTION, "BIS-R26", 1, "BIS-R26-000001",
+                false, at.plusHours(2), "luis", null, null, List.of(), BigDecimal.ZERO, new BigDecimal("11.00"), null,
+                BigDecimal.ZERO, PaymentMethod.CARD, null, null,
+                new FiscalTicket.Correction("f-1", "BIS-F26-000001", at.toLocalDate(), "Cliente equivocado"),
+                List.of("ord-1"), "1", null, null);
+        when(workspace.fiscalTickets("ana", "closedbistro")).thenReturn(List.of(invoice, correction));
+        when(workspace.verifactuSummary("ana", "closedbistro", true)).thenReturn(new VerifactuService.Summary(true, "AEAT",
+                true, java.util.Map.of(), null, List.of(), true));
+        when(workspace.fiscalProfile("ana", "closedbistro")).thenReturn(FiscalProfile.EMPTY);
+        TenantUser ownerPrincipal = new TenantUser("ana", "hash", true,
+                List.of(new SimpleGrantedAuthority("ROLE_OWNER")), null);
+
+        String html = mockMvc.perform(get("/owner/console").param("location", "closedbistro").with(user(ownerPrincipal))
+                        .locale(java.util.Locale.forLanguageTag("es")))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+
+        org.assertj.core.api.Assertions.assertThat(html).contains("Sustituida por BIS-R26-000001",
+                "Sustituye BIS-F26-000001 · 0 € neto", "Motivo: Cliente equivocado · ",
+                "Emitida por luis el 01/10/2026 15:00");
+    }
 }

@@ -78,6 +78,9 @@ public class WebAdapterHints implements RuntimeHintsRegistrar {
         for (Class<?> type : new Class<?>[]{es.brasatech.fastbite.domain.fiscal.FiscalTicket.class,
                 es.brasatech.fastbite.domain.fiscal.FiscalTicket.Issuer.class,
                 es.brasatech.fastbite.domain.fiscal.FiscalTicket.Correction.class,
+                // The lists and the printed correction show why a customer was corrected
+                es.brasatech.fastbite.domain.fiscal.CustomerCorrectionReason.class,
+                es.brasatech.fastbite.domain.fiscal.CustomerCorrectionReason.Code.class,
                 es.brasatech.fastbite.domain.fiscal.TicketLine.class,
                 es.brasatech.fastbite.domain.fiscal.TicketLine.Option.class,
                 es.brasatech.fastbite.domain.fiscal.TicketRecipient.class,
@@ -91,6 +94,7 @@ public class WebAdapterHints implements RuntimeHintsRegistrar {
                 es.brasatech.fastbite.controller.TicketController.SettleRequest.class,
                 es.brasatech.fastbite.controller.TicketController.RefundRequest.class,
                 es.brasatech.fastbite.controller.TicketController.CancelRequest.class,
+                es.brasatech.fastbite.controller.TicketController.CorrectRecipientRequest.class,
                 es.brasatech.fastbite.controller.EnvironmentAdvice.PlatformView.class,
                 es.brasatech.fastbite.domain.fiscal.TicketCancellation.class,
                 es.brasatech.fastbite.controller.BackOfficeController.ImageFolder.class,

@@ -80,7 +80,8 @@ class RestaurantTemplateContractTest {
     /** Every fragment the tickets page renders. All are native. */
     private static final Set<String> TICKETS_FRAGMENTS = Set.of(
             "guest :: icons", "environment :: banner", "navbar :: staff",
-            "invoice-fields :: counterFields", "cashCheck :: counterModal", "cashCheck :: denominations");
+            "invoice-fields :: counterFields", "cashCheck :: counterModal", "cashCheck :: denominations",
+            "correction :: trail");
     private static final Pattern SCRIPT_LINK = Pattern.compile("@\\{/js/([\\w.-]+\\.js)}");
     private static final Pattern FRAGMENT_REFERENCE = Pattern.compile("~\\{fastfood/fragments/([\\w-]+) :: ([\\w-]+)");
     /** Empty once confirm-dialog.js moved to native dialog CSS classes in item 5a. */
@@ -117,7 +118,8 @@ class RestaurantTemplateContractTest {
     @Test
     void counterAndItsNativeSharedFragmentsUseTheRestaurantContract() throws IOException {
         for (String template : new String[]{"counter.html", "fragments/counter.html",
-                "fragments/navbar.html", "fragments/cashCheck.html", "fragments/invoice-fields.html"}) {
+                "fragments/navbar.html", "fragments/cashCheck.html", "fragments/invoice-fields.html",
+                "fragments/correction.html"}) {
             assertNativeCounter(template, readTemplate(template));
         }
         assertThat(readTemplate("fragments/navbar.html")).doesNotContain("th:fragment=\"navbar");

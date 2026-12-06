@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org">
+<body>
+<!-- A customer correction's reason, who issued it and when, in the reader's language:
+     "Motivo: NIF erróneo — faltaba una cifra · Emitida por carla el 06/12/2026 12:35".
+     A correction kept without a known reason shows its text as it was kept. -->
+<th:block th:fragment="trail(correction)"
+          th:with="why=${correction.customerCorrectionReason()},
+                   said=${why != null ? #messages.msg(why.code().messageKey()) + (why.note() != null ? ' — ' + why.note() : '') : correction.corrects()?.reason()}">
+    <th:block th:if="${said != null}" th:text="#{ticket.reason} + ': ' + ${said} + ' · '">Motivo: NIF erróneo · </th:block><th:block
+        th:text="#{tickets.correction.by(${correction.issuedBy()}, ${#temporals.format(correction.issuedAt(), 'dd/MM/yyyy HH:mm')})}">Emitida por carla el 06/12/2026 12:35</th:block>
+</th:block>
+
+<!-- The owner's ticket lists: an invoice replaced by a customer correction, and the correction itself.
+     substitutedBy maps an invoice's id to the correction that replaces it (FiscalTicket.substitutions). -->
+<th:block th:fragment="ownerLabel(ticket, substitutedBy)">
+    <th:block th:if="${substitutedBy != null && #maps.containsKey(substitutedBy, ticket.id())}"
+              th:with="correction=${substitutedBy.get(ticket.id())}"><br><strong
+            th:text="#{tickets.substitutedBy(${correction.fullNumber()})}">Replaced by KH-R26-000001</strong> ·
+        <th:block th:replace="~{fastfood/fragments/correction :: trail(${correction})}"></th:block></th:block>
+    <th:block th:if="${ticket.customerCorrection() && ticket.corrects() != null}"><br><strong
+            th:text="#{tickets.substitutes(${ticket.corrects().fullNumber()})}">Replaces KH-F26-000001 · 0 € net</strong> ·
+        <th:block th:replace="~{fastfood/fragments/correction :: trail(${ticket})}"></th:block></th:block>
+</th:block>
+
+<!-- Only the reason, for the printed correction: "NIF erróneo — faltaba una cifra" -->
+<th:block th:fragment="reason(correction)"
+          th:with="why=${correction.customerCorrectionReason()}"
+          th:text="${why != null ? #messages.msg(why.code().messageKey()) + (why.note() != null ? ' — ' + why.note() : '') : correction.corrects()?.reason()}">NIF erróneo</th:block>
+</body>
+</html>

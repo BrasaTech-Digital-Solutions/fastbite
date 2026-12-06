@@ -6,6 +6,7 @@ import es.brasatech.fastbite.application.table.TableService;
 import es.brasatech.fastbite.application.verifactu.VerifactuAuthorizationGate;
 import es.brasatech.fastbite.application.verifactu.VerifactuService;
 import es.brasatech.fastbite.domain.exception.LocalizedRejection;
+import es.brasatech.fastbite.domain.fiscal.CustomerCorrectionReason;
 import es.brasatech.fastbite.domain.fiscal.FiscalProfile;
 import es.brasatech.fastbite.domain.fiscal.FiscalTicket;
 import es.brasatech.fastbite.domain.fiscal.PaymentMethod;
@@ -206,10 +207,17 @@ public class FiscalTicketService {
      * corrections form a chain and the invoice that stands is always its last link. A refund of
      * any invoice of the chain refunds that last link, with the corrected customer.
      *
+     * <p>The manager says why, from a short list with an optional note (required for "other"): the
+     * reason is kept with the corrective invoice, as refunds keep theirs, and printed on it.
+     *
+     * @param reason the {@link CustomerCorrectionReason.Code} chosen
+     * @param note   what the manager adds; required when the reason is "other"
      * @throws LocalizedRejection if the invoice names no customer, was refunded, cancelled or already
-     *                            corrected, the new details are not valid or change nothing
+     *                            corrected, the new details are not valid or change nothing, or no
+     *                            reason was given
      */
-    public FiscalTicket correctRecipient(String ticketId, TicketRecipient recipient, String issuedBy) {
+    public FiscalTicket correctRecipient(String ticketId, TicketRecipient recipient, String reason, String note,
+            String issuedBy) {
         tickets.lock(ticketId);
         FiscalTicket original = find(ticketId);
         if (!original.kind().namesRecipient()) {
@@ -231,11 +239,12 @@ public class FiscalTicketService {
         if (customer.equals(original.recipient())) {
             throw new LocalizedRejection("ticket.error.correctSame", "The customer's details are the same as on the invoice");
         }
+        CustomerCorrectionReason why = CustomerCorrectionReason.of(reason, note);
         requireFiscalDetails();
         verifactuGate.requireMayIssueTickets();
         return add(TicketKind.CUSTOMER_CORRECTION, original.training(), original.lines(), original.discount(),
                 original.total(), new Payment(original.paymentMethod(), null, original.tip(), original.paymentReference()),
-                customer, new FiscalTicket.Correction(original.id(), original.fullNumber(), original.issuedOn(), null),
+                customer, new FiscalTicket.Correction(original.id(), original.fullNumber(), original.issuedOn(), why.stored()),
                 original.orderIds(), original.orderNumbers(), original.tableName(), issuedBy);
     }
 

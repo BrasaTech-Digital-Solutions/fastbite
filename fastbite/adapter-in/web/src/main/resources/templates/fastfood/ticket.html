@@ -51,11 +51,15 @@
        th:text="#{ticket.corrects(${ticket.corrects().fullNumber()}, ${#temporals.format(ticket.corrects().issuedOn(), 'dd/MM/yyyy')})}">Corrects invoice KHC-T26-000001 of 09/10/2026</p>
     <th:block th:if="${ticket.customerCorrection()}">
         <p th:text="#{ticket.substitutes(${ticket.corrects().fullNumber()}, ${#temporals.format(ticket.corrects().issuedOn(), 'dd/MM/yyyy')})}">Corrects and replaces invoice KHC-F26-000001 of 09/10/2026</p>
-        <p th:text="#{ticket.substitutes.reason}">Reason: correction of the customer's details</p>
+        <p th:if="${ticket.corrects().reason() == null}" th:text="#{ticket.substitutes.reason}">Reason: correction of the customer's details</p>
+        <p th:if="${ticket.corrects().reason() != null}"><th:block th:text="#{ticket.reason} + ': '">Reason: </th:block><th:block
+                th:replace="~{fastfood/fragments/correction :: reason(${ticket})}">Wrong tax ID</th:block></p>
+        <p th:if="${guestTicket != true}"
+           th:text="#{tickets.correction.by(${ticket.issuedBy()}, ${#temporals.format(ticket.issuedAt(), 'dd/MM/yyyy HH:mm')})}">Issued by carla on 06/12/2026 12:35</p>
     </th:block>
     <p th:unless="${ticket.refund() or ticket.customerCorrection()}"
        th:text="#{ticket.replaces(${ticket.corrects().fullNumber()}, ${#temporals.format(ticket.corrects().issuedOn(), 'dd/MM/yyyy')})}">Replaces simplified invoice KHC-T26-000001</p>
-    <p th:if="${guestTicket != true and ticket.corrects().reason() != null}" th:text="#{ticket.reason} + ': ' + ${ticket.corrects().reason()}">Reason: wrong dish</p>
+    <p th:if="${guestTicket != true and ticket.corrects().reason() != null and !ticket.customerCorrection()}" th:text="#{ticket.reason} + ': ' + ${ticket.corrects().reason()}">Reason: wrong dish</p>
 </div>
 
 <p th:if="${ticket.tableName() != null}" th:text="#{ticket.table} + ': ' + ${ticket.tableName()}">Table: Terrace 4</p>

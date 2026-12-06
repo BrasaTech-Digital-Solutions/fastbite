@@ -252,7 +252,7 @@ class TicketEndpointTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(content().string("O NIF-IVA não é válido para França. Confirme-o com o cliente."));
 
-        when(tickets.correctRecipient(eq("f1"), any(), eq("carla")))
+        when(tickets.correctRecipient(eq("f1"), any(), any(), any(), eq("carla")))
                 .thenAnswer(call -> { ((TicketRecipient) call.getArgument(1)).validated(); return SALE; });
         mockMvc.perform(as("ROLE_MANAGER", post("/counter/api/tickets/f1/correct-recipient")).locale(Locale.ENGLISH)
                         .content("{\"taxId\":\"EL039868211\",\"country\":\"GR\",\"name\":\"Taverna Kriti\"}"))
@@ -313,7 +313,7 @@ class TicketEndpointTest {
                         .locale(Locale.forLanguageTag("es")))
                 .andExpect(status().isBadRequest())
                 .andExpect(content().string("Solo un encargado puede corregir una factura."));
-        verify(tickets, never()).correctRecipient(any(), any(), any());
+        verify(tickets, never()).correctRecipient(any(), any(), any(), any(), any());
     }
 
     @Test
@@ -322,25 +322,59 @@ class TicketEndpointTest {
                 new TicketRecipient("12345678Z", "ES", "Wrong SL", null), null);
         FiscalTicket corrective = full("c1", TicketKind.CUSTOMER_CORRECTION, "KH-R26-000001",
                 new TicketRecipient("B12345674", "ES", "Acme SL", "Calle Real 1"),
-                new FiscalTicket.Correction("f1", "KH-F26-000001", SALE.issuedOn(), null));
-        when(tickets.correctRecipient(eq("f1"), any(), eq("carla"))).thenReturn(corrective);
+                new FiscalTicket.Correction("f1", "KH-F26-000001", SALE.issuedOn(), "NIF erróneo: faltaba una cifra"));
+        when(tickets.correctRecipient(eq("f1"), any(), eq("WRONG_TAX_ID"), eq("faltaba una cifra"), eq("carla")))
+                .thenReturn(corrective);
         when(tickets.findById("c1")).thenReturn(Optional.of(corrective));
 
         mockMvc.perform(as("ROLE_MANAGER", post("/counter/api/tickets/f1/correct-recipient")).content("""
-                        {"taxId":"b12345674","country":"ES","name":"Acme SL","address":"Calle Real 1"}"""))
+                        {"taxId":"b12345674","country":"ES","name":"Acme SL","address":"Calle Real 1",
+                         "reason":"WRONG_TAX_ID","note":"faltaba una cifra"}"""))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.fullNumber").value("KH-R26-000001"))
                 .andExpect(jsonPath("$.kind").value("CUSTOMER_CORRECTION"));
         var recipient = ArgumentCaptor.forClass(TicketRecipient.class);
-        verify(tickets).correctRecipient(eq("f1"), recipient.capture(), eq("carla"));
+        verify(tickets).correctRecipient(eq("f1"), recipient.capture(), eq("WRONG_TAX_ID"), eq("faltaba una cifra"),
+                eq("carla"));
         assertThat(recipient.getValue().taxId()).isEqualTo("B12345674");
 
         mockMvc.perform(as("ROLE_MANAGER", get("/kebab/counter/tickets/c1")).locale(Locale.forLanguageTag("es")))
                 .andExpect(status().isOk())
                 .andExpect(content().string(allOf(containsString("Factura rectificativa"), containsString("KH-R26-000001"),
                         containsString("Rectifica y sustituye a la factura KH-F26-000001 del 09/10/2026"),
-                        containsString("Motivo: corrección de los datos del cliente"), containsString("Acme SL"),
+                        containsString("Motivo: NIF erróneo — faltaba una cifra"),
+                        containsString("Emitida por carla el 09/10/2026 13:45"),
+                        not(containsString("corrección de los datos del cliente")), containsString("Acme SL"),
                         containsString("NIF B12345674"))));
+        mockMvc.perform(as("ROLE_MANAGER", get("/kebab/counter/tickets/c1")).locale(Locale.ENGLISH))
+                .andExpect(content().string(allOf(containsString("Reason: Wrong tax ID — faltaba una cifra"),
+                        containsString("Issued by carla on 09/10/2026 13:45"))));
+    }
+
+    @Test
+    void aCustomerCorrectionWithoutAReasonIsRefusedAndOtherNeedsANote() throws Exception {
+        // The service checks the reason as the domain does
+        when(tickets.correctRecipient(eq("f1"), any(), any(), any(), eq("carla"))).thenAnswer(call -> {
+            es.brasatech.fastbite.domain.fiscal.CustomerCorrectionReason.of(call.getArgument(2), call.getArgument(3));
+            return SALE;
+        });
+
+        mockMvc.perform(as("ROLE_MANAGER", post("/counter/api/tickets/f1/correct-recipient")).locale(Locale.forLanguageTag("es"))
+                        .content("{\"taxId\":\"B12345674\",\"country\":\"ES\",\"name\":\"Acme SL\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().string("Elige el motivo de la corrección."));
+        mockMvc.perform(as("ROLE_MANAGER", post("/counter/api/tickets/f1/correct-recipient")).locale(Locale.ENGLISH)
+                        .content("{\"taxId\":\"B12345674\",\"country\":\"ES\",\"name\":\"Acme SL\",\"reason\":\"OTHER\",\"note\":\" \"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().string("With “Other”, add a note saying what was wrong."));
+        mockMvc.perform(as("ROLE_MANAGER", post("/counter/api/tickets/f1/correct-recipient")).locale(Locale.forLanguageTag("pt"))
+                        .content("{\"taxId\":\"B12345674\",\"country\":\"ES\",\"name\":\"Acme SL\",\"reason\":\"OTHER\",\"note\":\"%s\"}"
+                                .formatted("x".repeat(171))))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().string("A nota admite até 170 caracteres."));
+        mockMvc.perform(as("ROLE_MANAGER", post("/counter/api/tickets/f1/correct-recipient"))
+                        .content("{\"taxId\":\"B12345674\",\"country\":\"ES\",\"name\":\"Acme SL\",\"reason\":\"OTHER\",\"note\":\"otra sede\"}"))
+                .andExpect(status().isOk());
     }
 
     @Test
@@ -373,10 +407,45 @@ class TicketEndpointTest {
 
         String html = mockMvc.perform(as("ROLE_MANAGER", get("/kebab/counter/tickets")).locale(Locale.forLanguageTag("es")))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
-        assertThat(html).contains("Corregido por KH-R26-000001");
+        assertThat(html).contains("Sustituida por KH-R26-000001").doesNotContain("Corregido por KH-R26-000001");
         assertThat(html.split("data-action=\"correct\"", -1)).hasSize(2);
         assertThat(html).contains("data-tax-id=\"B12345674\"").doesNotContain("data-tax-id=\"12345678Z\"");
         assertThat(html.split("data-action=\"refund\"", -1)).as("refund only the correction").hasSize(2);
+    }
+
+    @Test
+    void theDayListLabelsTheReplacedInvoiceAndItsCorrectionWithTheReasonAndLeavesTheCorrectionOutOfTheTotals()
+            throws Exception {
+        FiscalTicket wrong = full("f1", TicketKind.FULL, "KH-F26-000001",
+                new TicketRecipient("12345678Z", "ES", "Wrong SL", null), null);
+        FiscalTicket corrective = full("c1", TicketKind.CUSTOMER_CORRECTION, "KH-R26-000001",
+                new TicketRecipient("B12345674", "ES", "Acme SL", null),
+                new FiscalTicket.Correction("f1", "KH-F26-000001", SALE.issuedOn(), "Otro: sede equivocada"));
+        when(tickets.issuedOn(any())).thenReturn(List.of(wrong, corrective));
+        org.mockito.Mockito.doAnswer(call -> es.brasatech.fastbite.domain.fiscal.DayReport.of(
+                call.getArgument(0), List.of(wrong, corrective), List.of())).when(tickets).dayReport(any());
+
+        String html = mockMvc.perform(as("ROLE_MANAGER", get("/kebab/counter/tickets")).locale(Locale.forLanguageTag("es")))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+
+        assertThat(html).contains("Sustituida por KH-R26-000001", "Sustituye KH-F26-000001 · 0 € neto",
+                "Motivo: Otro — sede equivocada · ", "Emitida por carla el 09/10/2026 13:45", "tickets-substituted-row");
+        assertThat(html.split("Motivo: Otro — sede equivocada", -1)).as("on both invoices").hasSize(3);
+        assertThat(html).as("the correction form offers the reasons")
+                .contains("id=\"correctReason\"", "value=\"WRONG_TAX_ID\"", ">NIF erróneo<", ">Cliente equivocado<",
+                        ">Nombre o dirección erróneos<", "value=\"OTHER\"", ">Otro<", "id=\"correctNote\"", "maxlength=\"170\"");
+        assertThat(html).as("net sales count the sale once: the correction takes no money")
+                .contains("<span>Ventas netas</span>")
+                .containsPattern("Ventas netas</span>\\s*<strong>14,00 €</strong>");
+
+        String english = mockMvc.perform(as("ROLE_MANAGER", get("/kebab/counter/tickets")).locale(Locale.ENGLISH))
+                .andReturn().getResponse().getContentAsString();
+        assertThat(english).contains("Replaced by KH-R26-000001", "Replaces KH-F26-000001 · 0 € net",
+                "Reason: Other — sede equivocada", "Issued by carla on 09/10/2026 13:45");
+        String portuguese = mockMvc.perform(as("ROLE_MANAGER", get("/kebab/counter/tickets")).locale(Locale.forLanguageTag("pt")))
+                .andReturn().getResponse().getContentAsString();
+        assertThat(portuguese).contains("Substituída por KH-R26-000001", "Substitui KH-F26-000001 · 0 € líquido",
+                "Motivo: Outro — sede equivocada", "Emitida por carla em 09/10/2026 13:45");
     }
 
     @Test

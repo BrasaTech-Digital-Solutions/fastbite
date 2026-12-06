@@ -179,11 +179,20 @@ document.getElementById('correctForm').addEventListener('submit', event => {
   event.preventDefault();
   submitGuarded('correct', event.currentTarget, document.getElementById('correctError'), async () => {
     const ticket = await post(`/counter/api/tickets/${encodeURIComponent(current.id)}/correct-recipient`,
-        invoiceDetails('cor'));
+        { ...invoiceDetails('cor'), reason: document.getElementById('correctReason').value,
+          note: document.getElementById('correctNote').value.trim() || null });
     closeDialog('correctModal');
     done(page.dataset.doneCorrect, ticket);
   });
 });
+
+// "Other" needs a note saying what was wrong; the server checks it too
+const correctReason = document.getElementById('correctReason');
+const syncCorrectNote = () => {
+  document.getElementById('correctNote').required = correctReason.value === 'OTHER';
+};
+correctReason.addEventListener('change', syncCorrectNote);
+document.getElementById('correctForm').addEventListener('reset', () => setTimeout(syncCorrectNote));
 
 // Opened from the owner console for one invoice: its correction form opens straight away
 if (page.dataset.correctTicket) {

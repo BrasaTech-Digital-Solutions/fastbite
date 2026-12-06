@@ -263,7 +263,8 @@
 <div th:unless="${#lists.isEmpty(closedTickets)}" class="ws-mt">
 <div class="billing-row" th:each="t : ${closedTickets}">
 <strong th:text="${t.fullNumber()}">KHC-T26-000001</strong>
-<span class="fine" th:text="${#temporals.format(t.issuedAt(), 'dd/MM/yyyy HH:mm') + ' · ' + t.kind().name() + ' · ' + t.total() + ' €'}"></span>
+<span class="fine"><span th:text="${#temporals.format(t.issuedAt(), 'dd/MM/yyyy HH:mm') + ' · ' + t.kind().name() + ' · ' + t.total() + ' €'}"></span>
+<th:block th:replace="~{fastfood/fragments/correction :: ownerLabel(${t}, ${substitutedBy})}"></th:block></span>
 <a class="text-link" th:href="@{/owner/workspace/{tenant}/tickets/{id}(tenant=${selected.tenantId},id=${t.id()})}" target="_blank" rel="noopener" th:text="#{workspace.rebuild.more.7}">View / print ticket ↗</a>
 </div>
 </div>

@@ -182,6 +182,16 @@
   color: var(--color-text-muted);
 }
 
+/* An invoice replaced by a customer correction: it stays in the list, muted */
+.tickets-substituted-row {
+  color: var(--color-text-muted);
+}
+
+.tickets-trail {
+  display: block;
+  font-size: 0.8125rem;
+}
+
 .tickets-cancelled-note {
   display: flex;
   flex-wrap: wrap;

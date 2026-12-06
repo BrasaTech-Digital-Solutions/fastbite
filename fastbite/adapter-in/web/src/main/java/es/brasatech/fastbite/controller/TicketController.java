@@ -4,6 +4,7 @@ import es.brasatech.fastbite.application.fiscal.FiscalProfileService;
 import es.brasatech.fastbite.application.fiscal.FiscalTicketService;
 import es.brasatech.fastbite.config.RequiresVerifactuAuthorization;
 import es.brasatech.fastbite.domain.exception.LocalizedRejection;
+import es.brasatech.fastbite.domain.fiscal.CustomerCorrectionReason;
 import es.brasatech.fastbite.domain.fiscal.FiscalTicket;
 import es.brasatech.fastbite.domain.fiscal.PaymentMethod;
 import es.brasatech.fastbite.dto.counter.InvoiceDetails;
@@ -56,6 +57,20 @@ public class TicketController {
     public record CancelRequest(String reason) {
     }
 
+    /**
+     * The corrected customer, as on a full invoice, and why it is corrected.
+     *
+     * @param reason the {@link es.brasatech.fastbite.domain.fiscal.CustomerCorrectionReason.Code} chosen
+     * @param note   what the manager adds; required for OTHER
+     */
+    public record CorrectRecipientRequest(String taxId, String country, String name, String address, String idType,
+            String reason, String note) {
+
+        InvoiceDetails invoice() {
+            return new InvoiceDetails(taxId, country, name, address, idType);
+        }
+    }
+
     @ResponseBody
     @RequiresVerifactuAuthorization
     @PostMapping("/counter/api/settle")
@@ -92,12 +107,13 @@ public class TicketController {
     @ResponseBody
     @RequiresVerifactuAuthorization
     @PostMapping("/counter/api/tickets/{ticketId}/correct-recipient")
-    public Map<String, Object> correctRecipient(@PathVariable String ticketId, @RequestBody InvoiceDetails request,
+    public Map<String, Object> correctRecipient(@PathVariable String ticketId, @RequestBody CorrectRecipientRequest request,
             Authentication user) {
         if (!mayRefund(user)) {
             throw new LocalizedRejection("ticket.error.correctRole", "Only a manager can correct an invoice");
         }
-        return summary(tickets.correctRecipient(ticketId, request.toRecipient(), user.getName()));
+        return summary(tickets.correctRecipient(ticketId, request.invoice().toRecipient(), request.reason(),
+                request.note(), user.getName()));
     }
 
     /**
@@ -150,10 +166,15 @@ public class TicketController {
         Map<String, String> correctedBy = new LinkedHashMap<>();
         issued.stream().filter(ticket -> ticket.corrects() != null)
                 .forEach(ticket -> correctedBy.put(ticket.corrects().ticketId(), ticket.fullNumber()));
+        // Invoices replaced by a customer correction show it, with its reason, who and when
+        Map<String, FiscalTicket> substitutedBy = FiscalTicket.substitutions(issued);
         // Corrections issued on a later day still change what can be done with an earlier ticket
-        issued.stream().filter(ticket -> !correctedBy.containsKey(ticket.id()))
-                .forEach(ticket -> tickets.corrections(ticket.id()).stream().findFirst()
-                        .ifPresent(correction -> correctedBy.put(ticket.id(), correction.fullNumber())));
+        issued.stream().filter(ticket -> !correctedBy.containsKey(ticket.id())).forEach(ticket -> {
+            List<FiscalTicket> later = tickets.corrections(ticket.id());
+            later.stream().findFirst().ifPresent(correction -> correctedBy.put(ticket.id(), correction.fullNumber()));
+            later.stream().filter(FiscalTicket::customerCorrection).findFirst()
+                    .ifPresent(correction -> substitutedBy.put(ticket.id(), correction));
+        });
 
         Map<String, es.brasatech.fastbite.domain.fiscal.TicketCancellation> cancelled = new LinkedHashMap<>();
         issued.forEach(ticket -> tickets.cancellation(ticket.id()).ifPresent(c -> cancelled.put(ticket.id(), c)));
@@ -164,12 +185,15 @@ public class TicketController {
         model.addAttribute("today", tickets.today());
         model.addAttribute("tickets", issued.reversed());
         model.addAttribute("correctedBy", correctedBy);
+        model.addAttribute("substitutedBy", substitutedBy);
         model.addAttribute("cancelled", cancelled);
         model.addAttribute("methods", report.methods());
         model.addAttribute("net", report.net());
         model.addAttribute("tips", report.tips());
         model.addAttribute("training", tickets.training());
         model.addAttribute("mayRefund", mayRefund(user));
+        model.addAttribute("correctionReasons", CustomerCorrectionReason.Code.values());
+        model.addAttribute("correctionNoteMax", CustomerCorrectionReason.NOTE_MAX);
         // Opened from the owner console's refused records: the correction form opens by itself
         if (correct != null && mayRefund(user)) {
             model.addAttribute("correctTicket", correct);

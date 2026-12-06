@@ -3,7 +3,10 @@ package es.brasatech.fastbite.domain.fiscal;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
+import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * An invoice exactly as it was issued. Tickets are never changed or deleted: a mistake or a refund
@@ -77,6 +80,22 @@ public record FiscalTicket(
     /** A corrective invoice that issues this sale again with the customer's details corrected. */
     public boolean customerCorrection() {
         return kind == TicketKind.CUSTOMER_CORRECTION;
+    }
+
+    /** Why the customer was corrected, on a customer correction that gave one; null otherwise. */
+    public CustomerCorrectionReason customerCorrectionReason() {
+        return customerCorrection() && corrects != null ? CustomerCorrectionReason.parse(corrects.reason()) : null;
+    }
+
+    /**
+     * The invoices among these that a customer correction among them replaces, each with its
+     * correction, for lists that show "replaced by".
+     */
+    public static Map<String, FiscalTicket> substitutions(Collection<FiscalTicket> tickets) {
+        Map<String, FiscalTicket> replacedBy = new LinkedHashMap<>();
+        tickets.stream().filter(ticket -> ticket.customerCorrection() && ticket.corrects() != null)
+                .forEach(correction -> replacedBy.put(correction.corrects().ticketId(), correction));
+        return replacedBy;
     }
 
     /** The date printed on the ticket. */
