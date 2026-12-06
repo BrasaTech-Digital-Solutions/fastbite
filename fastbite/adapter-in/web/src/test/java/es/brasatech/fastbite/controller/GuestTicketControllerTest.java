@@ -94,6 +94,32 @@ class GuestTicketControllerTest {
         assertThat(model).doesNotContainKeys("guestCorrection", "guestCorrectionUrl", "guestInvoiceAction");
     }
 
+    @Test void aGuestWithAWrongEuVatNumberIsToldWhichCountryAndWhichField() {
+        TenantContext.setCurrentTenant("kebab");
+        var bundle = new org.springframework.context.support.ResourceBundleMessageSource();
+        bundle.setBasename("i18n/messages");
+        bundle.setDefaultEncoding("UTF-8");
+        bundle.setFallbackToSystemLocale(false);
+        VerifactuAuthorizationGate gate = mock(VerifactuAuthorizationGate.class);
+        GuestInvoiceRateLimit limit = mock(GuestInvoiceRateLimit.class);
+        GuestTicketController guest = new GuestTicketController(tickets, orders, signatures, counter, limit, bundle,
+                mock(GuestActionRateLimit.class), mock(GuestTicketMailPort.class), mock(PublicOrigin.class), gate);
+        when(gate.mayIssueTickets("kebab")).thenReturn(true);
+        when(limit.tryAcquire(anyString(), anyString())).thenReturn(true);
+        when(tickets.findById("one")).thenReturn(Optional.of(mock(FiscalTicket.class)));
+        when(tickets.replace(eq("one"), any(), eq("cliente online")))
+                .thenAnswer(call -> ((es.brasatech.fastbite.domain.fiscal.TicketRecipient) call.getArgument(1)).validated());
+        ExtendedModelMap model = new ExtendedModelMap();
+        MockHttpServletResponse response = new MockHttpServletResponse();
+
+        guest.requestInvoice("one", signatures.sign("kebab", "one"), "Dupont SARL", "FR 123 456 789 01", "FR", null, "02",
+                new MockHttpServletRequest(), response, model, java.util.Locale.of("es"));
+
+        assertThat(response.getStatus()).isEqualTo(400);
+        assertThat(model.getAttribute("invoiceError")).isEqualTo("El NIF-IVA no es válido para Francia. Revísalo con el cliente.");
+        assertThat(model.getAttribute("invoiceErrorField")).isEqualTo("taxId");
+    }
+
     @Test void sessionOnlyReceivesItsOwnTicketOnHostAndPrefixedRoutes() {
         TenantContext.setCurrentTenant("kebab");
         MockHttpSession session = new MockHttpSession();

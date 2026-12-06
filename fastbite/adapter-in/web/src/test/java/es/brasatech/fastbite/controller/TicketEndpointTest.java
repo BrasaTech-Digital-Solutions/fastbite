@@ -238,11 +238,34 @@ class TicketEndpointTest {
     }
 
     @Test
+    void aWrongEuVatNumberIsRefusedAtTheCounterNamingTheCountryInTheCashiersLanguage() throws Exception {
+        String wrongFrench = """
+                {"orderIds":["o1"],"paymentMethod":"CARD","invoice":{"taxId":"FR 123 456 789 01","country":"FR",
+                 "name":"Café de Paris SARL"}}""";
+        // The service checks the customer before it charges anything
+        when(tickets.settle(any(), any(), any(), any()))
+                .thenAnswer(call -> { ((TicketRecipient) call.getArgument(2)).validated(); return SALE; });
+        mockMvc.perform(as("ROLE_CASHIER", post("/counter/api/settle")).locale(Locale.forLanguageTag("es")).content(wrongFrench))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().string("El NIF-IVA no es válido para Francia. Revísalo con el cliente."));
+        mockMvc.perform(as("ROLE_CASHIER", post("/counter/api/settle")).locale(Locale.forLanguageTag("pt")).content(wrongFrench))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().string("O NIF-IVA não é válido para França. Confirme-o com o cliente."));
+
+        when(tickets.correctRecipient(eq("f1"), any(), eq("carla")))
+                .thenAnswer(call -> { ((TicketRecipient) call.getArgument(1)).validated(); return SALE; });
+        mockMvc.perform(as("ROLE_MANAGER", post("/counter/api/tickets/f1/correct-recipient")).locale(Locale.ENGLISH)
+                        .content("{\"taxId\":\"EL039868211\",\"country\":\"GR\",\"name\":\"Taverna Kriti\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().string("The EU VAT number is not valid for Greece. Check it with the customer."));
+    }
+
+    @Test
     void aFullInvoiceInPlaceOfATicketCarriesTheDocumentTypeOrTheEuDefault() throws Exception {
         when(tickets.replace(eq("t1"), any(), eq("carla"))).thenReturn(SALE);
 
         mockMvc.perform(as("ROLE_CASHIER", post("/counter/api/tickets/t1/invoice")).content("""
-                        {"taxId":"FR12345678901","country":"FR","name":"Café de Paris SARL"}"""))
+                        {"taxId":"FR04409414364","country":"FR","name":"Café de Paris SARL"}"""))
                 .andExpect(status().isOk());
         mockMvc.perform(as("ROLE_CASHIER", post("/counter/api/tickets/t1/invoice")).content("""
                         {"taxId":"A9876543","country":"CH","name":"Hans Muster","idType":"07"}"""))

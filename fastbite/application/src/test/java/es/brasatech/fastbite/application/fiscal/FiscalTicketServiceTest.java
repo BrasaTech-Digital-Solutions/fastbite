@@ -240,7 +240,7 @@ class FiscalTicketServiceTest {
         FiscalTicket sale = production.settle(List.of(kebab.id()), FiscalTicketService.Payment.of(PaymentMethod.CARD, null),
                 null, "carla");
 
-        FiscalTicket invoice = production.replace(sale.id(), new TicketRecipient("FR12345678901", "FR", "Dupont SARL", null),
+        FiscalTicket invoice = production.replace(sale.id(), new TicketRecipient("04409414364", "FR", "Dupont SARL", null),
                 "carla");
 
         assertThat(invoice.kind()).isEqualTo(TicketKind.REPLACEMENT);
@@ -261,6 +261,48 @@ class FiscalTicketServiceTest {
                 .isInstanceOf(LocalizedRejection.class).extracting(e -> ((LocalizedRejection) e).key())
                 .isEqualTo("recipient.error.taxIdInvalid");
         assertThat(tickets.issued).isEmpty();
+    }
+
+    @Test
+    void anEuVatNumberIsCheckedOfflineAtTheCounterTheReplacementAndTheCorrection() {
+        assertThatThrownBy(() -> production.settle(List.of(kebab.id()), FiscalTicketService.Payment.of(PaymentMethod.CARD, null),
+                new TicketRecipient("DE113866164", "DE", "Müller GmbH", null), "carla"))
+                .isInstanceOf(LocalizedRejection.class).extracting(e -> ((LocalizedRejection) e).key())
+                .isEqualTo("recipient.error.vatInvalid");
+        FiscalTicket sale = production.settle(List.of(kebab.id()), FiscalTicketService.Payment.of(PaymentMethod.CARD, null),
+                null, "carla");
+        assertThatThrownBy(() -> production.replace(sale.id(), new TicketRecipient("FR12345678901", "FR", "Dupont SARL", null),
+                "carla"))
+                .isInstanceOf(LocalizedRejection.class).extracting(e -> ((LocalizedRejection) e).key())
+                .isEqualTo("recipient.error.vatInvalid");
+
+        FiscalTicket full = production.settle(List.of(beer.id()), FiscalTicketService.Payment.of(PaymentMethod.CARD, null),
+                new TicketRecipient("113 866 163", "de", "Müller GmbH", null), "carla");
+        assertThat(full.recipient().taxId()).as("written with its prefix, as the AEAT takes it").isEqualTo("DE113866163");
+        assertThatThrownBy(() -> production.correctRecipient(full.id(),
+                new TicketRecipient("EL039868211", "GR", "Taverna Kriti", null), "manager"))
+                .isInstanceOf(LocalizedRejection.class).extracting(e -> ((LocalizedRejection) e).key())
+                .isEqualTo("recipient.error.vatInvalid");
+        FiscalTicket corrective = production.correctRecipient(full.id(),
+                new TicketRecipient("039868210", "GR", "Taverna Kriti", null), "manager");
+        assertThat(corrective.recipient().taxId()).isEqualTo("EL039868210");
+    }
+
+    @Test
+    void aStoredInvoiceWhoseVatNumberWouldNoLongerPassIsStillRefundedAsIssued() {
+        FiscalTicket full = production.settle(List.of(beer.id()), FiscalTicketService.Payment.of(PaymentMethod.CARD, null),
+                new TicketRecipient("DE113866163", "DE", "Müller GmbH", null), "carla");
+        // As read back from a ticket issued before the offline check: a number without prefix and a wrong check digit
+        TicketRecipient old = new TicketRecipient("12345678901", "FR", "Dupont SARL", null, RecipientIdType.VAT_NUMBER);
+        FiscalTicket stored = new FiscalTicket(full.id(), full.kind(), full.series(), full.number(), full.fullNumber(),
+                full.training(), full.issuedAt(), full.issuedBy(), full.issuer(), old, full.lines(), full.discount(),
+                full.total(), full.vat(), full.tip(), full.paymentMethod(), full.cashReceived(), full.change(),
+                full.corrects(), full.orderIds(), full.orderNumbers(), full.tableName(), full.paymentReference());
+        tickets.issued.set(tickets.issued.indexOf(full), stored);
+
+        FiscalTicket refund = production.refund(full.id(), "Wrong dish", "manager");
+
+        assertThat(refund.recipient()).as("the refund names the customer exactly as the invoice did").isEqualTo(old);
     }
 
     @Test

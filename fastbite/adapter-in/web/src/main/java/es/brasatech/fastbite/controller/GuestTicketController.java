@@ -143,10 +143,10 @@ public class GuestTicketController {
             return ticket(ticketId, signature, request, response, model);
         } catch (LocalizedRejection rejection) {
             response.setStatus(400);
-            model.addAttribute("invoiceError", messages.getMessage(rejection.key(), rejection.args(), rejection.getMessage(), locale));
+            model.addAttribute("invoiceError", RejectionMessages.resolve(rejection, messages, locale));
             String field = switch (rejection.key()) {
                 case "recipient.error.name" -> "name";
-                case "recipient.error.taxId", "recipient.error.taxIdInvalid" -> "taxId";
+                case "recipient.error.taxId", "recipient.error.taxIdInvalid", "recipient.error.vatInvalid" -> "taxId";
                 case "recipient.error.country" -> "country";
                 case "recipient.error.idType", "recipient.error.idTypeInvalid" -> "idType";
                 case "recipient.error.length" -> name != null && name.strip().length() > 120 ? "name" : "address";

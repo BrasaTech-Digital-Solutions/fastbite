@@ -38,7 +38,7 @@ public class BadRequestAdvice {
     @ResponseStatus(HttpStatus.BAD_REQUEST)
     public String rejected(IllegalArgumentException rejection, Locale locale) {
         if (rejection instanceof LocalizedRejection localized) {
-            return messages.getMessage(localized.key(), localized.args(), localized.getMessage(), locale);
+            return RejectionMessages.resolve(localized, messages, locale);
         }
         return rejection.getMessage();
     }

@@ -55,7 +55,11 @@ public record TicketRecipient(String taxId, String country, String name, String 
         return RecipientIdType.isEu(country) ? RecipientIdType.VAT_NUMBER.code() : RecipientIdType.OFFICIAL_ID.code();
     }
 
-    /** Checks the customer can be named on an invoice; throws with a message for the cashier if not. */
+    /**
+     * Checks the customer can be named on a new invoice; throws with a message for the cashier if not. Returns the
+     * customer as the invoice names it: an EU VAT number gains its country prefix. Stored tickets are never
+     * checked again, so their customers read back as they were issued.
+     */
     public TicketRecipient validated() {
         if (name == null || name.isBlank()) {
             throw new LocalizedRejection("recipient.error.name", "Enter the customer's name or company name for the invoice");
@@ -66,7 +70,11 @@ public record TicketRecipient(String taxId, String country, String name, String 
         if (!country.matches("[A-Z]{2}")) {
             throw new LocalizedRejection("recipient.error.country", "Choose the country of the customer's tax ID");
         }
-        if (spanish() ? !SpanishTaxId.isValid(taxId) : !taxId.matches("[A-Z0-9]{2,20}")) {
+        String checkedTaxId = taxId;
+        if (!spanish() && idType == RecipientIdType.VAT_NUMBER) {
+            // An EU VAT number is checked offline and written with its country prefix (EL for Greece)
+            checkedTaxId = EuVatNumber.normalised(country, taxId);
+        } else if (spanish() ? !SpanishTaxId.isValid(taxId) : !taxId.matches("[A-Z0-9]{2,20}")) {
             throw new LocalizedRejection("recipient.error.taxIdInvalid", "The customer's tax ID is not valid");
         }
         if (!spanish() && idType == null) {
@@ -75,6 +83,6 @@ public record TicketRecipient(String taxId, String country, String name, String 
         if (name.length() > 120 || (address != null && address.length() > 200)) {
             throw new LocalizedRejection("recipient.error.length", "The customer's details are too long for the invoice");
         }
-        return this;
+        return checkedTaxId.equals(taxId) ? this : new TicketRecipient(checkedTaxId, country, name, address, idType);
     }
 }

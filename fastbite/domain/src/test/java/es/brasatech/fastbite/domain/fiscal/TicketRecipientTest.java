@@ -21,10 +21,40 @@ class TicketRecipientTest {
 
     @Test
     void anEuCustomerDefaultsToTheirVatNumber() {
-        var recipient = new TicketRecipient("FR12345678901", "fr", "Café de Paris SARL", null).validated();
+        var recipient = new TicketRecipient("FR12345678901", "fr", "Café de Paris SARL", null);
 
         assertThat(recipient.idType()).isEqualTo(RecipientIdType.VAT_NUMBER);
         assertThat(recipient.idTypeCode()).isEqualTo("02");
+    }
+
+    @Test
+    void aNewEuVatNumberIsCheckedAndWrittenWithItsCountryPrefix() {
+        var french = new TicketRecipient("04 409 414 364", "FR", "Café de Paris SARL", null).validated();
+        var greek = new TicketRecipient("GR 039868210", "GR", "Taverna Kriti", null).validated();
+
+        assertThat(french.taxId()).isEqualTo("FR04409414364");
+        assertThat(greek.taxId()).as("Greece is EL in a VAT number").isEqualTo("EL039868210");
+        assertThat(greek.country()).isEqualTo("GR");
+        assertThatThrownBy(() -> new TicketRecipient("FR12345678901", "FR", "Café de Paris SARL", null).validated())
+                .isInstanceOfSatisfying(LocalizedRejection.class, rejection -> {
+                    assertThat(rejection.key()).isEqualTo("recipient.error.vatInvalid");
+                    assertThat(rejection.args()).containsExactly(java.util.Locale.of("", "FR"));
+                });
+        assertThatThrownBy(() -> new TicketRecipient("123456789", "GB", "John Smith", null, RecipientIdType.VAT_NUMBER)
+                .validated())
+                .as("a NIF-IVA is an EU number")
+                .isInstanceOfSatisfying(LocalizedRejection.class,
+                        rejection -> assertThat(rejection.key()).isEqualTo("recipient.error.vatInvalid"));
+    }
+
+    @Test
+    void anotherDocumentOrAStoredCustomerIsNotCheckedAsAVatNumber() {
+        // Another document of an EU customer is checked for its shape only
+        assertThat(new TicketRecipient("FR12345678901", "FR", "Jean Dupont", null, RecipientIdType.PASSPORT).validated()
+                .taxId()).isEqualTo("FR12345678901");
+        // Read back from a stored ticket: the customer is the one it was issued to, never checked again
+        assertThat(new TicketRecipient("12345678901", "FR", "Café de Paris SARL", null, RecipientIdType.VAT_NUMBER)
+                .taxId()).isEqualTo("12345678901");
     }
 
     @Test
