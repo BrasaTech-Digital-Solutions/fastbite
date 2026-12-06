@@ -428,6 +428,36 @@ class FiscalTicketServiceTest {
     }
 
     @Test
+    void aCorrectedInvoiceCanOnlyBeRefundedOnceRegardlessOfWhichVersionIsRefunded() {
+        FiscalTicket full = production.settle(List.of(kebab.id()), FiscalTicketService.Payment.of(PaymentMethod.CARD, null),
+                new TicketRecipient("12345678Z", "ES", "Wrong SL", null), "carla");
+        FiscalTicket first = production.correctRecipient(full.id(),
+                new TicketRecipient("B12345674", "ES", "Halfway SL", null), "WRONG_TAX_ID", null, "manager");
+        FiscalTicket second = production.correctRecipient(first.id(),
+                new TicketRecipient("B12345674", "ES", "Right SL", null), "WRONG_CUSTOMER", null, "manager");
+
+        FiscalTicket refund = production.refund(full.id(), "Wrong dish", "manager");
+        assertThat(refund.corrects().ticketId()).isEqualTo(second.id());
+
+        for (FiscalTicket version : List.of(full, first, second)) {
+            assertThatThrownBy(() -> production.refund(version.id(), "Again", "manager"))
+                    .as("refunding %s after refund", version.fullNumber())
+                    .isInstanceOf(LocalizedRejection.class).extracting(e -> ((LocalizedRejection) e).key())
+                    .isEqualTo("ticket.error.alreadyRefunded");
+        }
+
+        FiscalTicket full2 = production.settle(List.of(beer.id()), FiscalTicketService.Payment.of(PaymentMethod.CARD, null),
+                new TicketRecipient("12345678Z", "ES", "Wrong 2 SL", null), "carla");
+        FiscalTicket corr2 = production.correctRecipient(full2.id(),
+                new TicketRecipient("B12345674", "ES", "Right 2 SL", null), "WRONG_TAX_ID", null, "manager");
+        production.refund(corr2.id(), "Wrong dish", "manager");
+
+        assertThatThrownBy(() -> production.refund(full2.id(), "Again on original", "manager"))
+                .isInstanceOf(LocalizedRejection.class).extracting(e -> ((LocalizedRejection) e).key())
+                .isEqualTo("ticket.error.alreadyRefunded");
+    }
+
+    @Test
     void onlyAnInvoiceNamingACustomerIsCorrectedWithNewValidDetailsAndACorrectedOneIsNotCancelled() {
         FiscalTicket simplified = production.settle(List.of(kebab.id()), FiscalTicketService.Payment.of(PaymentMethod.CARD, null),
                 null, "carla");

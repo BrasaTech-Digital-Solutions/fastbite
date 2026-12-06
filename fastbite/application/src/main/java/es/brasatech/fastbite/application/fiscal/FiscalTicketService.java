@@ -276,11 +276,11 @@ public class FiscalTicketService {
         if (reason == null || reason.isBlank() || reason.length() > 200) {
             throw new LocalizedRejection("ticket.error.refundReason", "Say why the ticket is refunded (up to 200 characters)");
         }
-        tickets.findCorrection(ticketId, TicketKind.REPLACEMENT).ifPresent(replacement -> {
+        tickets.findCorrection(original.id(), TicketKind.REPLACEMENT).ifPresent(replacement -> {
             throw new LocalizedRejection("ticket.error.refundReplacement", "Ticket " + original.fullNumber() + " was replaced by invoice "
                     + replacement.fullNumber() + ": refund that invoice instead", original.fullNumber(), replacement.fullNumber());
         });
-        tickets.findCorrection(ticketId, TicketKind.RECTIFYING).ifPresent(done -> {
+        tickets.findCorrection(original.id(), TicketKind.RECTIFYING).ifPresent(done -> {
             throw new LocalizedRejection("ticket.error.alreadyRefunded", "Ticket " + original.fullNumber() + " was already refunded by " + done.fullNumber(), original.fullNumber(), done.fullNumber());
         });
         requireFiscalDetails();
