@@ -184,11 +184,82 @@ public class FiscalTicketService {
     }
 
     /**
+     * Corrects the customer named on a full invoice (F1), on a replacement (F3) or on an earlier
+     * correction, at any later date: issues a corrective invoice by substitution in the corrective
+     * series, with the same lines and amounts, the corrected customer and a reference to the invoice
+     * it corrects. The customer gets the new invoice; the one it corrects is never changed. The
+     * tax agency gets the corrective's record (R4, TipoRectificativa S); the corrected invoice's own
+     * record is left as the agency answered it, refused or accepted (AEAT developer FAQ v1.3, 17,
+     * case 2.a: "no habría que hacer nada más en cuanto a la factura errónea original ni a su/s RF").
+     *
+     * <p>Why a corrective invoice: RD 1619/2012, art. 15.1, requires one when an invoice does not
+     * meet art. 6 (6.1.c name, 6.1.d NIF, 6.1.e address of the customer), and a subsanación is only
+     * for record data whose correction "no exige la emisión de una factura rectificativa" (AEAT
+     * Validaciones y errores v1.2.2, annex "Cuadro operativa alta").
+     *
+     * <p>DECISION NEEDED: advisor to confirm. Chosen by default: R4 ("dato no monetario" consignado
+     * erróneamente, AEAT FAQ "Tipo de facturas") by substitution (S), carrying the corrected
+     * invoice's own base and VAT as ImporteRectificacion, so the net change is zero. Alternatives:
+     * R1, or by differences (I) with zero amounts.
+     *
+     * <p>One correction per invoice: correcting it again corrects the latest correction, so the
+     * corrections form a chain and the invoice that stands is always its last link. A refund of
+     * any invoice of the chain refunds that last link, with the corrected customer.
+     *
+     * @throws LocalizedRejection if the invoice names no customer, was refunded, cancelled or already
+     *                            corrected, the new details are not valid or change nothing
+     */
+    public FiscalTicket correctRecipient(String ticketId, TicketRecipient recipient, String issuedBy) {
+        tickets.lock(ticketId);
+        FiscalTicket original = find(ticketId);
+        if (!original.kind().namesRecipient()) {
+            throw new LocalizedRejection("ticket.error.correctKind", "Only a full invoice names a customer to correct");
+        }
+        requireNotCancelled(original);
+        tickets.findCorrection(ticketId, TicketKind.CUSTOMER_CORRECTION).ifPresent(done -> {
+            throw new LocalizedRejection("ticket.error.alreadyCorrected", "Invoice " + original.fullNumber()
+                    + " was already corrected by " + done.fullNumber() + ": correct that invoice instead",
+                    original.fullNumber(), done.fullNumber());
+        });
+        tickets.findCorrection(ticketId, TicketKind.RECTIFYING).ifPresent(done -> {
+            throw new LocalizedRejection("ticket.error.alreadyRefunded", "Ticket " + original.fullNumber() + " was already refunded by " + done.fullNumber(), original.fullNumber(), done.fullNumber());
+        });
+        if (recipient == null) {
+            throw new LocalizedRejection("recipient.error.name", "Enter the customer's details for the invoice");
+        }
+        TicketRecipient customer = recipient.validated();
+        if (customer.equals(original.recipient())) {
+            throw new LocalizedRejection("ticket.error.correctSame", "The customer's details are the same as on the invoice");
+        }
+        requireFiscalDetails();
+        verifactuGate.requireMayIssueTickets();
+        return add(TicketKind.CUSTOMER_CORRECTION, original.training(), original.lines(), original.discount(),
+                original.total(), new Payment(original.paymentMethod(), null, original.tip(), original.paymentReference()),
+                customer, new FiscalTicket.Correction(original.id(), original.fullNumber(), original.issuedOn(), null),
+                original.orderIds(), original.orderNumbers(), original.tableName(), issuedBy);
+    }
+
+    /** The invoice that stands for a ticket: its latest customer correction, or the ticket itself. */
+    private FiscalTicket currentVersion(FiscalTicket ticket) {
+        FiscalTicket current = ticket;
+        for (Optional<FiscalTicket> next = tickets.findCorrection(current.id(), TicketKind.CUSTOMER_CORRECTION);
+                next.isPresent(); next = tickets.findCorrection(current.id(), TicketKind.CUSTOMER_CORRECTION)) {
+            current = next.get();
+        }
+        return current;
+    }
+
+    /**
      * Refunds a ticket in full by issuing a rectifying ticket that reverses it, and marks its orders refunded.
      */
     public FiscalTicket refund(String ticketId, String reason, String issuedBy) {
         tickets.lock(ticketId);
-        FiscalTicket original = find(ticketId);
+        // An invoice whose customer was corrected is refunded through its latest correction, so the
+        // refund names the corrected customer and corrects the invoice that stands
+        FiscalTicket original = currentVersion(find(ticketId));
+        if (!original.id().equals(ticketId)) {
+            tickets.lock(original.id());
+        }
         requireNotCancelled(original);
         if (original.kind() == TicketKind.RECTIFYING) {
             throw new LocalizedRejection("ticket.error.refundRefund", "A refund cannot be refunded");
@@ -243,6 +314,7 @@ public class FiscalTicketService {
         }
         requireNotCancelled(ticket);
         tickets.findCorrection(ticketId, TicketKind.REPLACEMENT).or(() -> tickets.findCorrection(ticketId, TicketKind.RECTIFYING))
+                .or(() -> tickets.findCorrection(ticketId, TicketKind.CUSTOMER_CORRECTION))
                 .ifPresent(done -> {
                     throw new LocalizedRejection("ticket.error.cancelCorrected", "Ticket " + ticket.fullNumber()
                             + " was already refunded or replaced by " + done.fullNumber() + " and can no longer be cancelled",
@@ -278,11 +350,12 @@ public class FiscalTicketService {
         return tickets.findSaleByOrderId(orderId);
     }
 
-    /** The replacement and the refund issued for a ticket, if any. */
+    /** The replacement, the customer correction and the refund issued for a ticket, if any. */
     @Transactional(readOnly = true)
     public List<FiscalTicket> corrections(String ticketId) {
         List<FiscalTicket> found = new ArrayList<>();
         tickets.findCorrection(ticketId, TicketKind.REPLACEMENT).ifPresent(found::add);
+        tickets.findCorrection(ticketId, TicketKind.CUSTOMER_CORRECTION).ifPresent(found::add);
         tickets.findCorrection(ticketId, TicketKind.RECTIFYING).ifPresent(found::add);
         return found;
     }

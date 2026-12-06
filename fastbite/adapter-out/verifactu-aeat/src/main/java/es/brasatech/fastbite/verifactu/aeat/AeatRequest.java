@@ -113,7 +113,18 @@ final class AeatRequest {
             }
         }
         text(xml, "TipoFactura", type);
-        if (type.startsWith("R")) {
+        if (type.startsWith("R") && ticket.customerCorrection()) {
+            // By substitution: the corrective invoice issues the sale again, with the corrected customer,
+            // and says what it replaces (Validaciones v1.2.2, 6: ImporteRectificacion required with S)
+            text(xml, "TipoRectificativa", "S");
+            invoices(xml, "FacturasRectificadas", "IDFacturaRectificada", record.corrected());
+            // A customer correction copies the lines and amounts of the invoice it corrects, so its own
+            // base and VAT are the rectified ones: the net change is zero
+            xml.writeStartElement(SF, "ImporteRectificacion");
+            text(xml, "BaseRectificada", Verifactu.amount(ticket.vat() == null ? BigDecimal.ZERO : ticket.vat().base()));
+            text(xml, "CuotaRectificada", Verifactu.amount(record.taxTotal()));
+            xml.writeEndElement();
+        } else if (type.startsWith("R")) {
             // By differences: the corrective invoice carries the negative amounts of the refund
             text(xml, "TipoRectificativa", "I");
             invoices(xml, "FacturasRectificadas", "IDFacturaRectificada", record.corrected());

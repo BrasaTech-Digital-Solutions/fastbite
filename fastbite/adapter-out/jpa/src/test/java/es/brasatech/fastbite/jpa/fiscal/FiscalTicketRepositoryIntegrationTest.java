@@ -207,6 +207,31 @@ class FiscalTicketRepositoryIntegrationTest {
     }
 
     @Test
+    void aCustomerCorrectionIsStoredInTheCorrectiveSeriesAndFoundFromTheInvoiceItCorrects() {
+        String tenant = tenant();
+        FiscalTicket full = ticket(TicketKind.FULL, 1, "order-1", null);
+        in(tenant, () -> tickets.add(full));
+        FiscalTicket base = ticket(TicketKind.CUSTOMER_CORRECTION, 1, "order-1",
+                new FiscalTicket.Correction(full.id(), full.fullNumber(), full.issuedOn(), null));
+        TicketRecipient right = new TicketRecipient("B09767898", "ES", "Acme Hostelería SL", "Calle Real 1");
+        FiscalTicket correction = new FiscalTicket(base.id(), base.kind(), base.series(), base.number(), base.fullNumber(),
+                false, base.issuedAt(), base.issuedBy(), base.issuer(), right, base.lines(), base.discount(), base.total(),
+                base.vat(), base.tip(), base.paymentMethod(), null, null, base.corrects(), base.orderIds(),
+                base.orderNumbers(), base.tableName(), null);
+        in(tenant, () -> tickets.add(correction));
+
+        FiscalTicket read = in(tenant, () -> tickets.findCorrection(full.id(), TicketKind.CUSTOMER_CORRECTION)).orElseThrow();
+        assertThat(read.fullNumber()).isEqualTo("KH-R26-000001");
+        assertThat(read.kind()).isEqualTo(TicketKind.CUSTOMER_CORRECTION);
+        assertThat(read.recipient()).isEqualTo(right);
+        assertThat(read.corrects().ticketId()).isEqualTo(full.id());
+        assertThat(in(tenant, () -> tickets.findById(full.id())).orElseThrow().recipient())
+                .as("the corrected invoice reads as issued").isEqualTo(full.recipient());
+        // Not a sale: the order still points at the invoice that charged it
+        assertThat(in(tenant, () -> tickets.findSaleByOrderId("order-1"))).map(FiscalTicket::id).hasValue(full.id());
+    }
+
+    @Test
     void aCancelledTicketStaysAndFreesItsOrdersToBeChargedAgain() {
         String tenant = tenant();
         var sale = in(tenant, () -> tickets.add(ticket(TicketKind.SIMPLIFIED, 1, "order-1", null)));

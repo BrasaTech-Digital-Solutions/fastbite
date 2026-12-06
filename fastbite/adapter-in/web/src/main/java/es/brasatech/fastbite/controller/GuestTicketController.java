@@ -78,7 +78,9 @@ public class GuestTicketController {
         model.addAttribute("guestTicket", true);
         Object attribute = request.getAttribute(TenantRoutingResolver.TENANT_URL_PREFIX);
         String prefix = attribute == null ? "" : attribute.toString();
-        List<FiscalTicket> corrections = tickets.corrections(ticketId);
+        // A customer correction is the restaurant's business: the guest page stays as it was issued
+        List<FiscalTicket> corrections = tickets.corrections(ticketId).stream()
+                .filter(correction -> correction.kind() != TicketKind.CUSTOMER_CORRECTION).toList();
         boolean invoiceAvailable = ticket.kind() == TicketKind.SIMPLIFIED && corrections.isEmpty()
                 && tickets.cancellation(ticketId).isEmpty();
         // Every guest ticket offers an email form; resolve CSRF before streaming commits headers.

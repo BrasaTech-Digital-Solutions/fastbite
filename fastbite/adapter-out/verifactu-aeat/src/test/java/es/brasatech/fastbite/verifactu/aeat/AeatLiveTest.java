@@ -139,6 +139,44 @@ class AeatLiveTest {
                 assertThat(result.status()).isIn(VerifactuStatus.ACCEPTED, VerifactuStatus.ACCEPTED_WITH_ERRORS));
     }
 
+    /**
+     * Sends a full invoice to a customer with a well-formed NIF the AEAT does not know (99999999R), then,
+     * a minute later, the corrective invoice by substitution (R4, TipoRectificativa S) that names the
+     * right customer: the certificate holder itself, so no third party's data is used. The first is
+     * expected to be refused or accepted with errors; the corrective, which refers to it, accepted.
+     */
+    @Test
+    void theAeatTestEnvironmentTakesACustomerCorrection() throws InterruptedException {
+        String nif = env("VERIFACTU_LIVE_NIF");
+        String name = env("VERIFACTU_LIVE_NAME");
+        VerifactuSystem system = new VerifactuSystem(name, nif, "FastBite", "FB", "1.0", "Servicios de restauración");
+        var submitter = new AeatVerifactuSubmitter(env("VERIFACTU_CERTIFICATE_PATH"),
+                env("VERIFACTU_CERTIFICATE_PASSWORD"), false, false, "", system, (issuer, at) -> false);
+        String stamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("MMddHHmmss"));
+        var installation = new VerifactuSubmitter.Installation("live-FBCOR" + stamp, false);
+        OffsetDateTime now = OffsetDateTime.now(ZoneId.of("Europe/Madrid")).truncatedTo(ChronoUnit.SECONDS);
+        var issuer = new FiscalTicket.Issuer(name, null, nif, "Calle de prueba 1", "28013", "Madrid", "Madrid", null);
+        FiscalTicket wrong = AeatFixtures.ticket(now, issuer, TicketKind.FULL, "FBCOR" + stamp + "-F-000001",
+                new es.brasatech.fastbite.domain.fiscal.TicketRecipient("99999999R", "ES", "Cliente equivocado", null),
+                null, "12.10", "10");
+        VerifactuSubmitter.Submission sale = AeatFixtures.submission(wrong, "F1", null, now);
+        var first = submitter.submit(system, installation, List.of(sale), false);
+        System.out.println("AEAT answered the invoice to the wrong customer: " + first);
+        assertThat(first).singleElement();
+
+        Thread.sleep(61_000);
+        OffsetDateTime later = OffsetDateTime.now(ZoneId.of("Europe/Madrid")).truncatedTo(ChronoUnit.SECONDS);
+        FiscalTicket corrective = AeatFixtures.ticket(later, issuer, TicketKind.CUSTOMER_CORRECTION,
+                "FBCOR" + stamp + "-R-000001", new es.brasatech.fastbite.domain.fiscal.TicketRecipient(nif, "ES", name, null),
+                new FiscalTicket.Correction(wrong.id(), wrong.fullNumber(), wrong.issuedOn(), null), "12.10", "10");
+        VerifactuSubmitter.Submission correction = AeatFixtures.submission(corrective, "R4", sale.record(), later);
+        var second = submitter.submit(system, installation, List.of(correction), false);
+
+        System.out.println("AEAT answered the corrective invoice (R4, S): " + second);
+        assertThat(second).singleElement().satisfies(result ->
+                assertThat(result.status()).isIn(VerifactuStatus.ACCEPTED, VerifactuStatus.ACCEPTED_WITH_ERRORS));
+    }
+
     /** Sends an invoice, then its registro de anulación, a minute apart as the AEAT asks. */
     @Test
     void theAeatTestEnvironmentTakesACancellation() throws InterruptedException {

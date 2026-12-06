@@ -50,9 +50,20 @@ public class VerifactuService {
      *
      * @param toAmend     records refused or accepted with errors, newest first, which can be sent again amended
      * @param chainIntact the last record matches its fingerprint and the record before it
+     * @param correctedBy of those records, the ones whose invoice was since corrected with a corrective
+     *                    invoice (by record id, its number): nothing is to be sent again for them
+     * @param toCorrect   of those records, the ones the agency refused for the customer's details and not
+     *                    yet corrected (by record id, the ticket to correct): they are corrected with a
+     *                    corrective invoice, not sent again
      */
     public record Summary(boolean configured, String submitter, boolean training, Map<VerifactuStatus, Long> counts,
-            VerifactuRecord last, List<VerifactuRecord> toAmend, boolean chainIntact) {
+            VerifactuRecord last, List<VerifactuRecord> toAmend, boolean chainIntact, Map<String, String> correctedBy,
+            Map<String, FiscalTicket> toCorrect) {
+
+        public Summary(boolean configured, String submitter, boolean training, Map<VerifactuStatus, Long> counts,
+                VerifactuRecord last, List<VerifactuRecord> toAmend, boolean chainIntact) {
+            this(configured, submitter, training, counts, last, toAmend, chainIntact, Map.of(), Map.of());
+        }
 
         public long total() {
             return counts.values().stream().mapToLong(Long::longValue).sum();
@@ -165,6 +176,10 @@ public class VerifactuService {
         if (!original.amendable()) {
             throw new IllegalStateException("Only refused records and records accepted with errors can be amended");
         }
+        if (!original.cancels() && tickets.findCorrection(original.ticketId(), TicketKind.CUSTOMER_CORRECTION).isPresent()) {
+            // Its invoice was corrected with a corrective invoice, whose record settles the error
+            throw new IllegalStateException("The invoice of this record was corrected with a corrective invoice");
+        }
         // A refused cancellation is sent again with RechazoPrevio S; an invoice record with X while
         // the tax agency has never had the invoice
         boolean afterRejection = original.cancels() || neverAccepted(original);
@@ -249,8 +264,23 @@ public class VerifactuService {
         Map<VerifactuStatus, Long> counts = new EnumMap<>(VerifactuStatus.class);
         counts.putAll(records.countByStatus(chain));
         Optional<VerifactuRecord> last = records.findLast(chain);
+        List<VerifactuRecord> toAmend = records.findToAmend(chain, 20);
+        Map<String, String> correctedBy = new java.util.LinkedHashMap<>();
+        Map<String, FiscalTicket> toCorrect = new java.util.LinkedHashMap<>();
+        for (VerifactuRecord record : toAmend) {
+            if (record.cancels()) {
+                continue;
+            }
+            Optional<FiscalTicket> correction = tickets.findCorrection(record.ticketId(), TicketKind.CUSTOMER_CORRECTION);
+            if (correction.isPresent()) {
+                correctedBy.put(record.id(), correction.get().fullNumber());
+            } else if (Verifactu.recipientError(record.submission().error())) {
+                tickets.findById(record.ticketId()).filter(ticket -> ticket.kind().namesRecipient())
+                        .ifPresent(ticket -> toCorrect.put(record.id(), ticket));
+            }
+        }
         return new Summary(submitter.configured(), submitter.name(), training, counts, last.orElse(null),
-                records.findToAmend(chain, 20), intact(last));
+                toAmend, intact(last), correctedBy, toCorrect);
     }
 
     @Transactional(readOnly = true)

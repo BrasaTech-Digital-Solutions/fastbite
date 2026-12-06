@@ -13,7 +13,14 @@ public enum TicketKind {
     /** A full invoice issued later in place of a simplified one, when the customer asks for it afterwards. */
     REPLACEMENT("F"),
     /** A correction (factura rectificativa) of an earlier ticket, such as a refund. */
-    RECTIFYING("R");
+    RECTIFYING("R"),
+    /**
+     * A corrective invoice by substitution (factura rectificativa por sustitución) that issues a full
+     * invoice again with the customer's details corrected: same lines and amounts, the corrected
+     * customer, in the corrective series. It takes the place of the invoice it corrects, which stays
+     * exactly as it was issued (RD 1619/2012, art. 15.1: a wrong customer detail is corrected this way).
+     */
+    CUSTOMER_CORRECTION("R");
 
     private final String seriesLetter;
 
@@ -32,6 +39,6 @@ public enum TicketKind {
 
     /** Whether the ticket names the customer. */
     public boolean namesRecipient() {
-        return this == FULL || this == REPLACEMENT;
+        return this == FULL || this == REPLACEMENT || this == CUSTOMER_CORRECTION;
     }
 }

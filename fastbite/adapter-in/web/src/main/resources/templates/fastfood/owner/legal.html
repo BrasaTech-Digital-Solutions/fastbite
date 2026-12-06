@@ -201,10 +201,17 @@
         <span th:if="${record.cancels()}" th:text="'(' + #{owner.verifactu.cancellation} + ')'">(cancellation)</span>
         · <span th:text="#{${'owner.verifactu.status.' + record.submission().status().name()}}">Refused</span>:
         <span th:text="${record.submission().error()}">NIF not identified</span>
-        <form method="post" class="verifactu-amend"
-              th:action="@{/owner/workspace/{tenant}/verifactu/records/{record}/amend(tenant=${selected.tenantId},record=${record.id()})}">
-          <button type="submit" class="quiet-button" th:text="#{owner.verifactu.amend}">Send again corrected</button>
-        </form>
+        <th:block th:with="correctedBy=${verifactu.correctedBy().get(record.id())},toCorrect=${verifactu.toCorrect().get(record.id())}">
+          <p class="fine verifactu-corrected" th:if="${correctedBy != null}"
+             th:text="#{owner.verifactu.correctedBy(${correctedBy})}">Corrected by KH-R26-000001: nothing to send again.</p>
+          <a class="text-link verifactu-correct" th:if="${correctedBy == null and toCorrect != null}" target="_blank" rel="noopener"
+             th:href="@{/{tenant}/counter/tickets(tenant=${selected.tenantId},date=${toCorrect.issuedOn()},correct=${toCorrect.id()})}"
+             th:text="#{owner.verifactu.correctCustomer}">Correct the customer →</a>
+          <form method="post" class="verifactu-amend" th:if="${correctedBy == null and toCorrect == null}"
+                th:action="@{/owner/workspace/{tenant}/verifactu/records/{record}/amend(tenant=${selected.tenantId},record=${record.id()})}">
+            <button type="submit" class="quiet-button" th:text="#{owner.verifactu.amend}">Send again corrected</button>
+          </form>
+        </th:block>
       </li>
     </ul>
   </div>

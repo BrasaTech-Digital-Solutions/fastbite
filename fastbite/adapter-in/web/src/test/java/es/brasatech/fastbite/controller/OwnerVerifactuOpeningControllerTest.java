@@ -175,6 +175,45 @@ class OwnerVerifactuOpeningControllerTest {
                 .andExpect(status().is3xxRedirection());
     }
 
+    private static es.brasatech.fastbite.domain.verifactu.VerifactuRecord refused(String id, String number, String error) {
+        var at = java.time.OffsetDateTime.parse("2026-10-09T13:00:05+02:00");
+        return new es.brasatech.fastbite.domain.verifactu.VerifactuRecord(id, "ticket-" + id,
+                es.brasatech.fastbite.domain.verifactu.VerifactuRecord.REAL_CHAIN, 1, "F1", "B09767898", "Bistro Ana SL",
+                number, at.toLocalDate(), at, new BigDecimal("1.00"), new BigDecimal("11.00"), null, "ABCDEF0123456789",
+                "https://qr", null, null, false, new es.brasatech.fastbite.domain.verifactu.VerifactuRecord.Submission(
+                es.brasatech.fastbite.domain.verifactu.VerifactuStatus.REJECTED, 1, error, null, at));
+    }
+
+    @Test
+    void theLegalListSendsToTheCustomerCorrectionAndStopsAskingOnceAnInvoiceIsCorrected() throws Exception {
+        var toCorrect = refused("r1", "BA-F26-000001", "1239: Error en el bloque Destinatario.");
+        var corrected = refused("r2", "BA-F26-000002", "1239: Error en el bloque Destinatario.");
+        var other = refused("r3", "BA-F26-000003", "4102: El XML no cumple el esquema.");
+        var invoice = new es.brasatech.fastbite.domain.fiscal.FiscalTicket("ticket-r1",
+                es.brasatech.fastbite.domain.fiscal.TicketKind.FULL, "BA-F26", 1, "BA-F26-000001", false,
+                toCorrect.generatedAt(), "carla", es.brasatech.fastbite.domain.fiscal.FiscalTicket.Issuer.of(COMPLETE),
+                new es.brasatech.fastbite.domain.fiscal.TicketRecipient("FR04409414364", "FR", "Café SARL", null),
+                List.of(), BigDecimal.ZERO, new BigDecimal("11.00"),
+                es.brasatech.fastbite.domain.fiscal.VatBreakdown.of(List.of(new es.brasatech.fastbite.domain.fiscal.VatBreakdown.Amount(
+                        new BigDecimal("11.00"), BigDecimal.TEN))),
+                BigDecimal.ZERO, es.brasatech.fastbite.domain.fiscal.PaymentMethod.CARD, null, null, null, List.of("o1"),
+                "1", null, null);
+        when(workspace.verifactuSummary(OWNER, TENANT, false)).thenReturn(
+                new es.brasatech.fastbite.application.verifactu.VerifactuService.Summary(true, "AEAT", false,
+                        java.util.Map.of(es.brasatech.fastbite.domain.verifactu.VerifactuStatus.REJECTED, 3L), other,
+                        List.of(other, corrected, toCorrect), true, java.util.Map.of("r2", "BA-R26-000001"),
+                        java.util.Map.of("r1", invoice)));
+
+        String html = mockMvc.perform(get("/owner/console?view=location-settings&section=legal&location=" + TENANT)
+                        .locale(Locale.forLanguageTag("es")).with(user(ownerPrincipal())))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+
+        assertThat(html).contains("Corregida por la factura BA-R26-000001: no hay que reenviar nada.",
+                "/bistro/counter/tickets?date=2026-10-09&amp;correct=ticket-r1", "Corregir cliente",
+                "/verifactu/records/r3/amend");
+        assertThat(html).doesNotContain("/verifactu/records/r1/amend", "/verifactu/records/r2/amend");
+    }
+
     @Test
     void changedNifBeforeFirstTicketExplainsMissingAuthorization() throws Exception {
         when(workspace.fiscalLocked(OWNER, TENANT)).thenReturn(false);

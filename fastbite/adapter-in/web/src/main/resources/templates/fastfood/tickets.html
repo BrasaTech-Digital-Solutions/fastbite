@@ -21,7 +21,8 @@
 <main class="tickets-main" id="tickets"
       th:data-prefix="${tenantPrefix}"
       th:data-done-invoice="#{tickets.done.invoice('{0}')}" th:data-done-refund="#{tickets.done.refund('{0}')}"
-      th:data-done-cancel="#{tickets.done.cancel('{0}')}"
+      th:data-done-cancel="#{tickets.done.cancel('{0}')}" th:data-done-correct="#{tickets.done.correct('{0}')}"
+      th:data-correct-ticket="${correctTicket}"
       th:data-done-cancel-no-orders="#{tickets.done.cancel.noOrders('{0}')}">
 
     <div class="notice notice-warning tickets-training" th:if="${training}" role="note">
@@ -122,6 +123,13 @@
                                     th:if="${ticket.kind().name() == 'SIMPLIFIED' && !#maps.containsKey(correctedBy, ticket.id()) && !#maps.containsKey(cancelled, ticket.id())}"
                                     th:data-ticket="${ticket.id()}" th:data-number="${ticket.fullNumber()}" data-action="invoice"
                                     th:text="#{tickets.action.invoice}">Full invoice</button>
+                            <button type="button" class="tickets-btn tickets-btn-neutral"
+                                    th:if="${mayRefund && ticket.kind().namesRecipient() && ticket.recipient() != null && !#maps.containsKey(correctedBy, ticket.id()) && !#maps.containsKey(cancelled, ticket.id())}"
+                                    th:data-ticket="${ticket.id()}" th:data-number="${ticket.fullNumber()}" data-action="correct"
+                                    th:data-tax-id="${ticket.recipient().taxId()}" th:data-country="${ticket.recipient().country()}"
+                                    th:data-name="${ticket.recipient().name()}" th:data-address="${ticket.recipient().address()}"
+                                    th:data-id-type="${ticket.recipient().idType() == null ? '' : ticket.recipient().idType().code()}"
+                                    th:text="#{tickets.action.correct}">Correct customer</button>
                             <button type="button" class="tickets-btn tickets-btn-danger"
                                     th:if="${mayRefund && !ticket.refund() && !#maps.containsKey(correctedBy, ticket.id()) && !#maps.containsKey(cancelled, ticket.id())}"
                                     th:data-ticket="${ticket.id()}" th:data-number="${ticket.fullNumber()}" data-action="refund"
@@ -158,6 +166,27 @@
         <footer class="dialog-footer">
             <button type="button" class="link-button" data-dialog-close th:text="#{button.cancel}">Cancel</button>
             <button type="submit" class="button button-action" th:text="#{tickets.invoice.confirm}">Issue invoice</button>
+        </footer>
+    </form>
+</dialog>
+
+<!-- Correct the customer of a full invoice: a corrective invoice by substitution -->
+<dialog class="dialog dialog-centered" id="correctModal" aria-labelledby="correctTitle">
+    <form id="correctForm" novalidate>
+        <header class="dialog-header">
+            <h2 class="dialog-title" id="correctTitle" th:data-template="#{tickets.correct.title('{0}')}">Correct customer</h2>
+            <button type="button" class="dialog-close" data-dialog-close th:aria-label="#{tickets.close}">
+                <svg class="icon" aria-hidden="true"><use href="#i-x"></use></svg>
+            </button>
+        </header>
+        <div class="dialog-body">
+            <p class="tickets-dialog-intro" id="correctIntro" th:data-template="#{tickets.correct.intro('{0}')}"></p>
+            <div th:replace="~{fastfood/fragments/invoice-fields :: counterFields('cor')}"></div>
+            <div class="notice notice-danger tickets-form-error" role="alert" id="correctError" hidden></div>
+        </div>
+        <footer class="dialog-footer">
+            <button type="button" class="link-button" data-dialog-close th:text="#{button.cancel}">Cancel</button>
+            <button type="submit" class="button button-action" th:text="#{tickets.correct.confirm}">Issue corrective invoice</button>
         </footer>
     </form>
 </dialog>

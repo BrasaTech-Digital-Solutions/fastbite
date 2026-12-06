@@ -88,6 +88,21 @@ class DayReportTest {
     }
 
     @Test
+    void aCustomerCorrectionTakesNoMoneyButIsListedAndNumbered() {
+        var report = DayReport.of(DAY, List.of(
+                ticket("f", TicketKind.FULL, "KH-F26", 1, PaymentMethod.CARD, "11.00", "0.00", "10", null),
+                ticket("c", TicketKind.CUSTOMER_CORRECTION, "KH-R26", 1, PaymentMethod.CARD, "11.00", "0.00", "10", "f")),
+                List.of());
+
+        assertThat(report.salesCount()).isEqualTo(1);
+        assertThat(report.net()).isEqualByComparingTo("11.00");
+        assertThat(report.vatBase()).isEqualByComparingTo("10.00");
+        assertThat(report.refunds()).isEmpty();
+        assertThat(report.replacements()).extracting(FiscalTicket::id).containsExactly("c");
+        assertThat(report.series()).extracting(DayReport.SeriesRange::series).containsExactly("KH-F26", "KH-R26");
+    }
+
+    @Test
     void aDayWithoutTicketsIsEmptyAndHasNoCash() {
         var report = DayReport.of(DAY, List.of(), List.of());
 

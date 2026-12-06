@@ -176,6 +176,56 @@ class VerifactuServiceTest {
     }
 
     @Test
+    void aCustomerCorrectionIsAnR4RecordThatNamesTheInvoiceItCorrects() {
+        var full = ticket(TicketKind.FULL, 1, false, null);
+        service.record(full);
+
+        var corrective = service.record(ticket(TicketKind.CUSTOMER_CORRECTION, 1, false,
+                new FiscalTicket.Correction(full.id(), full.fullNumber(), full.issuedOn(), null)));
+
+        assertThat(corrective.invoiceType()).isEqualTo("R4");
+        assertThat(corrective.invoiceNumber()).isEqualTo("KH-R26-000001");
+        assertThat(corrective.amountTotal()).as("by substitution: the whole amount").isEqualByComparingTo("11.00");
+        assertThat(corrective.corrected().invoiceNumber()).isEqualTo(full.fullNumber());
+        assertThat(corrective.fingerprint()).isEqualTo(Verifactu.fingerprintOf(corrective));
+    }
+
+    @Test
+    void anInvoiceRefusedForItsCustomerIsCorrectedNotSentAgainAndThenLeftAsTheAgencyAnswered() {
+        var full = ticket(TicketKind.FULL, 1, false, null);
+        var refused = service.record(full);
+        records.updateSubmission(refused.id(), new VerifactuRecord.Submission(VerifactuStatus.REJECTED, 1,
+                "1239: Error en el bloque Destinatario.", null, OffsetDateTime.now(NOON)));
+
+        var before = service.summary(false);
+        assertThat(before.toCorrect()).containsOnlyKeys(refused.id());
+        assertThat(before.toCorrect().get(refused.id()).id()).isEqualTo(full.id());
+        assertThat(before.correctedBy()).isEmpty();
+
+        var corrective = ticket(TicketKind.CUSTOMER_CORRECTION, 1, false,
+                new FiscalTicket.Correction(full.id(), full.fullNumber(), full.issuedOn(), null));
+        when(tickets.findCorrection(full.id(), TicketKind.CUSTOMER_CORRECTION)).thenReturn(Optional.of(corrective));
+        service.record(corrective);
+
+        var after = service.summary(false);
+        assertThat(after.correctedBy()).containsEntry(refused.id(), "KH-R26-000001");
+        assertThat(after.toCorrect()).isEmpty();
+        assertThatThrownBy(() -> service.amend(refused.id(), "Ana")).isInstanceOf(IllegalStateException.class);
+        assertThat(records.findById(refused.id()).orElseThrow().submission().status())
+                .as("the refusal stays on record: the corrective's record settles it").isEqualTo(VerifactuStatus.REJECTED);
+    }
+
+    @Test
+    void aRefusalThatIsNotAboutTheCustomerIsStillSentAgain() {
+        var full = service.record(ticket(TicketKind.FULL, 1, false, null));
+        records.updateSubmission(full.id(), new VerifactuRecord.Submission(VerifactuStatus.REJECTED, 1,
+                "4102: El XML no cumple el esquema.", null, OffsetDateTime.now(NOON)));
+
+        assertThat(service.summary(false).toCorrect()).isEmpty();
+        assertThat(service.amend(full.id(), "Ana").amendment()).isTrue();
+    }
+
+    @Test
     void trainingTicketsHaveTheirOwnChainAndPointToTheTestEnvironment() {
         service.record(ticket(TicketKind.SIMPLIFIED, 1, false, null));
         var training = service.record(ticket(TicketKind.SIMPLIFIED, 1, true, null));

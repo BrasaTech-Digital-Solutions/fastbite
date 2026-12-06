@@ -86,6 +86,21 @@ public class TicketController {
     }
 
     /**
+     * Corrects the customer of a full invoice with a corrective invoice by substitution. Like a refund,
+     * it issues a corrective invoice, so it is a manager's decision.
+     */
+    @ResponseBody
+    @RequiresVerifactuAuthorization
+    @PostMapping("/counter/api/tickets/{ticketId}/correct-recipient")
+    public Map<String, Object> correctRecipient(@PathVariable String ticketId, @RequestBody InvoiceDetails request,
+            Authentication user) {
+        if (!mayRefund(user)) {
+            throw new LocalizedRejection("ticket.error.correctRole", "Only a manager can correct an invoice");
+        }
+        return summary(tickets.correctRecipient(ticketId, request.toRecipient(), user.getName()));
+    }
+
+    /**
      * Cancels a sale ticket issued by mistake, when there was no sale, on the day it was issued.
      * Like a refund, it is a manager's decision.
      */
@@ -129,7 +144,7 @@ public class TicketController {
     @GetMapping({"/{tenantId}/counter/tickets", "/counter/tickets"})
     public String list(@PathVariable(required = false) String tenantId,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date,
-            Authentication user, Model model) {
+            @RequestParam(required = false) String correct, Authentication user, Model model) {
         LocalDate day = date != null ? date : tickets.today();
         List<FiscalTicket> issued = tickets.issuedOn(day);
         Map<String, String> correctedBy = new LinkedHashMap<>();
@@ -155,6 +170,10 @@ public class TicketController {
         model.addAttribute("tips", report.tips());
         model.addAttribute("training", tickets.training());
         model.addAttribute("mayRefund", mayRefund(user));
+        // Opened from the owner console's refused records: the correction form opens by itself
+        if (correct != null && mayRefund(user)) {
+            model.addAttribute("correctTicket", correct);
+        }
         model.addAttribute("handlesTill", DayReportController.handlesTill(user));
         model.addAttribute("tenantPrefix", tenantId != null ? "/" + tenantId : "");
         model.addAttribute(GuestPages.RESTAURANT_NAME, GuestPages.restaurantName(fiscalProfiles));

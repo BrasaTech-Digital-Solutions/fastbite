@@ -61,7 +61,8 @@ public record DayReport(LocalDate day, List<MethodTotal> methods, List<VatBreakd
 
         for (FiscalTicket ticket : issued.stream().sorted(Comparator.comparing(FiscalTicket::issuedAt)).toList()) {
             bySeries.computeIfAbsent(ticket.series(), s -> new ArrayList<>()).add(ticket);
-            if (ticket.kind() == TicketKind.REPLACEMENT) {
+            // Neither takes money: they issue again, with the customer's details, a sale counted before
+            if (ticket.kind() == TicketKind.REPLACEMENT || ticket.kind() == TicketKind.CUSTOMER_CORRECTION) {
                 replacements.add(ticket);
                 continue;
             }

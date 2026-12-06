@@ -49,7 +49,11 @@
 <div class="box" th:if="${ticket.corrects() != null}">
     <p th:if="${ticket.refund()}"
        th:text="#{ticket.corrects(${ticket.corrects().fullNumber()}, ${#temporals.format(ticket.corrects().issuedOn(), 'dd/MM/yyyy')})}">Corrects invoice KHC-T26-000001 of 09/10/2026</p>
-    <p th:unless="${ticket.refund()}"
+    <th:block th:if="${ticket.customerCorrection()}">
+        <p th:text="#{ticket.substitutes(${ticket.corrects().fullNumber()}, ${#temporals.format(ticket.corrects().issuedOn(), 'dd/MM/yyyy')})}">Corrects and replaces invoice KHC-F26-000001 of 09/10/2026</p>
+        <p th:text="#{ticket.substitutes.reason}">Reason: correction of the customer's details</p>
+    </th:block>
+    <p th:unless="${ticket.refund() or ticket.customerCorrection()}"
        th:text="#{ticket.replaces(${ticket.corrects().fullNumber()}, ${#temporals.format(ticket.corrects().issuedOn(), 'dd/MM/yyyy')})}">Replaces simplified invoice KHC-T26-000001</p>
     <p th:if="${guestTicket != true and ticket.corrects().reason() != null}" th:text="#{ticket.reason} + ': ' + ${ticket.corrects().reason()}">Reason: wrong dish</p>
 </div>

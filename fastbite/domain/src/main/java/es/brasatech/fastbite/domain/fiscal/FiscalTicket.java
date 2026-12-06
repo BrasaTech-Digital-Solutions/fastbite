@@ -18,7 +18,7 @@ import java.util.List;
  * @param recipient  the customer, on full invoices and replacements only
  * @param total      what the lines come to after the discount, VAT included; negative on refunds
  * @param tip        voluntary tip paid on top of the total; not part of the VAT base
- * @param corrects   the ticket a rectifying ticket or replacement refers to
+ * @param corrects   the ticket a rectifying ticket, replacement or customer correction refers to
  * @param orderIds   the orders it charges for
  * @param paymentReference the payment provider's reference for online payments, for refunds
  */
@@ -72,6 +72,11 @@ public record FiscalTicket(
 
     public boolean refund() {
         return kind == TicketKind.RECTIFYING;
+    }
+
+    /** A corrective invoice that issues this sale again with the customer's details corrected. */
+    public boolean customerCorrection() {
+        return kind == TicketKind.CUSTOMER_CORRECTION;
     }
 
     /** The date printed on the ticket. */

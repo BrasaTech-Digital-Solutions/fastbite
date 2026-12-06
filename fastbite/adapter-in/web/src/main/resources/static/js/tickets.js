@@ -1,5 +1,5 @@
-// Tickets page: reprint, a full invoice for a ticket already issued, refunds, and cancelling a
-// ticket issued by mistake. Every action is done on the server; the page reloads to show it.
+// Tickets page: reprint, a full invoice for a ticket already issued, correcting the customer of a
+// full invoice, refunds, and cancelling a ticket issued by mistake. Every action is done on the server; the page reloads to show it.
 (() => {
 'use strict';
 const page = document.getElementById('tickets');
@@ -85,6 +85,8 @@ page.addEventListener('click', event => {
     document.getElementById('invoiceForm').reset();
     document.getElementById('invoiceError').hidden = true;
     openDialog('invoiceModal', button, 'inv-taxId');
+  } else if (button.dataset.action === 'correct') {
+    openCorrection(button);
   } else if (button.dataset.action === 'refund') {
     const title = document.getElementById('refundTitle');
     title.textContent = title.dataset.template.replace('{0}', current.number);
@@ -99,6 +101,36 @@ page.addEventListener('click', event => {
     openDialog('cancelModal', button, 'cancelReason');
   }
 });
+
+// The form starts with the customer as the invoice names them, to fix what is wrong
+function openCorrection(button) {
+  const title = document.getElementById('correctTitle');
+  title.textContent = title.dataset.template.replace('{0}', current.number);
+  const intro = document.getElementById('correctIntro');
+  intro.textContent = intro.dataset.template.replace('{0}', current.number);
+  const form = document.getElementById('correctForm');
+  form.reset();
+  document.getElementById('correctError').hidden = true;
+  const country = document.getElementById('cor-country');
+  const code = button.dataset.country || 'ES';
+  if (![...country.options].some(option => option.value === code)) {
+    country.add(new Option(code, code));
+  }
+  // After the reset has put the document type back (recipient-id-type.js listens for it)
+  setTimeout(() => {
+    document.getElementById('cor-taxId').value = button.dataset.taxId || '';
+    document.getElementById('cor-name').value = button.dataset.name || '';
+    document.getElementById('cor-address').value = button.dataset.address || '';
+    country.value = code;
+    country.dispatchEvent(new Event('change'));
+    const idType = document.getElementById('cor-idType');
+    if (button.dataset.idType) {
+      idType.value = button.dataset.idType;
+      idType.dispatchEvent(new Event('change'));
+    }
+  });
+  openDialog('correctModal', button, 'cor-taxId');
+}
 
 async function submitGuarded(actionKey, form, errorBox, handler) {
   if (!current || inFlight.has(actionKey)) return;
@@ -142,6 +174,22 @@ document.getElementById('invoiceForm').addEventListener('submit', event => {
     done(page.dataset.doneInvoice, ticket);
   });
 });
+
+document.getElementById('correctForm').addEventListener('submit', event => {
+  event.preventDefault();
+  submitGuarded('correct', event.currentTarget, document.getElementById('correctError'), async () => {
+    const ticket = await post(`/counter/api/tickets/${encodeURIComponent(current.id)}/correct-recipient`,
+        invoiceDetails('cor'));
+    closeDialog('correctModal');
+    done(page.dataset.doneCorrect, ticket);
+  });
+});
+
+// Opened from the owner console for one invoice: its correction form opens straight away
+if (page.dataset.correctTicket) {
+  const opener = page.querySelector(`[data-action="correct"][data-ticket="${CSS.escape(page.dataset.correctTicket)}"]`);
+  if (opener) opener.click();
+}
 
 document.getElementById('refundForm').addEventListener('submit', event => {
   event.preventDefault();

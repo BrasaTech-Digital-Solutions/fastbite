@@ -32,7 +32,10 @@ public final class Verifactu {
 
     /**
      * The AEAT invoice type of a ticket. A correction of a simplified invoice is R5; of a full
-     * invoice R1 (art. 80 of the VAT law: the sale was undone).
+     * invoice R1 (art. 80 of the VAT law: the sale was undone). A correction of the customer's
+     * details is R4: the AEAT's FAQ ("Tipo de facturas") gives R4 "cuando se haya consignado
+     * erróneamente algún dato no monetario de la factura". DECISION NEEDED: advisor to confirm R4
+     * (rather than R1, "error fundado en derecho") for a wrong customer detail.
      *
      * @param correctedKind the kind of the ticket a corrective ticket corrects; ignored otherwise
      */
@@ -42,6 +45,7 @@ public final class Verifactu {
             case FULL -> "F1";
             case REPLACEMENT -> "F3";
             case RECTIFYING -> correctedKind == TicketKind.SIMPLIFIED ? "R5" : "R1";
+            case CUSTOMER_CORRECTION -> "R4";
         };
     }
 
@@ -128,6 +132,27 @@ public final class Verifactu {
         }
         return fingerprint(record.issuerNif(), record.invoiceNumber(), record.issueDate(), record.invoiceType(),
                 record.taxTotal(), record.amountTotal(), previous, record.generatedAt());
+    }
+
+    /**
+     * The AEAT error codes (errores.properties of the VERI*FACTU service) that point at the customer
+     * named on the invoice: its block, NIF, country, document type or ID. 2001 is the admissible
+     * error "NIF del bloque Destinatarios no está identificado"; the rest refuse the record.
+     */
+    static final java.util.Set<String> RECIPIENT_ERRORS = java.util.Set.of("1101", "1102", "1103", "1111", "1121",
+            "1122", "1126", "1131", "1156", "1189", "1191", "1192", "1193", "1232", "1233", "1234", "1239", "1290",
+            "2001");
+
+    /**
+     * Whether an AEAT answer ("1239: Error en el bloque Destinatario.") is about the customer: a
+     * mistake on the invoice itself, corrected with a corrective invoice, not by sending it again.
+     */
+    public static boolean recipientError(String error) {
+        if (error == null) {
+            return false;
+        }
+        int colon = error.indexOf(':');
+        return colon > 0 && RECIPIENT_ERRORS.contains(error.substring(0, colon).strip());
     }
 
     /** The QR address of an invoice: the AEAT page that shows whether it was reported. */

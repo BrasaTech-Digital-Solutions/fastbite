@@ -276,6 +276,86 @@ class TicketEndpointTest {
                 .andExpect(content().string(containsString("NIF CH A9876543")));
     }
 
+    private static FiscalTicket full(String id, TicketKind kind, String number, TicketRecipient recipient,
+            FiscalTicket.Correction corrects) {
+        return new FiscalTicket(id, kind, number.substring(0, 6), 1, number, false, SALE.issuedAt(), "carla",
+                SALE.issuer(), recipient, SALE.lines(), SALE.discount(), SALE.total(), SALE.vat(), SALE.tip(),
+                PaymentMethod.CARD, null, null, corrects, SALE.orderIds(), SALE.orderNumbers(), SALE.tableName(), null);
+    }
+
+    @Test
+    void cashiersCannotCorrectACustomer() throws Exception {
+        mockMvc.perform(as("ROLE_CASHIER", post("/counter/api/tickets/f1/correct-recipient"))
+                        .content("{\"taxId\":\"B12345674\",\"country\":\"ES\",\"name\":\"Acme SL\"}")
+                        .locale(Locale.forLanguageTag("es")))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().string("Solo un encargado puede corregir una factura."));
+        verify(tickets, never()).correctRecipient(any(), any(), any());
+    }
+
+    @Test
+    void managersCorrectTheCustomerOfAFullInvoiceAndPrintTheCorrectiveInvoice() throws Exception {
+        FiscalTicket wrong = full("f1", TicketKind.FULL, "KH-F26-000001",
+                new TicketRecipient("12345678Z", "ES", "Wrong SL", null), null);
+        FiscalTicket corrective = full("c1", TicketKind.CUSTOMER_CORRECTION, "KH-R26-000001",
+                new TicketRecipient("B12345674", "ES", "Acme SL", "Calle Real 1"),
+                new FiscalTicket.Correction("f1", "KH-F26-000001", SALE.issuedOn(), null));
+        when(tickets.correctRecipient(eq("f1"), any(), eq("carla"))).thenReturn(corrective);
+        when(tickets.findById("c1")).thenReturn(Optional.of(corrective));
+
+        mockMvc.perform(as("ROLE_MANAGER", post("/counter/api/tickets/f1/correct-recipient")).content("""
+                        {"taxId":"b12345674","country":"ES","name":"Acme SL","address":"Calle Real 1"}"""))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.fullNumber").value("KH-R26-000001"))
+                .andExpect(jsonPath("$.kind").value("CUSTOMER_CORRECTION"));
+        var recipient = ArgumentCaptor.forClass(TicketRecipient.class);
+        verify(tickets).correctRecipient(eq("f1"), recipient.capture(), eq("carla"));
+        assertThat(recipient.getValue().taxId()).isEqualTo("B12345674");
+
+        mockMvc.perform(as("ROLE_MANAGER", get("/kebab/counter/tickets/c1")).locale(Locale.forLanguageTag("es")))
+                .andExpect(status().isOk())
+                .andExpect(content().string(allOf(containsString("Factura rectificativa"), containsString("KH-R26-000001"),
+                        containsString("Rectifica y sustituye a la factura KH-F26-000001 del 09/10/2026"),
+                        containsString("Motivo: corrección de los datos del cliente"), containsString("Acme SL"),
+                        containsString("NIF B12345674"))));
+    }
+
+    @Test
+    void theDayListOffersTheCorrectionOnFullInvoicesToManagersAndOpensItFromTheOwnerConsole() throws Exception {
+        FiscalTicket wrong = full("f1", TicketKind.FULL, "KH-F26-000001",
+                new TicketRecipient("FR04409414364", "FR", "Café de Paris SARL", "Rue X"), null);
+        when(tickets.issuedOn(any())).thenReturn(List.of(SALE, wrong));
+
+        String html = mockMvc.perform(as("ROLE_MANAGER", get("/kebab/counter/tickets").param("correct", "f1"))
+                        .locale(Locale.forLanguageTag("es")))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        assertThat(html).contains("data-action=\"correct\"", "data-ticket=\"f1\"", "data-tax-id=\"FR04409414364\"",
+                "data-country=\"FR\"", "data-id-type=\"02\"", "Corregir cliente", "data-correct-ticket=\"f1\"",
+                "id=\"cor-idType\"");
+        assertThat(html.split("data-action=\"correct\"", -1)).as("only the full invoice").hasSize(2);
+
+        mockMvc.perform(as("ROLE_CASHIER", get("/kebab/counter/tickets").param("correct", "f1")))
+                .andExpect(content().string(allOf(not(containsString("data-action=\"correct\"")),
+                        not(containsString("data-correct-ticket")))));
+    }
+
+    @Test
+    void aCorrectedInvoiceIsNoLongerCorrectedOrRefundedButItsCorrectionIs() throws Exception {
+        FiscalTicket wrong = full("f1", TicketKind.FULL, "KH-F26-000001",
+                new TicketRecipient("12345678Z", "ES", "Wrong SL", null), null);
+        FiscalTicket corrective = full("c1", TicketKind.CUSTOMER_CORRECTION, "KH-R26-000001",
+                new TicketRecipient("B12345674", "ES", "Acme SL", null),
+                new FiscalTicket.Correction("f1", "KH-F26-000001", SALE.issuedOn(), null));
+        when(tickets.issuedOn(any())).thenReturn(List.of(wrong, corrective));
+
+        String html = mockMvc.perform(as("ROLE_MANAGER", get("/kebab/counter/tickets")).locale(Locale.forLanguageTag("es")))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        assertThat(html).contains("Corregido por KH-R26-000001");
+        assertThat(html.split("data-action=\"correct\"", -1)).hasSize(2);
+        assertThat(html).contains("data-tax-id=\"B12345674\"").doesNotContain("data-tax-id=\"12345678Z\"");
+        assertThat(html.split("data-action=\"refund\"", -1)).as("refund only the correction").hasSize(2);
+    }
+
     @Test
     void cashiersCannotCancel() throws Exception {
         mockMvc.perform(as("ROLE_CASHIER", post("/counter/api/tickets/t1/cancel")).content("{\"reason\":\"Wrong table\"}")

@@ -4,6 +4,7 @@ import es.brasatech.fastbite.domain.fiscal.FiscalTicket;
 import es.brasatech.fastbite.domain.fiscal.RecipientIdType;
 import es.brasatech.fastbite.domain.fiscal.TicketKind;
 import es.brasatech.fastbite.domain.fiscal.TicketRecipient;
+import es.brasatech.fastbite.domain.verifactu.Verifactu;
 import org.junit.jupiter.api.Test;
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
@@ -119,6 +120,38 @@ class AeatRequestTest {
         assertThat(texts(doc, "IDType")).as("EU default, passport, the refund's passport, residence certificate")
                 .containsExactly("02", "03", "03", "05");
         assertThat(texts(doc, "ID")).containsExactly("DE123456789", "X1234567", "X1234567", "RC998877");
+    }
+
+    @Test
+    void aCustomerCorrectionIsAnR4BySubstitutionWithTheCorrectedCustomerAndTheRectifiedAmounts() throws Exception {
+        var wrong = AeatFixtures.ticket(TicketKind.FULL, "KH-F26-000030",
+                new TicketRecipient("12345678Z", "ES", "Luis Pérez", null), null, "11.00", "10", "3.63", "21");
+        var s1 = AeatFixtures.submission(wrong, "F1", null);
+        var corrective = AeatFixtures.ticket(TicketKind.CUSTOMER_CORRECTION, "KH-R26-000030",
+                new TicketRecipient("B12345674", "ES", "Pérez Hostelería SL", "Calle Sol 2"),
+                new FiscalTicket.Correction(wrong.id(), wrong.fullNumber(), wrong.issuedOn(), null), "11.00", "10", "3.63", "21");
+        var s2 = AeatFixtures.submission(corrective, "R4", s1.record());
+        var refund = AeatFixtures.ticket(TicketKind.RECTIFYING, "KH-R26-000031", corrective.recipient(),
+                new FiscalTicket.Correction(corrective.id(), corrective.fullNumber(), corrective.issuedOn(), "Wrong"),
+                "-11.00", "10", "-3.63", "21");
+        var s3 = AeatFixtures.submission(refund, "R1", s2.record());
+
+        Document doc = parse(AeatRequest.envelope(SYSTEM, INSTALLATION, List.of(s1, s2, s3)));
+
+        schema().newValidator().validate(new DOMSource(body(doc)));
+        assertThat(texts(doc, "TipoFactura")).containsExactly("F1", "R4", "R1");
+        assertThat(texts(doc, "TipoRectificativa")).as("substitution for the customer, differences for the refund")
+                .containsExactly("S", "I");
+        assertThat(texts(doc, "BaseRectificada")).containsExactly(Verifactu.amount(corrective.vat().base()));
+        assertThat(texts(doc, "CuotaRectificada")).containsExactly(Verifactu.amount(corrective.vat().vat()));
+        assertThat(texts(doc, "ImporteTotal")).containsExactly("14.63", "14.63", "-14.63");
+        assertThat(texts(doc, "NumSerieFactura")).contains("KH-F26-000030", "KH-R26-000030");
+        var rectified = doc.getElementsByTagNameNS("*", "IDFacturaRectificada");
+        assertThat(rectified.getLength()).isEqualTo(2);
+        assertThat(rectified.item(0).getTextContent()).contains("KH-F26-000030");
+        assertThat(rectified.item(1).getTextContent()).as("the refund corrects the invoice that stands")
+                .contains("KH-R26-000030");
+        assertThat(texts(doc, "NombreRazon")).contains("Luis Pérez", "Pérez Hostelería SL");
     }
 
     @Test

@@ -81,6 +81,19 @@ class GuestTicketControllerTest {
         assertThat(model.get("guestCorrectionUrl")).isEqualTo("/kebab/ticket/refund?s=" + signatures.sign("kebab", "refund"));
     }
 
+    @Test void aCustomerCorrectionIsNeitherNamedNorLinkedOnTheGuestPage() {
+        TenantContext.setCurrentTenant("kebab");
+        FiscalTicket invoice = mock(FiscalTicket.class), correction = mock(FiscalTicket.class);
+        when(tickets.findById("one")).thenReturn(Optional.of(invoice));
+        when(invoice.kind()).thenReturn(TicketKind.REPLACEMENT);
+        when(tickets.corrections("one")).thenReturn(List.of(correction));
+        when(correction.kind()).thenReturn(TicketKind.CUSTOMER_CORRECTION);
+        when(correction.id()).thenReturn("correction");
+        ExtendedModelMap model = new ExtendedModelMap();
+        controller.ticket("one", signatures.sign("kebab", "one"), new MockHttpServletRequest(), new MockHttpServletResponse(), model);
+        assertThat(model).doesNotContainKeys("guestCorrection", "guestCorrectionUrl", "guestInvoiceAction");
+    }
+
     @Test void sessionOnlyReceivesItsOwnTicketOnHostAndPrefixedRoutes() {
         TenantContext.setCurrentTenant("kebab");
         MockHttpSession session = new MockHttpSession();

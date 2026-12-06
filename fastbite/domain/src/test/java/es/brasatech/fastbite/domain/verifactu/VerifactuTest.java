@@ -59,6 +59,20 @@ class VerifactuTest {
         assertThat(Verifactu.invoiceType(TicketKind.RECTIFYING, TicketKind.SIMPLIFIED)).isEqualTo("R5");
         assertThat(Verifactu.invoiceType(TicketKind.RECTIFYING, TicketKind.FULL)).isEqualTo("R1");
         assertThat(Verifactu.invoiceType(TicketKind.RECTIFYING, TicketKind.REPLACEMENT)).isEqualTo("R1");
+        assertThat(Verifactu.invoiceType(TicketKind.CUSTOMER_CORRECTION, TicketKind.FULL)).isEqualTo("R4");
+        assertThat(Verifactu.invoiceType(TicketKind.RECTIFYING, TicketKind.CUSTOMER_CORRECTION))
+                .as("refunding a corrective invoice").isEqualTo("R1");
+    }
+
+    @Test
+    void refusalsAboutTheCustomerAreToldApartByTheirAeatCode() {
+        assertThat(Verifactu.recipientError("1239: Error en el bloque Destinatario.")).isTrue();
+        assertThat(Verifactu.recipientError("2001: El NIF del bloque Destinatarios no está identificado en el censo de la AEAT."))
+                .isTrue();
+        assertThat(Verifactu.recipientError("1121: El campo ID no está identificado en el censo de la AEAT.")).isTrue();
+        assertThat(Verifactu.recipientError("4102: El XML no cumple el esquema.")).isFalse();
+        assertThat(Verifactu.recipientError("Refused by the AEAT (Incorrecto)")).isFalse();
+        assertThat(Verifactu.recipientError(null)).isFalse();
     }
 
     private static VerifactuRecord record(int sequence, String number, VerifactuRecord previous) {

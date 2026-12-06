@@ -288,6 +288,107 @@ class FiscalTicketServiceTest {
     }
 
     @Test
+    void aWrongCustomerIsCorrectedWithACorrectiveInvoiceThatReplacesTheInvoiceAndLeavesItAsIssued() {
+        FiscalTicket full = production.settle(List.of(kebab.id()), FiscalTicketService.Payment.of(PaymentMethod.CARD, null),
+                new TicketRecipient("12345678Z", "ES", "Acme SL", "Calle Real 1"), "carla");
+
+        FiscalTicket corrective = production.correctRecipient(full.id(),
+                new TicketRecipient("b12345674", "es", "Acme Hostelería SL", "Calle Real 1"), "manager");
+
+        assertThat(corrective.kind()).isEqualTo(TicketKind.CUSTOMER_CORRECTION);
+        assertThat(corrective.fullNumber()).as("the corrective series").isEqualTo("KH-R26-000001");
+        assertThat(corrective.recipient()).isEqualTo(new TicketRecipient("B12345674", "ES", "Acme Hostelería SL", "Calle Real 1"));
+        assertThat(corrective.corrects().ticketId()).isEqualTo(full.id());
+        assertThat(corrective.corrects().fullNumber()).isEqualTo(full.fullNumber());
+        assertThat(corrective.lines()).isEqualTo(full.lines());
+        assertThat(corrective.total()).isEqualByComparingTo(full.total());
+        assertThat(corrective.vat()).isEqualTo(full.vat());
+        assertThat(corrective.paymentMethod()).isEqualTo(full.paymentMethod());
+        assertThat(corrective.orderIds()).isEqualTo(full.orderIds());
+        assertThat(tickets.issued).as("the invoice it corrects stays as it was issued").contains(full);
+        verify(verifactu).record(corrective);
+        verify(orders, never()).markOrderRefunded(any());
+    }
+
+    @Test
+    void anInvoiceIsCorrectedOnceAndAgainOnlyThroughItsLatestCorrection() {
+        FiscalTicket full = production.settle(List.of(kebab.id()), FiscalTicketService.Payment.of(PaymentMethod.CARD, null),
+                new TicketRecipient("12345678Z", "ES", "Acme SL", null), "carla");
+        FiscalTicket first = production.correctRecipient(full.id(), new TicketRecipient("B12345674", "ES", "Acme SL", null), "manager");
+
+        assertThatThrownBy(() -> production.correctRecipient(full.id(),
+                new TicketRecipient("B12345674", "ES", "Acme Hostelería SL", null), "manager"))
+                .isInstanceOf(LocalizedRejection.class).extracting(e -> ((LocalizedRejection) e).key())
+                .isEqualTo("ticket.error.alreadyCorrected");
+        FiscalTicket second = production.correctRecipient(first.id(),
+                new TicketRecipient("B12345674", "ES", "Acme Hostelería SL", null), "manager");
+
+        assertThat(second.corrects().ticketId()).as("a chain: the second corrects the first").isEqualTo(first.id());
+        assertThat(second.fullNumber()).isEqualTo("KH-R26-000002");
+        assertThat(production.corrections(full.id())).containsExactly(first);
+        assertThat(tickets.issued).filteredOn(t -> t.kind() == TicketKind.CUSTOMER_CORRECTION).hasSize(2);
+    }
+
+    @Test
+    void aRefundAfterACorrectionRefundsTheLatestCorrectionAndNamesTheCorrectedCustomer() {
+        FiscalTicket sale = production.settle(List.of(kebab.id()), FiscalTicketService.Payment.of(PaymentMethod.CARD, null),
+                null, "carla");
+        FiscalTicket replacement = production.replace(sale.id(), new TicketRecipient("12345678Z", "ES", "Wrong SL", null), "carla");
+        TicketRecipient right = new TicketRecipient("B12345674", "ES", "Acme SL", null);
+        FiscalTicket corrective = production.correctRecipient(replacement.id(), right, "manager");
+
+        FiscalTicket refund = production.refund(replacement.id(), "Wrong dish", "manager");
+
+        assertThat(refund.kind()).isEqualTo(TicketKind.RECTIFYING);
+        assertThat(refund.recipient()).isEqualTo(right);
+        assertThat(refund.corrects().ticketId()).as("the invoice that stands is refunded").isEqualTo(corrective.id());
+        assertThat(refund.total()).isEqualByComparingTo(corrective.total().negate());
+        verify(orders).markOrderRefunded(kebab.id());
+        assertThatThrownBy(() -> production.refund(corrective.id(), "Again", "manager"))
+                .isInstanceOf(LocalizedRejection.class).extracting(e -> ((LocalizedRejection) e).key())
+                .isEqualTo("ticket.error.alreadyRefunded");
+        assertThatThrownBy(() -> production.correctRecipient(corrective.id(), new TicketRecipient("B12345674", "ES", "Other SL", null),
+                "manager"))
+                .isInstanceOf(LocalizedRejection.class).extracting(e -> ((LocalizedRejection) e).key())
+                .isEqualTo("ticket.error.alreadyRefunded");
+    }
+
+    @Test
+    void onlyAnInvoiceNamingACustomerIsCorrectedWithNewValidDetailsAndACorrectedOneIsNotCancelled() {
+        FiscalTicket simplified = production.settle(List.of(kebab.id()), FiscalTicketService.Payment.of(PaymentMethod.CARD, null),
+                null, "carla");
+        FiscalTicket full = production.settle(List.of(beer.id()), FiscalTicketService.Payment.of(PaymentMethod.CARD, null),
+                new TicketRecipient("12345678Z", "ES", "Acme SL", null), "carla");
+
+        assertThatThrownBy(() -> production.correctRecipient(simplified.id(), new TicketRecipient("B12345674", "ES", "Acme", null), "manager"))
+                .isInstanceOf(LocalizedRejection.class).extracting(e -> ((LocalizedRejection) e).key())
+                .isEqualTo("ticket.error.correctKind");
+        assertThatThrownBy(() -> production.correctRecipient(full.id(), new TicketRecipient("12345678A", "ES", "Acme SL", null), "manager"))
+                .isInstanceOf(LocalizedRejection.class).extracting(e -> ((LocalizedRejection) e).key())
+                .isEqualTo("recipient.error.taxIdInvalid");
+        assertThatThrownBy(() -> production.correctRecipient(full.id(), new TicketRecipient("12345678z", "es", "Acme SL", null), "manager"))
+                .isInstanceOf(LocalizedRejection.class).extracting(e -> ((LocalizedRejection) e).key())
+                .isEqualTo("ticket.error.correctSame");
+        assertThat(tickets.issued).hasSize(2);
+
+        production.correctRecipient(full.id(), new TicketRecipient("B12345674", "ES", "Acme SL", null), "manager");
+        assertThatThrownBy(() -> production.cancel(full.id(), "Wrong table", "manager"))
+                .isInstanceOf(LocalizedRejection.class).extracting(e -> ((LocalizedRejection) e).key())
+                .isEqualTo("ticket.error.cancelCorrected");
+    }
+
+    @Test
+    void aCancelledInvoiceIsNotCorrected() {
+        FiscalTicket full = production.settle(List.of(kebab.id()), FiscalTicketService.Payment.of(PaymentMethod.CARD, null),
+                new TicketRecipient("12345678Z", "ES", "Acme SL", null), "carla");
+        production.cancel(full.id(), "Wrong table", "manager");
+
+        assertThatThrownBy(() -> production.correctRecipient(full.id(), new TicketRecipient("B12345674", "ES", "Acme SL", null), "manager"))
+                .isInstanceOf(LocalizedRejection.class).extracting(e -> ((LocalizedRejection) e).key())
+                .isEqualTo("ticket.error.cancelled");
+    }
+
+    @Test
     void aTicketIssuedByMistakeIsCancelledAndItsOrdersCanBeChargedAgain() {
         FiscalTicket wrong = production.settle(List.of(kebab.id(), beer.id()),
                 FiscalTicketService.Payment.of(PaymentMethod.CARD, null), null, "carla");
