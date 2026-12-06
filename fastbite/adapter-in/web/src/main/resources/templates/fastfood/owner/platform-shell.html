@@ -12,6 +12,7 @@
     <a th:if="${isProduction}" href="/owner/platform/trials" th:classappend="${adminNav == 'trials'} ? 'active'" th:attr="aria-current=${adminNav == 'trials' ? 'page' : null}" th:text="#{admin.nav.trials}">Free trials</a>
     <a th:if="${isProduction}" href="/owner/platform/verifactu-holds" th:classappend="${adminNav == 'verifactu'} ? 'active'" th:attr="aria-current=${adminNav == 'verifactu' ? 'page' : null}" th:text="#{admin.nav.verifactu}">VERI*FACTU</a>
     <a th:if="${isProduction}" href="/owner/platform/invoices" th:classappend="${adminNav == 'invoices'} ? 'active'" th:attr="aria-current=${adminNav == 'invoices' ? 'page' : null}" th:text="#{admin.nav.invoices}">Brasatech invoices</a>
+    <a th:if="${isProduction}" href="/owner/platform/plans" th:classappend="${adminNav == 'plans'} ? 'active'" th:attr="aria-current=${adminNav == 'plans' ? 'page' : null}" th:text="#{admin.nav.plans}">Plans</a>
     <a th:if="${isSandbox}" href="/owner/platform/sandbox-pruning" th:classappend="${adminNav == 'pruning'} ? 'active'" th:attr="aria-current=${adminNav == 'pruning' ? 'page' : null}" th:text="#{admin.nav.pruning}">Sandbox pruning</a>
     <a href="/owner/platform/jobs" th:classappend="${adminNav == 'jobs'} ? 'active'" th:attr="aria-current=${adminNav == 'jobs' ? 'page' : null}" th:text="#{admin.nav.jobs}">Jobs</a>
     <a href="/owner/platform/audit" th:classappend="${adminNav == 'audit'} ? 'active'" th:attr="aria-current=${adminNav == 'audit' ? 'page' : null}" th:text="#{admin.nav.audit}">Audit log</a>
@@ -30,6 +31,7 @@
     <a th:if="${isProduction}" href="/owner/platform/trials" th:classappend="${adminNav == 'trials'} ? 'active'" th:text="#{admin.nav.trials}">Free trials</a>
     <a th:if="${isProduction}" href="/owner/platform/verifactu-holds" th:classappend="${adminNav == 'verifactu'} ? 'active'" th:text="#{admin.nav.verifactu}">VERI*FACTU</a>
     <a th:if="${isProduction}" href="/owner/platform/invoices" th:classappend="${adminNav == 'invoices'} ? 'active'" th:text="#{admin.nav.invoices}">Brasatech invoices</a>
+    <a th:if="${isProduction}" href="/owner/platform/plans" th:classappend="${adminNav == 'plans'} ? 'active'" th:text="#{admin.nav.plans}">Plans</a>
     <a th:if="${isSandbox}" href="/owner/platform/sandbox-pruning" th:classappend="${adminNav == 'pruning'} ? 'active'" th:text="#{admin.nav.pruning}">Sandbox pruning</a>
     <a href="/owner/platform/jobs" th:classappend="${adminNav == 'jobs'} ? 'active'" th:text="#{admin.nav.jobs}">Jobs</a>
     <a href="/owner/platform/audit" th:classappend="${adminNav == 'audit'} ? 'active'" th:text="#{admin.nav.audit}">Audit log</a>

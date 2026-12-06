@@ -28,6 +28,8 @@ public class BillingController {
     @Autowired(required = false) private PlatformLink link;
     @Autowired(required = false) private AdminAuditPort auditPort;
     @Autowired(required = false) private es.brasatech.fastbite.application.billing.BrasatechInvoiceService brasatechInvoices;
+    /** Plans as data (the admin console's "Planes"); without it the page offers Restaurant as before. */
+    @Autowired(required = false) private es.brasatech.fastbite.application.tenant.SubscriptionPlanService plans;
     @Value("${fastbite.orders.time-zone:Europe/Madrid}") private String ordersTimeZone;
     public BillingController(SubscriptionService subscriptions,
             es.brasatech.fastbite.application.tenant.TenantLocationService locations,
@@ -79,6 +81,7 @@ public class BillingController {
         }
         catch (IllegalArgumentException e) { throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.NOT_FOUND); }
         model.addAttribute("billingConfigured", subscriptions.configured());
+        addPlans(tenant, model);
         // J52: Brasatech's invoices of this location, for its owner only
         model.addAttribute("brasatechInvoices", brasatechInvoices == null ? java.util.List.of()
                 : brasatechInvoices.forOwner(tenant, owner.getName()));
@@ -87,6 +90,27 @@ public class BillingController {
         model.addAttribute("selected", locations.getLocation(tenant).orElseThrow());
         model.addAttribute("view", "settings");
         return "fastfood/owner/billing";
+    }
+    /**
+     * The paid plans on offer (active, visible, base, per location) with their price text from data, and
+     * the location's own plan line: the version it subscribed to, else its plan's current price.
+     */
+    private void addPlans(String tenant, Model model) {
+        if (plans == null) return;
+        var locale = LocaleContextHolder.getLocale();
+        try {
+            String locationPlan = locations.getLocation(tenant).map(l -> l.plan()).orElse(null);
+            model.addAttribute("planOptions", PlanPriceText.options(plans, locationPlan, messages, locale));
+            var price = plans.subscribedPrice(tenant).or(() -> plans.currentPrice(locationPlan));
+            var plan = price.flatMap(p -> plans.plan(p.planCode()));
+            if (price.isPresent() && plan.isPresent()) {
+                model.addAttribute("planLine", workspaceMessage("workspace.billing.plan.line",
+                        plan.get().name(locale.getLanguage()), PlanPriceText.format(price.get(), messages, locale)));
+            }
+        } catch (RuntimeException e) {
+            // The page still shows the location's billing; the plans come back with the next read
+            org.slf4j.LoggerFactory.getLogger(BillingController.class).warn("Plans could not be read for the billing page");
+        }
     }
     /** The PDF of one of Brasatech's invoices of the location; 404 for anyone but its owner. */
     @es.brasatech.fastbite.config.ProductionOnly
@@ -110,11 +134,13 @@ public class BillingController {
 
     @es.brasatech.fastbite.config.ProductionOnly
     @PostMapping("/owner/billing/{tenant}/{action}")
-    public String action(@PathVariable String tenant, @PathVariable String action, Principal owner, RedirectAttributes flash) {
+    public String action(@PathVariable String tenant, @PathVariable String action,
+            @RequestParam(name = "plan", required = false) String plan, Principal owner, RedirectAttributes flash) {
         requireBillingAccount(tenant, owner);
         try {
             return switch (action) {
-                case "checkout" -> "redirect:" + subscriptions.checkout(tenant, owner.getName());
+                case "checkout" -> "redirect:" + (plan == null || plan.isBlank() ? subscriptions.checkout(tenant, owner.getName())
+                        : subscriptions.checkout(tenant, owner.getName(), plan));
                 case "portal" -> "redirect:" + subscriptions.portal(tenant, owner.getName());
                 case "refresh" -> { subscriptions.refresh(tenant, owner.getName()); yield "redirect:/owner/billing/" + tenant; }
                 case "resume" -> {
@@ -142,6 +168,8 @@ public class BillingController {
             case "Cancel your active subscription before switching to the Free plan." -> "workspace.billing.error.cancel_first";
             case "No scheduled cancellation to resume." -> "workspace.billing.error.no_resume";
             case "Billing is temporarily unavailable. Please try again shortly." -> "workspace.billing.error.unavailable";
+            case "This plan is not available.", "Invalid restaurant plan." -> "workspace.billing.error.plan";
+            case SubscriptionService.SWITCH_PAID_PLAN -> "workspace.billing.error.switch_paid";
             default -> "workspace.flash.failed";
         };
     }

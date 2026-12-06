@@ -4,6 +4,7 @@ import es.brasatech.fastbite.application.fiscal.FiscalProfileService;
 import es.brasatech.fastbite.application.fiscal.FiscalTicketRepository;
 import es.brasatech.fastbite.application.platform.PlatformEnvironment;
 import es.brasatech.fastbite.application.tenant.SubscriptionInvoicePaidPort;
+import es.brasatech.fastbite.application.tenant.SubscriptionPlanService;
 import es.brasatech.fastbite.application.tenant.TenantLocationService;
 import es.brasatech.fastbite.application.verifactu.VerifactuService;
 import es.brasatech.fastbite.application.verifactu.VerifactuSubmitter;
@@ -19,6 +20,7 @@ import es.brasatech.fastbite.domain.fiscal.TicketKind;
 import es.brasatech.fastbite.domain.fiscal.TicketLine;
 import es.brasatech.fastbite.domain.fiscal.TicketRecipient;
 import es.brasatech.fastbite.domain.fiscal.VatBreakdown;
+import es.brasatech.fastbite.domain.tenant.PlanPrice;
 import es.brasatech.fastbite.domain.tenant.SubscriptionInvoicePaidEvent;
 import es.brasatech.fastbite.domain.tenant.TenantContext;
 import es.brasatech.fastbite.domain.tenant.TenantLocation;
@@ -86,6 +88,8 @@ public class BrasatechInvoiceService implements SubscriptionInvoicePaidPort, es.
     private final Clock clock;
     private final String holdReason;
     private ObjectProvider<BrasatechInvoicePdfRenderer> pdfRenderer;
+    /** The plans as data: the version charged names the invoice line and its VAT treatment. */
+    private ObjectProvider<SubscriptionPlanService> plans;
 
     @Autowired
     public BrasatechInvoiceService(BrasatechInvoiceStore store, FiscalProfileService fiscalProfiles,
@@ -149,6 +153,23 @@ public class BrasatechInvoiceService implements SubscriptionInvoicePaidPort, es.
         this.pdfRenderer = pdfRenderer;
     }
 
+    @Autowired(required = false)
+    public void setPlans(ObjectProvider<SubscriptionPlanService> plans) {
+        this.plans = plans;
+    }
+
+    /** The plan version a paid Stripe invoice charged, when its price is one FastBite created. */
+    private Optional<PlanPrice> chargedVersion(SubscriptionInvoicePaidEvent event) {
+        SubscriptionPlanService service = plans == null ? null : plans.getIfAvailable();
+        if (service == null || event.stripePriceId() == null) return Optional.empty();
+        try {
+            return service.priceByStripeId(event.stripePriceId());
+        } catch (RuntimeException e) {
+            log.warn("Plan of Stripe invoice {} could not be read; it is named as before", event.invoiceId());
+            return Optional.empty();
+        }
+    }
+
     public BrasatechInvoiceSettings settings() {
         return settings;
     }
@@ -206,8 +227,13 @@ public class BrasatechInvoiceService implements SubscriptionInvoicePaidPort, es.
         // Read before the transaction (the location's schema is another connection). A failure to read it
         // fails the call before any number is taken, so Stripe delivers the event again.
         Recipient recipient = recipientOf(event.tenantId());
-        BrasatechVat.Amounts amounts = BrasatechVat.fromStripe(event.totalCents(), event.taxCents(),
-                settings.defaultVatRate());
+        Optional<PlanPrice> charged = chargedVersion(event);
+        // Stripe's tax split wins (J52). Without one, a VAT-included version is read as VAT included at
+        // the default rate by its own terms (not assumed); otherwise as before
+        boolean inclusiveVersion = charged.map(PlanPrice::taxInclusive).orElse(false);
+        BrasatechVat.Amounts amounts = inclusiveVersion && !(event.taxCents() > 0 && event.taxCents() < event.totalCents())
+                ? BrasatechVat.inclusive(event.totalCents(), settings.defaultVatRate(), false)
+                : BrasatechVat.fromStripe(event.totalCents(), event.taxCents(), settings.defaultVatRate());
         if (amounts.assumed()) {
             log.info("Stripe invoice {} has no tax data: {} read as VAT included at {} %", event.invoiceId(),
                     BrasatechVat.euros(amounts.totalCents()), amounts.rate());
@@ -230,7 +256,7 @@ public class BrasatechInvoiceService implements SubscriptionInvoicePaidPort, es.
                         event.invoiceId(), type, series, number, BrasatechInvoiceSettings.fullNumber(series, number),
                         issuedAt, event.tenantId(), event.ownerUsername(), issuer(),
                         recipient.complete() ? recipient.party() : null,
-                        recipient.complete() ? null : recipient.missing(), description(event),
+                        recipient.complete() ? null : recipient.missing(), description(event, charged),
                         date(event.periodStart()), date(event.periodEnd()), amounts.baseCents(), amounts.vatCents(),
                         amounts.totalCents(), amounts.rate(), amounts.assumed(), "EUR", null, test);
                 store.insert(invoice, now);
@@ -551,7 +577,14 @@ public class BrasatechInvoiceService implements SubscriptionInvoicePaidPort, es.
         return new BrasatechInvoice.Party(settings.issuerNif(), settings.issuerName(), settings.issuerAddress());
     }
 
-    private String description(SubscriptionInvoicePaidEvent event) {
+    private String description(SubscriptionInvoicePaidEvent event, Optional<PlanPrice> charged) {
+        SubscriptionPlanService service = plans == null ? null : plans.getIfAvailable();
+        Optional<String> planName = charged.flatMap(p -> service == null ? Optional.empty() : service.plan(p.planCode()))
+                .map(p -> p.nameEs());
+        if (planName.isPresent()) {
+            // The plan charged, by its Spanish name: "Suscripción FastBite - plan Restaurante" for Restaurant
+            return "Suscripción FastBite - plan " + planName.get();
+        }
         String configured = clean(settings.description());
         if (configured != null) {
             return configured;

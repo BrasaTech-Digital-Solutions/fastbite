@@ -31,7 +31,7 @@ class BillingJdbcIntegrationTest {
         var gateway=mock(SubscriptionGateway.class);
         when(gateway.configured()).thenReturn(true);
         var checkout=new SubscriptionGateway.Checkout("race-checkout","https://checkout.stripe.com/example",Instant.now().plusSeconds(3600).getEpochSecond(),"billingrace",null,false,null,null);
-        when(gateway.createCheckout(any(),anyString())).thenAnswer(call->{Thread.sleep(60);return checkout;});
+        when(gateway.createCheckout(any(),any(),anyString())).thenAnswer(call->{Thread.sleep(60);return checkout;});
         when(gateway.checkout("race-checkout")).thenReturn(checkout);
         var env=new es.brasatech.fastbite.application.platform.PlatformEnvironment("sandbox");
         var admins=new es.brasatech.fastbite.application.platform.PlatformAdmins("");
@@ -41,14 +41,14 @@ class BillingJdbcIntegrationTest {
             var b=executor.submit(()->second.checkout("billingrace","billingraceowner"));
             assertThat(a.get(10,TimeUnit.SECONDS)).isEqualTo(b.get(10,TimeUnit.SECONDS));
         }
-        verify(gateway,times(1)).createCheckout(any(),anyString());
+        verify(gateway,times(1)).createCheckout(any(),any(),anyString());
         assertThat(billing.find("billingrace").orElseThrow().attempt()).isEqualTo(1);
     }
     @Test void failedStripeCallKeepsReservationCommittedAndDoesNotPublishPaidStatus() {
         signup.registerTenant("billingfailure","billingfailureowner","hash","Owner");
         var gateway=mock(SubscriptionGateway.class);
         when(gateway.configured()).thenReturn(true);
-        when(gateway.createCheckout(any(),anyString())).thenThrow(new IllegalStateException("Timeout"));
+        when(gateway.createCheckout(any(),any(),anyString())).thenThrow(new IllegalStateException("Timeout"));
         var service=new SubscriptionService(billing,gateway,new es.brasatech.fastbite.application.platform.PlatformEnvironment("sandbox"),new es.brasatech.fastbite.application.platform.PlatformAdmins(""));
         assertThatThrownBy(()->service.checkout("billingfailure","billingfailureowner")).isInstanceOf(IllegalStateException.class);
         var pending=billing.find("billingfailure").orElseThrow();

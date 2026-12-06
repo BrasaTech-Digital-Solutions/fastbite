@@ -155,6 +155,49 @@ class BrasatechInvoiceJdbcTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
+    void theInvoiceNamesThePlanVersionChargedAndItsVatTreatment() {
+        var plans = mock(es.brasatech.fastbite.application.tenant.SubscriptionPlanService.class);
+        var plus = new es.brasatech.fastbite.domain.tenant.PlanDefinition("PLUS", "Plus", "Plus", "Plus", "BASE",
+                "LOCATION", true, false, 20, 30, java.util.Set.of(), NOW, "admin");
+        var restaurant = new es.brasatech.fastbite.domain.tenant.PlanDefinition("RESTAURANT", "Restaurante", "Restaurant",
+                "Restaurante", "BASE", "LOCATION", true, false, 10, 30, java.util.Set.of(), NOW, "V57");
+        when(plans.priceByStripeId("price_plus_v1")).thenReturn(Optional.of(new es.brasatech.fastbite.domain.tenant.PlanPrice(
+                "p1", "PLUS", 1, "eur", 4900, "month", "inclusive", "prod", "price_plus_v1", "fastbite_plus_v1", true, NOW, "admin")));
+        when(plans.priceByStripeId("price_restaurant_v1")).thenReturn(Optional.of(new es.brasatech.fastbite.domain.tenant.PlanPrice(
+                "r1", "RESTAURANT", 1, "eur", 4900, "month", "exclusive", "prod", "price_restaurant_v1", "fastbite_restaurant_v1", true, NOW, "V57")));
+        when(plans.plan("PLUS")).thenReturn(Optional.of(plus));
+        when(plans.plan("RESTAURANT")).thenReturn(Optional.of(restaurant));
+        org.springframework.beans.factory.ObjectProvider<es.brasatech.fastbite.application.tenant.SubscriptionPlanService> provider =
+                mock(org.springframework.beans.factory.ObjectProvider.class);
+        when(provider.getIfAvailable()).thenReturn(plans);
+        service.setPlans(provider);
+        var base = paid("in_plus", "casapepe", 4900);
+        service.onInvoicePaid(new SubscriptionInvoicePaidEvent(base.stripeEventId(), base.invoiceId(), base.subscriptionId(),
+                base.customerId(), base.tenantId(), base.ownerUsername(), 4900, 4900, 0, "eur", NOW, null, null,
+                base.customerEmail(), base.customerName(), null, 4900, base.description(), base.periodStart(), base.periodEnd(),
+                "price_plus_v1"));
+        BrasatechInvoice plusInvoice = store.findBySource("in_plus").orElseThrow();
+        assertThat(plusInvoice.description()).isEqualTo("Suscripción FastBite - plan Plus");
+        // A VAT-included version: the amount is read as VAT included by its own terms, not assumed
+        assertThat(plusInvoice.baseCents()).isEqualTo(4050);
+        assertThat(plusInvoice.vatCents()).isEqualTo(850);
+        assertThat(plusInvoice.vatAssumed()).isFalse();
+
+        var restaurantPaid = paid("in_rest", "casapepe", 4900);
+        service.onInvoicePaid(new SubscriptionInvoicePaidEvent(restaurantPaid.stripeEventId(), restaurantPaid.invoiceId(),
+                restaurantPaid.subscriptionId(), restaurantPaid.customerId(), restaurantPaid.tenantId(), restaurantPaid.ownerUsername(),
+                5929, 4900, 1029, "eur", NOW, null, null, restaurantPaid.customerEmail(), restaurantPaid.customerName(), null, 5929,
+                restaurantPaid.description(), restaurantPaid.periodStart(), restaurantPaid.periodEnd(), "price_restaurant_v1"));
+        BrasatechInvoice restaurantInvoice = store.findBySource("in_rest").orElseThrow();
+        // Restaurant is named as before, and Stripe's tax split still wins (J52)
+        assertThat(restaurantInvoice.description()).isEqualTo("Suscripción FastBite - plan Restaurante");
+        assertThat(restaurantInvoice.baseCents()).isEqualTo(4900);
+        assertThat(restaurantInvoice.vatCents()).isEqualTo(1029);
+        assertThat(restaurantInvoice.vatAssumed()).isFalse();
+    }
+
+    @Test
     void incompleteFiscalDetailsGiveASimplifiedInvoiceAndAboveFourHundredEurosItWaitsForAnAdmin() {
         service.onInvoicePaid(paid("in_f2", "nodata", 4900));
         BrasatechInvoice simplified = store.findBySource("in_f2").orElseThrow();

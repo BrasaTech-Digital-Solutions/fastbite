@@ -26,6 +26,9 @@ public class SubscriptionService {
     private final PlatformAdmins admins;
     private final NifTrialPort nifTrials;
     private final Clock clock;
+    /** The plans as data; absent only in unit tests that build this service by hand. */
+    private SubscriptionPlanService plans;
+    public static final String SWITCH_PAID_PLAN = "Cancel your active subscription before switching to another plan.";
     private static final Set<String> STATES = Set.of("active", "trialing", "past_due", "unpaid", "canceled", "incomplete", "incomplete_expired", "paused");
 
     @Autowired
@@ -46,6 +49,11 @@ public class SubscriptionService {
             PlatformEnvironment environment,
             PlatformAdmins admins) {
         this(billing, gateway, environment, admins, null, Clock.systemUTC());
+    }
+
+    @Autowired(required = false)
+    public void setPlans(SubscriptionPlanService plans) {
+        this.plans = plans;
     }
 
     public BillingAccount account(String tenant, String owner) {
@@ -127,9 +135,18 @@ public class SubscriptionService {
         return tenant == null ? Optional.empty() : billing.resolveOwnerEmail(tenant, ownerUsername);
     }
     public String checkout(String tenant, String owner) {
+        return checkout(tenant, owner, null);
+    }
+    /**
+     * @param plan the plan chosen by the owner; null for the default one (Restaurant while it is offered)
+     */
+    public String checkout(String tenant, String owner, String plan) {
         var existing = account(tenant, owner);
         if (existing.isClosed()) throw new IllegalArgumentException("This location is closed and its contract has ended.");
         if (!gateway.configured()) throw new IllegalArgumentException("Subscription checkout is not available yet. Contact the platform operator.");
+        // The version's Stripe price is ensured before any row lock: no pooled connection waits on Stripe for it
+        var price = plans == null ? null : plans.checkoutPrice(plan);
+        if (plans != null) plans.warm();
         long nowEpoch = clock.instant().getEpochSecond();
         // Commit the attempt BEFORE calling Stripe. A timeout or process crash must not lose its identity.
         billing.updateLocked(tenant, account -> {
@@ -144,7 +161,12 @@ public class SubscriptionService {
                 var pending = gateway.checkout(account.checkoutId());
                 if (pending.complete() && !pending.subscriptionId().equals(account.subscriptionId()))
                     throw new IllegalArgumentException("Your subscription is being confirmed. Refresh billing shortly.");
-                if (!pending.complete() && pending.expires() > nowEpoch && pending.url() != null) return account;
+                boolean samePlan = price == null || pending.plan() == null || price.planCode().equals(pending.plan());
+                if (!pending.complete() && pending.expires() > nowEpoch && pending.url() != null) {
+                    if (samePlan) return account;
+                    // Another plan was chosen: the open checkout is closed first, so only one can be paid
+                    gateway.expireCheckout(pending.id());
+                }
             }
             return account.reserveCheckout(nowEpoch + 23 * 3600);
         });
@@ -153,7 +175,7 @@ public class SubscriptionService {
             if (!account.checkoutId().startsWith("pending:")) return account;
             if (account.checkoutExpires() < clock.instant().getEpochSecond() + 31 * 60)
                 throw new IllegalArgumentException("This checkout needs a billing review. Contact support before trying again.");
-            var session = gateway.createCheckout(overlayNifTrial(account), "fastbite-subscription-" + account.billingKey() + "-" + account.attempt());
+            var session = gateway.createCheckout(overlayNifTrial(account), price, "fastbite-subscription-" + account.billingKey() + "-" + account.attempt());
             return account.checkout(session.id(), session.url(), session.expires());
         });
         return ready.checkoutUrl() != null ? ready.checkoutUrl() : "/owner/billing/" + tenant;
@@ -176,6 +198,7 @@ public class SubscriptionService {
             // Stripe is read before the row lock: no pooled connection is held during the network call.
             var subscription = gateway.subscription(session.subscriptionId());
             var stale = new java.util.concurrent.atomic.AtomicBoolean();
+            var applied = new java.util.concurrent.atomic.AtomicBoolean();
             billing.updateLocked(session.tenant(), account -> {
                 if (!account.equals(snapshot.get())) { stale.set(true); return account; }
                 if (!checkoutId.equals(account.checkoutId())) {
@@ -183,9 +206,13 @@ public class SubscriptionService {
                             || !account.billingKey().equals(session.billingKey()) || !String.valueOf(account.attempt()).equals(session.attempt())) return account;
                 }
                 var linked = account.checkout(session.id(), session.url(), session.expires());
+                applied.set(true);
                 return apply(linked, subscription);
             });
-            if (!stale.get()) return;
+            if (!stale.get()) {
+                if (applied.get()) linkPlan(session.tenant(), subscription);
+                return;
+            }
             staleRetry(retry, session.tenant());
         }
     }
@@ -235,6 +262,7 @@ public class SubscriptionService {
                     && linkingCheckoutId != null && !linkingCheckoutId.startsWith("pending:")
                     ? gateway.checkout(linkingCheckoutId) : null;
             var stale = new java.util.concurrent.atomic.AtomicBoolean();
+            var applied = new java.util.concurrent.atomic.AtomicBoolean();
             BillingAccount before = snapshot.get();
             BillingAccount updated = billing.updateLocked(tenant, account -> {
                 if (!account.equals(before)) { stale.set(true); return account; }
@@ -242,9 +270,13 @@ public class SubscriptionService {
                     if (linking == null || !linkingCheckoutId.equals(account.checkoutId())
                             || !linking.complete() || !subscriptionId.equals(linking.subscriptionId())) return account;
                 }
+                applied.set(true);
                 return apply(account, current);
             });
-            if (!stale.get()) return Optional.of(updated);
+            if (!stale.get()) {
+                if (applied.get()) linkPlan(tenant, current);
+                return Optional.of(updated);
+            }
             staleRetry(retry++, tenant);
         }
     }
@@ -337,6 +369,15 @@ public class SubscriptionService {
         return trackPastDue(account,
                 account.subscribed(sub.customerId(), sub.id(), sub.status(), sub.periodEnd(), sub.trialEnd(), sub.cancelAtPeriodEnd()));
     }
+    /**
+     * A live subscription names the location's plan: its features follow the plan version paid for
+     * (a Free location that subscribes leaves the Free plan). A canceled one changes nothing.
+     */
+    private void linkPlan(String tenant, SubscriptionGateway.Subscription sub) {
+        if (plans == null || sub.plan() == null || sub.planPriceId() == null
+                || Set.of("canceled", "incomplete_expired").contains(sub.status())) return;
+        plans.linkSubscription(tenant, sub.plan(), sub.planPriceId());
+    }
     /** J65: remembers when a renewal first failed (past_due); any other state clears it. */
     private BillingAccount trackPastDue(BillingAccount before, BillingAccount after) {
         if (!"past_due".equals(after.status())) return after.pastDueSince() == null ? after : after.withPastDueSince(null);
@@ -387,6 +428,15 @@ public class SubscriptionService {
         if (existing.isClosed()) throw new IllegalArgumentException("This location is closed and its contract has ended.");
         if ("FREE".equalsIgnoreCase(plan) && existing.hasActiveSubscription()) {
             throw new IllegalArgumentException("Cancel your active subscription before switching to the Free plan.");
+        }
+        // Only Free or a plan on offer: a hidden or unknown plan must not lend its features to a trial
+        if (plans != null && !plans.selectable(plan)) throw new IllegalArgumentException("Invalid restaurant plan.");
+        // A live subscription pays for one plan: another paid plan's features are not lent to it
+        if (plans != null && existing.hasActiveSubscription()) {
+            var subscribed = plans.subscribedPrice(tenantId).map(es.brasatech.fastbite.domain.tenant.PlanPrice::planCode);
+            if (subscribed.isPresent() && !subscribed.get().equalsIgnoreCase(plan)) {
+                throw new IllegalArgumentException(SWITCH_PAID_PLAN);
+            }
         }
         billing.updateTenantPlan(tenantId, plan);
     }

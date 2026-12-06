@@ -149,6 +149,16 @@ public class WebAdapterHints implements RuntimeHintsRegistrar {
             hints.reflection().registerType(type, MemberCategory.values());
         }
         hints.reflection().registerType(es.brasatech.fastbite.domain.tenant.SubscriptionPlan.class, MemberCategory.values());
+        // Plans as data ("Planes"), read by the admin console and the owner billing page
+        for (Class<?> type : new Class<?>[]{es.brasatech.fastbite.domain.tenant.PlanDefinition.class,
+                es.brasatech.fastbite.domain.tenant.PlanPrice.class,
+                es.brasatech.fastbite.domain.tenant.PlanFeature.class,
+                es.brasatech.fastbite.application.tenant.SubscriptionPlanService.AdminPlan.class,
+                es.brasatech.fastbite.application.tenant.SubscriptionPlanService.PriceRow.class,
+                es.brasatech.fastbite.application.tenant.SubscriptionPlanService.Offer.class,
+                es.brasatech.fastbite.controller.PlanPriceText.PlanOption.class}) {
+            hints.reflection().registerType(type, MemberCategory.values());
+        }
         hints.reflection().registerType(es.brasatech.fastbite.domain.tenant.PlatformBillingSettings.class, MemberCategory.values());
         // Include directory entries too, so native resource discovery can traverse each location.
         hints.resources().registerPattern("db/migration/restaurant/**");

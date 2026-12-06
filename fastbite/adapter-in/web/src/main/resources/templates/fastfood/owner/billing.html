@@ -28,7 +28,7 @@
 <section class="billing-card">
 <h2 th:text="${billing.tenantId}" class="ws-title-large">Restaurant</h2>
 <p th:if="${billing.status == 'FREE' || billing.status == 'free'}" th:text="#{workspace.rebuild.more.55}">Free Plan · 0€/month · online payments stay on, with a 2.5% platform fee on every order paid online</p>
-<p th:unless="${billing.status == 'FREE' || billing.status == 'free'}" th:text="#{workspace.billing.price(${monthlyPrice})}">Restaurant · €49 per month, per location, excluding VAT</p>
+<p th:unless="${billing.status == 'FREE' || billing.status == 'free'}" th:text="${planLine != null} ? ${planLine} : #{workspace.billing.price(${monthlyPrice})}">Restaurant · €49 per month, per location, excluding VAT</p>
 <dl class="billing-meta">
 <div>
 <dt th:text="#{workspace.rebuild.more.56}">Billing status</dt>
@@ -56,8 +56,20 @@
 <p class="fine" th:if="${billing.closed}"><span th:text="#{workspace.billing.closed.desc}">This location’s contract has ended and its operational data has been deleted.</span> <a th:href="@{/owner/console(location=${billing.tenantId})}" th:text="#{workspace.rebuild.more.61}">View and download fiscal records &amp; tickets →</a></p>
 <th:block th:unless="${billing.closed}">
 <div th:unless="${billingConfigured}" class="alert error" th:text="#{workspace.billing.not.configured}">Subscription checkout is not configured yet. Contact the platform operator before your trial ends.</div>
-<div class="billing-actions">
+<div class="billing-plans" th:unless="${#lists.isEmpty(planOptions)}">
+<h3 th:text="#{workspace.billing.plans.title}">Plans</h3>
+<ul class="billing-plan-list">
+<li class="billing-plan" th:each="option : ${planOptions}" th:classappend="${option.current()} ? 'is-current'">
+<div><strong th:text="${option.name()}">Restaurant</strong> <span class="fine" th:text="${option.priceText()}">€49 + VAT / month</span></div>
 <form th:if="${billing.subscriptionId == null || billing.status == 'canceled' || billing.status == 'incomplete_expired'}" th:action="@{/owner/billing/{tenant}/checkout(tenant=${billing.tenantId})}" method="post">
+<input type="hidden" name="plan" th:value="${option.code()}">
+<button class="button" th:classappend="${#lists.size(planOptions) > 1 && !option.current()} ? 'secondary'" th:disabled="${!billingConfigured}" th:text="#{workspace.billing.activate.plan(${option.name()})}">Activate Restaurant ↗</button>
+</form>
+</li>
+</ul>
+</div>
+<div class="billing-actions">
+<form th:if="${#lists.isEmpty(planOptions) && (billing.subscriptionId == null || billing.status == 'canceled' || billing.status == 'incomplete_expired')}" th:action="@{/owner/billing/{tenant}/checkout(tenant=${billing.tenantId})}" method="post">
 <button class="button" th:disabled="${!billingConfigured}" th:text="#{workspace.billing.activate(${monthlyPrice})}">Activate Restaurant</button>
 </form>
 <form th:if="${billing.hasActiveSubscription() && billing.cancelAtPeriodEnd}" th:action="@{/owner/billing/{tenant}/resume(tenant=${billing.tenantId})}" method="post">
@@ -92,7 +104,8 @@
 <label for="select-plan" th:text="#{workspace.rebuild.more.66}">Switch location plan</label>
 <select id="select-plan" name="plan">
 <option value="FREE" th:selected="${billing.status == 'FREE'}" th:text="#{workspace.rebuild.more.67}">Free (0€/mo + 2.5% card fee)</option>
-<option value="RESTAURANT" th:selected="${billing.status != 'FREE'}" th:text="#{workspace.billing.plan.restaurant(${monthlyPrice})}">Restaurant</option>
+<option th:if="${#lists.isEmpty(planOptions)}" value="RESTAURANT" th:selected="${billing.status != 'FREE'}" th:text="#{workspace.billing.plan.restaurant(${monthlyPrice})}">Restaurant</option>
+<option th:each="option : ${planOptions}" th:value="${option.code()}" th:selected="${billing.status != 'FREE' && option.current()}" th:text="${option.name() + ' (' + option.priceText() + ')'}">Restaurant</option>
 </select>
 <button class="ws-mt-half button secondary" th:text="#{workspace.rebuild.more.68}">Update plan</button>
 </form>

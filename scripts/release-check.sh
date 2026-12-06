@@ -5,8 +5,9 @@
 # and verifies 0 logged template or server errors in both production and sandbox.
 set -uo pipefail
 
-P="http://fastbite.localhost:8088"
-S="http://sandbox.fastbite.localhost:8088"
+# Another stack on the same machine (COMPOSE_PROJECT_NAME and FASTBITE_PROXY_PORT set) is checked on its own port
+P="http://fastbite.localhost:${FASTBITE_PROXY_PORT:-8088}"
+S="http://sandbox.fastbite.localhost:${FASTBITE_PROXY_PORT:-8088}"
 T="check$RANDOM"
 PASS="a-long-test-password-123"
 JOBS_SECRET="${FASTBITE_JOBS_SECRET:-local-jobs-secret-for-docker-compose-only}"
@@ -192,9 +193,9 @@ email = sys.argv[1]
 for _ in range(15):
     try:
         q = urllib.parse.quote('to:' + email)
-        search = json.load(urllib.request.urlopen('http://localhost:8027/api/v1/search?query=' + q, timeout=3))
+        search = json.load(urllib.request.urlopen('http://localhost:' + __import__('os').environ.get('FASTBITE_MAIL_UI_PORT', '8027') + '/api/v1/search?query=' + q, timeout=3))
         for item in search.get('messages', []):
-            detail = json.load(urllib.request.urlopen('http://localhost:8027/api/v1/message/' + item['ID'], timeout=3))
+            detail = json.load(urllib.request.urlopen('http://localhost:' + __import__('os').environ.get('FASTBITE_MAIL_UI_PORT', '8027') + '/api/v1/message/' + item['ID'], timeout=3))
             match = re.search(r'/verify-email\?token=([A-Za-z0-9_-]{43})', detail.get('Text', '') or '')
             if match:
                 print(match.group(1)); sys.exit(0)
@@ -212,9 +213,9 @@ import json, re, sys, time, urllib.parse, urllib.request
 for _ in range(15):
     try:
         query = urllib.parse.quote('to:' + sys.argv[1])
-        search = json.load(urllib.request.urlopen('http://localhost:8027/api/v1/search?query=' + query, timeout=3))
+        search = json.load(urllib.request.urlopen('http://localhost:' + __import__('os').environ.get('FASTBITE_MAIL_UI_PORT', '8027') + '/api/v1/search?query=' + query, timeout=3))
         for item in search.get('messages', []):
-            detail = json.load(urllib.request.urlopen('http://localhost:8027/api/v1/message/' + item['ID'], timeout=3))
+            detail = json.load(urllib.request.urlopen('http://localhost:' + __import__('os').environ.get('FASTBITE_MAIL_UI_PORT', '8027') + '/api/v1/message/' + item['ID'], timeout=3))
             match = re.search(r'/reset-password\?token=([A-Za-z0-9_-]{43})', detail.get('Text', '') or '')
             if match:
                 print(match.group(1)); sys.exit(0)
@@ -1191,7 +1192,7 @@ email, tenant = sys.argv[1], sys.argv[2]
 for _ in range(10):
     try:
         q = urllib.parse.quote('to:' + email)
-        search = json.load(urllib.request.urlopen('http://localhost:8027/api/v1/search?query=' + q, timeout=3))
+        search = json.load(urllib.request.urlopen('http://localhost:' + __import__('os').environ.get('FASTBITE_MAIL_UI_PORT', '8027') + '/api/v1/search?query=' + q, timeout=3))
         for item in search.get('messages', []):
             subj = item.get('Subject', '') or ''
             if tenant in subj and ('open' in subj.lower() or 'abierto' in subj.lower() or 'aberto' in subj.lower()):
@@ -1444,7 +1445,7 @@ for url in "$P/nosuchplace$T/menu" "$S/nosuchplace$T/counter" "$P/$T/menu/no-suc
 done
 
 # The public schema holds only platform tables (V23); restaurant data lives in tenant_* schemas.
-PLATFORM_TABLES="account_email_limits account_email_outbox account_tokens admin_audit_log admin_exceptions brasatech_invoice_credit_notes brasatech_invoice_series brasatech_invoices brasatech_pending_corrections brasatech_verifactu_chain brasatech_verifactu_installations brasatech_verifactu_records digital_sign_webhook_events fiscal_issuers flyway_schema_history group_quote_requests guest_action_limits guest_action_lock job_last_runs legal_acceptances location_appearance location_name_holds location_promotion_lease location_promotions nif_trials owner_appearance owner_onboarding owner_setup_tokens pending_owner_deletions pending_registrations pending_sandbox_deletions pending_sandbox_exception_syncs pending_sandbox_owner_deletions pending_sandbox_session_invalidations sandbox_owner_deletion_watermarks sandbox_provisioning sandbox_pruning_settings sandbox_pruning_settings_audit sandbox_pruning_state sandbox_sign_in signup_reservation_lock spring_session spring_session_attributes stripe_unmatched_invoices stripe_webhook_events tenant_billing tenant_lifecycle tenant_locations user_roles users verifactu_authorizations"
+PLATFORM_TABLES="account_email_limits account_email_outbox account_tokens admin_audit_log admin_exceptions brasatech_invoice_credit_notes brasatech_invoice_series brasatech_invoices brasatech_pending_corrections brasatech_verifactu_chain brasatech_verifactu_installations brasatech_verifactu_records digital_sign_webhook_events fiscal_issuers flyway_schema_history group_quote_requests guest_action_limits guest_action_lock job_last_runs legal_acceptances location_appearance location_name_holds location_promotion_lease location_promotions nif_trials owner_appearance owner_onboarding owner_setup_tokens pending_owner_deletions pending_registrations pending_sandbox_deletions pending_sandbox_exception_syncs pending_sandbox_owner_deletions pending_sandbox_session_invalidations sandbox_owner_deletion_watermarks sandbox_provisioning sandbox_pruning_settings sandbox_pruning_settings_audit sandbox_pruning_state sandbox_sign_in signup_reservation_lock spring_session spring_session_attributes stripe_unmatched_invoices stripe_webhook_events subscription_plan_features subscription_plan_prices subscription_plans tenant_billing tenant_lifecycle tenant_locations user_roles users verifactu_authorizations"
 for db in fastbite_production fastbite_sandbox; do
   PUBLIC_TABLES=$($DC exec -T postgres psql -U fastbite -d "$db" -tAc "select string_agg(table_name, ' ' order by table_name) from information_schema.tables where table_schema = 'public'" 2>/dev/null | tr -d '\r')
   if [ "$PUBLIC_TABLES" = "$PLATFORM_TABLES" ]; then

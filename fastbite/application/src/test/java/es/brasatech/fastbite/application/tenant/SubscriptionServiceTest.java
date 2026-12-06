@@ -44,10 +44,10 @@ class SubscriptionServiceTest {
         assertThatThrownBy(()->service.account("cafe","other")).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(()->service.checkout("cafe","other")).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(()->service.portal("cafe","other")).isInstanceOf(IllegalArgumentException.class);
-        verify(gateway,never()).createCheckout(any(),anyString());
+        verify(gateway,never()).createCheckout(any(),any(),anyString());
     }
     @Test void repeatedClicksReuseCheckoutAndPersistAttemptBeforeNetworkCall() {
-        when(gateway.createCheckout(any(),anyString())).thenAnswer(call -> {
+        when(gateway.createCheckout(any(),any(),anyString())).thenAnswer(call -> {
             assertThat(account.checkoutId()).startsWith("pending:");
             assertThat(account.attempt()).isEqualTo(1);
             return checkout(false);
@@ -55,22 +55,22 @@ class SubscriptionServiceTest {
         when(gateway.checkout("checkout")).thenReturn(checkout(false));
         assertThat(service.checkout("cafe","owner")).startsWith("https://checkout.stripe.com/");
         service.checkout("cafe","owner");
-        verify(gateway,times(1)).createCheckout(any(),eq("fastbite-subscription-billing-key-1"));
+        verify(gateway,times(1)).createCheckout(any(),any(),eq("fastbite-subscription-billing-key-1"));
         assertThat(account.attempt()).isEqualTo(1);
     }
     @Test void timeoutRetriesSameDurableAttemptAndDoesNotResetTrial() {
         Instant start=account.trialStartedAt();
-        when(gateway.createCheckout(any(),anyString())).thenThrow(new IllegalStateException("Timeout")).thenReturn(checkout(false));
+        when(gateway.createCheckout(any(),any(),anyString())).thenThrow(new IllegalStateException("Timeout")).thenReturn(checkout(false));
         assertThatThrownBy(()->service.checkout("cafe","owner")).isInstanceOf(IllegalStateException.class);
         assertThat(account.checkoutId()).startsWith("pending:");
         service.checkout("cafe","owner");
-        verify(gateway,times(2)).createCheckout(any(),eq("fastbite-subscription-billing-key-1"));
+        verify(gateway,times(2)).createCheckout(any(),any(),eq("fastbite-subscription-billing-key-1"));
         assertThat(account.trialStartedAt()).isEqualTo(start);
     }
     @Test void expiredUnresolvedAttemptCannotCreateAnotherCharge() {
         account=account.reserveCheckout(Instant.now().minusSeconds(1).getEpochSecond());
         assertThatThrownBy(()->service.checkout("cafe","owner")).isInstanceOf(IllegalArgumentException.class);
-        verify(gateway,never()).createCheckout(any(),anyString());
+        verify(gateway,never()).createCheckout(any(),any(),anyString());
     }
     @Test void verifiedCheckoutActivatesAndDuplicateEventsReadCurrentState() {
         account=account.reserveCheckout(Instant.now().plusSeconds(3600).getEpochSecond());
@@ -114,7 +114,7 @@ class SubscriptionServiceTest {
         assertThatThrownBy(()->service.checkout("cafe","owner")).isInstanceOf(IllegalArgumentException.class);
         when(gateway.portal("customer", "cafe")).thenReturn("https://billing.stripe.com/example");
         assertThat(service.portal("cafe","owner")).isEqualTo("https://billing.stripe.com/example");
-        verify(gateway,never()).createCheckout(any(),anyString());
+        verify(gateway,never()).createCheckout(any(),any(),anyString());
     }
     @Test void quoteRequiresRealContactAndThreeLocations() {
         assertThatThrownBy(()->service.requestGroupQuote("owner","invalid",3)).isInstanceOf(IllegalArgumentException.class);
@@ -129,7 +129,7 @@ class SubscriptionServiceTest {
             account=call.<java.util.function.UnaryOperator<BillingAccount>>getArgument(1).apply(account);return account;
         });
         assertThat(service.checkout("cafe","owner")).isEqualTo("/owner/billing/cafe");
-        verify(gateway,never()).createCheckout(any(),anyString());
+        verify(gateway,never()).createCheckout(any(),any(),anyString());
     }
     @Test void platformSettingsDelegatesToPort() {
         var settings = new es.brasatech.fastbite.domain.tenant.PlatformBillingSettings(5000, 20, 200);
@@ -310,7 +310,7 @@ class SubscriptionServiceTest {
     @Test void cancelledSubscriptionCanResubscribeWithTheSameCustomerInANewCheckout() {
         account = account.subscribed("customer", "subscription", "canceled", Instant.now().minusSeconds(60).getEpochSecond(), 0, false);
         when(gateway.subscription("subscription")).thenReturn(subscription("canceled", true));
-        when(gateway.createCheckout(any(), anyString())).thenAnswer(call -> {
+        when(gateway.createCheckout(any(),any(),anyString())).thenAnswer(call -> {
             BillingAccount sent = call.getArgument(0);
             assertThat(sent.customerId()).isEqualTo("customer");
             return new SubscriptionGateway.Checkout("cs_again", "https://checkout.stripe.com/again",

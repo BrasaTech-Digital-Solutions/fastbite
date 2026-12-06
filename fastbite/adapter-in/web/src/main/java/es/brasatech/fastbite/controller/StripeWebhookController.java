@@ -495,11 +495,15 @@ public class StripeWebhookController {
         long periodStart = line.path("period").path("start").asLong(invoice.path("period_start").asLong(0L));
         long periodEnd = line.path("period").path("end").asLong(invoice.path("period_end").asLong(0L));
         String description = text(line.path("description"));
+        // The price charged names the plan version (older API versions: line.price; newer: line.pricing)
+        String priceId = idOf(line.path("price"));
+        if (priceId.isBlank()) priceId = idOf(line.path("pricing").path("price_details").path("price"));
         return new SubscriptionInvoicePaidEvent(
                 stripeEventId, invoiceId, subscriptionId, customerId, tenantId, ownerUsername,
                 amountPaid, subtotal, tax, currency, paidAt, hostedUrl, pdfUrl,
                 customerEmail, customerName, customerTaxId, total, description.isBlank() ? null : description,
                 periodStart > 0 ? Instant.ofEpochSecond(periodStart) : null,
-                periodEnd > 0 ? Instant.ofEpochSecond(periodEnd) : null);
+                periodEnd > 0 ? Instant.ofEpochSecond(periodEnd) : null,
+                priceId.isBlank() || !priceId.startsWith("price_") ? null : priceId);
     }
 }

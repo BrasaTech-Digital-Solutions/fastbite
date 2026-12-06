@@ -39,7 +39,8 @@ x-app: &app
   STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
   STRIPE_CONNECT_WEBHOOK_SECRET: ${STRIPE_CONNECT_WEBHOOK_SECRET:-}
   STRIPE_CONNECTED_ACCOUNT: ${STRIPE_CONNECTED_ACCOUNT:-}
-  # Subscriptions (production only): the Restaurant price and the platform webhook's signing secret, test mode
+  # Subscriptions (production only): plan prices are created in Stripe by FastBite (V57); the old
+  # Restaurant price is optional and only adopted as Restaurant v1. The platform webhook's signing secret, test mode
   STRIPE_RESTAURANT_PRICE_ID: ${STRIPE_RESTAURANT_PRICE_ID:-}
   STRIPE_PLATFORM_WEBHOOK_SECRET: ${STRIPE_PLATFORM_WEBHOOK_SECRET:-}
   # Owner usernames allowed into the admin console (/owner/platform); empty = nobody

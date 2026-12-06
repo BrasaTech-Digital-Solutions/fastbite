@@ -36,7 +36,7 @@ class TenantMigrationServiceTest {
         migrations.migrateAll(false);
         migrations.provision("alpha");
         migrations.validateAll();
-        assertThat(versions("PUBLIC")).containsExactly("2", "4", "5", "6", "7", "15", "16", "18", "22", "23", "24", "25", "27", "28", "29", "31", "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49", "50", "51", "52", "53", "54", "55");
+        assertThat(versions("PUBLIC")).containsExactly("2", "4", "5", "6", "7", "15", "16", "18", "22", "23", "24", "25", "27", "28", "29", "31", "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49", "50", "51", "52", "53", "54", "55", "57");
         assertThat(tables("PUBLIC")).containsExactlyInAnyOrderElementsOf(PLATFORM_TABLES);
         assertThat(versions("TENANT_ALPHA")).containsExactly("1", "3", "8", "9", "10", "11", "12", "13", "14", "17", "19", "20", "21", "26", "30", "56");
         assertThat(versions("TENANT_BETA")).containsExactly("1", "3", "8", "9", "10", "11", "12", "13", "14", "17", "19", "20", "21", "26", "30", "56");
@@ -149,7 +149,7 @@ class TenantMigrationServiceTest {
 
         assertThat(tables("PUBLIC")).containsExactlyInAnyOrderElementsOf(PLATFORM_TABLES);
         assertThat(versions("PUBLIC")).containsExactly("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14",
-                "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "27", "28", "29", "31", "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49", "50", "51", "52", "53", "54", "55");
+                "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "27", "28", "29", "31", "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49", "50", "51", "52", "53", "54", "55", "57");
         assertThat(jdbc.queryForObject("SELECT role FROM public.user_roles WHERE user_id = 'owner'", String.class)).isEqualTo("OWNER");
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM tenant_alpha.products", Integer.class)).isEqualTo(1);
         assertThat(versions("TENANT_ALPHA")).containsExactly("1", "3", "8", "9", "10", "11", "12", "13", "14", "17", "19", "20", "21", "26", "30", "56");
@@ -204,7 +204,7 @@ class TenantMigrationServiceTest {
             "SPRING_SESSION", "SPRING_SESSION_ATTRIBUTES", "USERS", "USER_ROLES", "TENANT_LOCATIONS", "OWNER_SETUP_TOKENS",
             "TENANT_LIFECYCLE", "TENANT_BILLING", "GROUP_QUOTE_REQUESTS", "OWNER_ONBOARDING", "OWNER_APPEARANCE",
             "LOCATION_APPEARANCE", "SANDBOX_PROVISIONING", "SANDBOX_SIGN_IN", "FISCAL_ISSUERS", "LEGAL_ACCEPTANCES",
-            "LOCATION_PROMOTIONS", "LOCATION_PROMOTION_LEASE", "PENDING_REGISTRATIONS", "ACCOUNT_TOKENS", "ACCOUNT_EMAIL_OUTBOX", "ACCOUNT_EMAIL_LIMITS", "SIGNUP_RESERVATION_LOCK", "GUEST_ACTION_LIMITS", "GUEST_ACTION_LOCK", "VERIFACTU_AUTHORIZATIONS", "DIGITAL_SIGN_WEBHOOK_EVENTS", "PENDING_SANDBOX_DELETIONS", "NIF_TRIALS", "LOCATION_NAME_HOLDS", "ADMIN_EXCEPTIONS", "PENDING_SANDBOX_EXCEPTION_SYNCS", "SANDBOX_PRUNING_SETTINGS", "SANDBOX_PRUNING_SETTINGS_AUDIT", "SANDBOX_PRUNING_STATE", "PENDING_SANDBOX_SESSION_INVALIDATIONS", "ADMIN_AUDIT_LOG", "JOB_LAST_RUNS", "PENDING_OWNER_DELETIONS", "PENDING_SANDBOX_OWNER_DELETIONS", "SANDBOX_OWNER_DELETION_WATERMARKS", "STRIPE_WEBHOOK_EVENTS", "STRIPE_UNMATCHED_INVOICES", "BRASATECH_INVOICE_SERIES", "BRASATECH_INVOICES", "BRASATECH_INVOICE_CREDIT_NOTES", "BRASATECH_VERIFACTU_CHAIN", "BRASATECH_VERIFACTU_RECORDS", "BRASATECH_VERIFACTU_INSTALLATIONS", "BRASATECH_PENDING_CORRECTIONS");
+            "LOCATION_PROMOTIONS", "LOCATION_PROMOTION_LEASE", "PENDING_REGISTRATIONS", "ACCOUNT_TOKENS", "ACCOUNT_EMAIL_OUTBOX", "ACCOUNT_EMAIL_LIMITS", "SIGNUP_RESERVATION_LOCK", "GUEST_ACTION_LIMITS", "GUEST_ACTION_LOCK", "VERIFACTU_AUTHORIZATIONS", "DIGITAL_SIGN_WEBHOOK_EVENTS", "PENDING_SANDBOX_DELETIONS", "NIF_TRIALS", "LOCATION_NAME_HOLDS", "ADMIN_EXCEPTIONS", "PENDING_SANDBOX_EXCEPTION_SYNCS", "SANDBOX_PRUNING_SETTINGS", "SANDBOX_PRUNING_SETTINGS_AUDIT", "SANDBOX_PRUNING_STATE", "PENDING_SANDBOX_SESSION_INVALIDATIONS", "ADMIN_AUDIT_LOG", "JOB_LAST_RUNS", "PENDING_OWNER_DELETIONS", "PENDING_SANDBOX_OWNER_DELETIONS", "SANDBOX_OWNER_DELETION_WATERMARKS", "STRIPE_WEBHOOK_EVENTS", "STRIPE_UNMATCHED_INVOICES", "BRASATECH_INVOICE_SERIES", "BRASATECH_INVOICES", "BRASATECH_INVOICE_CREDIT_NOTES", "BRASATECH_VERIFACTU_CHAIN", "BRASATECH_VERIFACTU_RECORDS", "BRASATECH_VERIFACTU_INSTALLATIONS", "BRASATECH_PENDING_CORRECTIONS", "SUBSCRIPTION_PLANS", "SUBSCRIPTION_PLAN_PRICES", "SUBSCRIPTION_PLAN_FEATURES");
 
     /** PUBLIC as every release before V22 left it: platform and restaurant migrations together. */
     private void migratePublicAsBeforeV22() {

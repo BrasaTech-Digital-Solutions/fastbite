@@ -8,8 +8,9 @@ import com.stripe.param.SubscriptionCancelParams;
 import com.stripe.param.SubscriptionUpdateParams;
 import com.stripe.param.checkout.SessionCreateParams;
 import es.brasatech.fastbite.application.tenant.SubscriptionGateway;
+import es.brasatech.fastbite.application.tenant.SubscriptionPlanService;
 import es.brasatech.fastbite.domain.tenant.BillingAccount;
-import es.brasatech.fastbite.domain.tenant.SubscriptionPlan;
+import es.brasatech.fastbite.domain.tenant.PlanPrice;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -17,46 +18,55 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
+/**
+ * Subscriptions through Stripe Checkout and Billing. The price of a checkout is the plan version's
+ * own Stripe price (created by FastBite, see {@link StripePlanPriceGateway}); a subscription is
+ * recognised when its price is any version's, old versions included.
+ */
 @Service
 public class StripeBillingGateway implements SubscriptionGateway {
     private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(StripeBillingGateway.class);
     private static final long MIN_STRIPE_TRIAL_REMAINING_HOURS = 48;
-    private final String key, priceId, publicUrl;
+    private final String key, publicUrl;
     private final boolean automaticTax;
     private final Clock clock;
-
-    public StripeBillingGateway(String key, String priceId, String publicUrl, boolean automaticTax) {
-        this(key, priceId, publicUrl, automaticTax, Clock.systemUTC());
-    }
+    private final SubscriptionPlanService plans;
 
     @Autowired
     public StripeBillingGateway(@Value("${stripe.secret.key:}") String key,
-            @Value("${stripe.restaurant-price-id:}") String priceId,
             @Value("${fastbite.public-url:http://localhost:8080}") String publicUrl,
             @Value("${stripe.automatic-tax:false}") boolean automaticTax,
-            Clock clock) {
-        this.key=key; this.priceId=priceId; this.publicUrl=publicUrl.replaceAll("/+$", ""); this.automaticTax=automaticTax;
+            Clock clock, SubscriptionPlanService plans) {
+        this.key=key == null ? "" : key; this.publicUrl=publicUrl.replaceAll("/+$", ""); this.automaticTax=automaticTax;
         this.clock = clock == null ? Clock.systemUTC() : clock;
+        this.plans = java.util.Objects.requireNonNull(plans, "plans");
     }
-    @Override public boolean configured() { return !key.isBlank() && !priceId.isBlank(); }
+    /** The price is no longer configured: FastBite creates each plan version's price itself. */
+    @Override public boolean configured() { return !key.isBlank(); }
     private RequestOptions options(String idempotencyKey) {
         if (!configured()) throw new IllegalArgumentException("Subscription checkout is not available yet. Your trial remains available.");
         return RequestOptions.builder().setApiKey(key).setIdempotencyKey(idempotencyKey).setConnectTimeout(5000).setReadTimeout(15000)
                 // No silent retries: a webhook request must not hold one of the two pooled connections for minutes.
                 .setMaxNetworkRetries(0).build();
     }
-    @Override public Checkout createCheckout(BillingAccount account, String idempotencyKey) {
+    @Override public Checkout createCheckout(BillingAccount account, PlanPrice version, String idempotencyKey) {
+        if (version == null || !version.hasStripePrice()) throw new IllegalStateException("Billing is temporarily unavailable. Please try again shortly.");
         try {
-            Price price = Price.retrieve(priceId, options(null));
-            if (!validPrice(price) || !Boolean.TRUE.equals(price.getActive())) throw new IllegalArgumentException("The Restaurant price must be EUR 49 per month, exclusive of tax.");
-            return map(Session.create(buildCheckoutParams(account), options(idempotencyKey)));
+            Price price = Price.retrieve(version.stripePriceId(), options(null));
+            if (!validPrice(price, version) || !Boolean.TRUE.equals(price.getActive())) {
+                log.warn("Stripe price {} no longer has the terms of {} v{}", version.stripePriceId(), version.planCode(), version.version());
+                throw new IllegalStateException("Billing is temporarily unavailable. Please try again shortly.");
+            }
+            return map(Session.create(buildCheckoutParams(account, version), options(idempotencyKey)));
         } catch (StripeException e) { throw unavailable(e); }
     }
 
-    SessionCreateParams buildCheckoutParams(BillingAccount account) {
-        Map<String,String> metadata = Map.of("type", "PLATFORM_SUBSCRIPTION", "plan", "RESTAURANT",
+    SessionCreateParams buildCheckoutParams(BillingAccount account, PlanPrice version) {
+        Map<String,String> metadata = Map.of("type", "PLATFORM_SUBSCRIPTION", "plan", version.planCode(),
+                "planVersion", String.valueOf(version.version()),
                 "tenantId", account.tenantId(), "ownerUsername", account.owner(), "billingKey", account.billingKey(), "checkoutAttempt", String.valueOf(account.attempt()));
         SessionCreateParams.SubscriptionData.Builder subscriptionData = SessionCreateParams.SubscriptionData.builder()
                 .putAllMetadata(metadata);
@@ -71,7 +81,7 @@ public class StripeBillingGateway implements SubscriptionGateway {
                 .setCancelUrl(publicUrl + "/owner/billing/" + account.tenantId() + "?checkout=canceled")
                 .setExpiresAt(account.checkoutExpires()).setClientReferenceId(account.tenantId()).putAllMetadata(metadata)
                 .setSubscriptionData(subscriptionData.build())
-                .addLineItem(SessionCreateParams.LineItem.builder().setPrice(priceId).setQuantity(1L).build())
+                .addLineItem(SessionCreateParams.LineItem.builder().setPrice(version.stripePriceId()).setQuantity(1L).build())
                 .setAllowPromotionCodes(true)
                 .setAutomaticTax(SessionCreateParams.AutomaticTax.builder().setEnabled(automaticTax).build())
                 .setBillingAddressCollection(SessionCreateParams.BillingAddressCollection.REQUIRED)
@@ -91,12 +101,21 @@ public class StripeBillingGateway implements SubscriptionGateway {
     @Override public Checkout checkout(String id) {
         try { return map(Session.retrieve(id, options(null))); } catch (StripeException e) { throw unavailable(e); }
     }
+    @Override public void expireCheckout(String id) {
+        try {
+            Session session = Session.retrieve(id, options(null));
+            if ("open".equals(session.getStatus())) {
+                session.expire(com.stripe.param.checkout.SessionExpireParams.builder().build(), options("fastbite-expire-" + id));
+            }
+        } catch (StripeException e) { throw unavailable(e); }
+    }
     private Checkout map(Session s) {
         return new Checkout(s.getId(), s.getUrl(), s.getExpiresAt() == null ? 0 : s.getExpiresAt(),
                 s.getMetadata() == null ? null : s.getMetadata().get("tenantId"), s.getSubscription(),
                 "subscription".equals(s.getMode()) && "complete".equals(s.getStatus()),
                 s.getMetadata() == null ? null : s.getMetadata().get("billingKey"),
-                s.getMetadata() == null ? null : s.getMetadata().get("checkoutAttempt"));
+                s.getMetadata() == null ? null : s.getMetadata().get("checkoutAttempt"),
+                s.getMetadata() == null ? null : s.getMetadata().get("plan"));
     }
     @Override public Subscription subscription(String id) {
         try {
@@ -137,20 +156,25 @@ public class StripeBillingGateway implements SubscriptionGateway {
             return mapSubscription(s);
         } catch (StripeException e) { throw unavailable(e); }
     }
-    private Subscription mapSubscription(com.stripe.model.Subscription s) {
+    Subscription mapSubscription(com.stripe.model.Subscription s) {
         var m = s.getMetadata() == null ? Map.<String,String>of() : s.getMetadata();
-        var items = s.getItems().getData();
-        boolean supported = items.size() == 1 && Long.valueOf(1).equals(items.getFirst().getQuantity())
-                && priceId.equals(items.getFirst().getPrice().getId()) && validPrice(items.getFirst().getPrice())
-                && "PLATFORM_SUBSCRIPTION".equals(m.get("type")) && "RESTAURANT".equals(m.get("plan"));
+        var items = s.getItems() == null || s.getItems().getData() == null ? java.util.List.<com.stripe.model.SubscriptionItem>of() : s.getItems().getData();
+        Price price = items.size() == 1 ? items.getFirst().getPrice() : null;
+        // Any version's price is recognised, old ones too: a new price is for new subscriptions only
+        Optional<PlanPrice> version = price == null ? Optional.empty() : plans.priceByStripeId(price.getId());
+        boolean supported = version.isPresent() && Long.valueOf(1).equals(items.getFirst().getQuantity())
+                && validPrice(price, version.get())
+                && "PLATFORM_SUBSCRIPTION".equals(m.get("type")) && version.get().planCode().equals(m.get("plan"));
         return new Subscription(s.getId(), s.getCustomer(), m.get("tenantId"), m.get("ownerUsername"), m.get("billingKey"),
                 s.getStatus(), s.getCurrentPeriodEnd() == null ? 0 : s.getCurrentPeriodEnd(), s.getTrialEnd() == null ? 0 : s.getTrialEnd(),
-                Boolean.TRUE.equals(s.getCancelAtPeriodEnd()), supported);
+                Boolean.TRUE.equals(s.getCancelAtPeriodEnd()), supported,
+                supported ? version.get().planCode() : null, supported ? version.get().id() : null);
     }
-    static boolean validPrice(Price p) {
-        return p != null && "eur".equals(p.getCurrency()) && Long.valueOf(SubscriptionPlan.MONTHLY_CENTS).equals(p.getUnitAmount())
-                && "exclusive".equals(p.getTaxBehavior()) && p.getRecurring() != null
-                && "month".equals(p.getRecurring().getInterval()) && Long.valueOf(1).equals(p.getRecurring().getIntervalCount());
+    /** Whether a Stripe price has the terms of the stored version (not the constants of one plan). */
+    static boolean validPrice(Price p, PlanPrice version) {
+        return p != null && version != null && p.getRecurring() != null
+                && version.matches(p.getCurrency(), p.getUnitAmount(), p.getTaxBehavior(),
+                        p.getRecurring().getInterval(), p.getRecurring().getIntervalCount());
     }
     @Override public String portal(String customerId) { return portalReturningTo(customerId, publicUrl + "/owner/console"); }
     // The owner comes back to the location's billing page, where the new state is shown at once.

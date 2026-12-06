@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en" xmlns:th="http://www.thymeleaf.org" th:lang="${#locale.language}">
+<head><link rel="icon" type="image/svg+xml" th:href="@{/images/favicon.svg}">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title th:text="#{admin.plans.title}">Plans — FastBite</title>
+<link rel="stylesheet" th:href="@{/css/platform.css}">
+<link rel="stylesheet" th:href="@{/css/workspace.css}">
+<link rel="stylesheet" th:href="@{/css/platform-admin.css}">
+</head>
+<body class="workspace">
+<div th:replace="~{fastfood/fragments/environment :: banner}"></div><a class="skip-link" href="#workspace-main" th:text="#{workspace.rebuild.more.51}">Skip to content</a>
+<aside th:replace="~{fastfood/owner/platform-shell :: sidebar}"></aside>
+<div class="workspace-content admin-content" th:with="plan=${entry.plan()}"><nav th:replace="~{fastfood/owner/platform-shell :: mobile-nav}"></nav><header th:replace="~{fastfood/owner/workspace-shell :: topbar}"></header>
+<main class="workspace-main" id="workspace-main">
+<a class="text-link" href="/owner/platform/plans" th:text="#{admin.plans.back}">← All plans</a>
+<p class="eyebrow" th:text="#{workspace.rebuild.more.70}">BRASATECH PLATFORM ADMINISTRATION</p>
+<h1 th:text="${plan.name(language)}">Restaurante</h1>
+<p class="admin-plan-code" th:text="${plan.code() + ' · ' + plan.kind() + ' · ' + plan.billingScope()}">RESTAURANT · BASE · LOCATION</p>
+<div th:if="${error}" class="alert error" role="alert" th:text="${error}"></div>
+<div th:if="${notice}" class="alert success" role="status" th:text="${notice}"></div>
+
+<section class="panel">
+<h2 th:text="#{admin.plans.details}">Plan</h2>
+<dl class="admin-dl">
+<div><dt th:text="#{admin.plans.field.name.es}">Name (Spanish)</dt><dd th:text="${plan.nameEs()}">Restaurante</dd></div>
+<div><dt th:text="#{admin.plans.field.name.en}">Name (English)</dt><dd th:text="${plan.nameEn()}">Restaurant</dd></div>
+<div><dt th:text="#{admin.plans.field.name.pt}">Name (Portuguese)</dt><dd th:text="${plan.namePt()}">Restaurante</dd></div>
+<div><dt th:text="#{admin.plans.field.trial}">Trial days</dt><dd th:text="${plan.trialDays()}">30</dd></div>
+<div><dt th:text="#{admin.plans.col.subscribers}">Subscriptions</dt><dd th:text="${entry.subscribers()}">0</dd></div>
+<div><dt th:text="#{admin.plans.col.status}">Status</dt><dd>
+<span class="admin-stage-pill" th:classappend="${plan.active()} ? '' : 'is-muted'" th:text="${plan.active()} ? #{admin.plans.active} : #{admin.plans.inactive}">Active</span>
+<span class="admin-stage-pill is-warn" th:if="${plan.hidden()}" th:text="#{admin.plans.hidden}">Hidden</span>
+</dd></div>
+</dl>
+<div class="admin-actions-row">
+<form th:action="@{/owner/platform/plans/{code}/flags(code=${plan.code()})}" method="post">
+<input type="hidden" name="active" th:value="${!plan.active()}"><input type="hidden" name="hidden" th:value="${plan.hidden()}">
+<button class="button secondary" type="submit" th:text="${plan.active()} ? #{admin.plans.deactivate} : #{admin.plans.activate}">Deactivate plan</button>
+</form>
+<form th:action="@{/owner/platform/plans/{code}/flags(code=${plan.code()})}" method="post">
+<input type="hidden" name="active" th:value="${plan.active()}"><input type="hidden" name="hidden" th:value="${!plan.hidden()}">
+<button class="button secondary" type="submit" th:text="${plan.hidden()} ? #{admin.plans.show} : #{admin.plans.hide}">Hide from owners</button>
+</form>
+</div>
+<p class="fine" th:text="#{admin.plans.flags.note}">An inactive or hidden plan is no longer offered; its subscriptions continue.</p>
+</section>
+
+<section class="panel ws-mt-large">
+<h2 th:text="#{admin.plans.field.features}">Features</h2>
+<form th:action="@{/owner/platform/plans/{code}/features(code=${plan.code()})}" method="post">
+<fieldset class="admin-feature-grid">
+<legend class="sr-only" th:text="#{admin.plans.field.features}">Features</legend>
+<label th:each="f : ${allFeatures}"><input type="checkbox" name="feature" th:value="${f.name()}" th:checked="${#sets.contains(plan.features(), f)}"> <span th:text="#{${'admin.plans.feature.' + f.name()}}">Feature</span></label>
+</fieldset>
+<button class="button secondary" type="submit" th:text="#{admin.plans.features.save}">Save features</button>
+</form>
+</section>
+
+<section class="panel ws-mt-large" th:unless="${plan.free()}">
+<h2 th:text="#{admin.plans.prices}">Price versions</h2>
+<p class="fine" th:text="#{admin.plans.prices.desc}">New subscriptions get the highest active version. Existing subscriptions keep the price they were sold with; moving them to a new price is not done here.</p>
+<div class="admin-empty" th:if="${#lists.isEmpty(entry.prices())}" th:text="#{admin.plans.prices.empty}">No price yet: owners do not see this plan.</div>
+<div class="table-scroll" th:unless="${#lists.isEmpty(entry.prices())}">
+<table class="admin-table">
+<thead><tr>
+<th scope="col" th:text="#{admin.plans.col.version}">Version</th>
+<th scope="col" th:text="#{admin.plans.col.price}">Price</th>
+<th scope="col" th:text="#{admin.plans.col.stripe}">Stripe</th>
+<th scope="col" th:text="#{admin.plans.col.subscribers}">Subscriptions</th>
+<th scope="col" th:text="#{admin.plans.col.status}">Status</th>
+<th scope="col"><span class="sr-only" th:text="#{admin.plans.col.actions}">Actions</span></th>
+</tr></thead>
+<tbody>
+<tr th:each="row : ${entry.prices()}" th:with="price=${row.price()}">
+<td><strong th:text="${'v' + price.version()}">v1</strong></td>
+<td th:text="${priceTexts[price.id()]}">49 € + IVA / mes</td>
+<td><span class="admin-plan-code" th:text="${price.lookupKey()}">fastbite_restaurant_v1</span><br>
+<span class="admin-plan-code" th:if="${price.hasStripePrice()}" th:text="${price.stripePriceId()}">price_123</span>
+<span class="admin-stage-pill is-warn" th:unless="${price.hasStripePrice()}" th:text="#{admin.plans.stripe.pending}">Not in Stripe yet</span></td>
+<td th:text="${row.subscribers()}">0</td>
+<td>
+<span class="admin-stage-pill" th:if="${row.current()}" th:text="#{admin.plans.current}">For new subscriptions</span>
+<span class="admin-stage-pill is-muted" th:unless="${price.active()}" th:text="#{admin.plans.inactive}">Inactive</span>
+</td>
+<td><div class="admin-actions-row">
+<form th:unless="${price.hasStripePrice()}" th:action="@{/owner/platform/plans/{code}/prices/{id}/stripe(code=${plan.code()}, id=${price.id()})}" method="post">
+<button class="button secondary" type="submit" th:text="#{admin.plans.stripe.create}">Create in Stripe</button>
+</form>
+<form th:action="@{/owner/platform/plans/{code}/prices/{id}/active(code=${plan.code()}, id=${price.id()})}" method="post">
+<input type="hidden" name="active" th:value="${!price.active()}">
+<button class="button secondary" type="submit" th:text="${price.active()} ? #{admin.plans.deactivate.version} : #{admin.plans.activate.version}">Deactivate</button>
+</form>
+</div></td>
+</tr>
+</tbody>
+</table>
+</div>
+
+<h3 class="ws-mt-large" th:text="#{admin.plans.price.new}">New price version</h3>
+<form th:action="@{/owner/platform/plans/{code}/prices(code=${plan.code()})}" method="post">
+<div class="admin-form-grid">
+<label><span th:text="#{admin.plans.field.amount}">Amount (€)</span><input name="amount" type="text" inputmode="decimal" required maxlength="9" pattern="\d{1,6}([.,]\d{1,2})?" placeholder="49"></label>
+<label><span th:text="#{admin.plans.field.interval}">Every</span><select name="interval"><option value="month" th:text="#{admin.plans.interval.month}">Month</option><option value="year" th:text="#{admin.plans.interval.year}">Year</option></select></label>
+<label><span th:text="#{admin.plans.field.tax}">VAT</span><select name="taxBehavior"><option value="exclusive" th:text="#{admin.plans.tax.exclusive}">+ VAT (exclusive)</option><option value="inclusive" th:text="#{admin.plans.tax.inclusive}">VAT included</option></select></label>
+<button class="button" type="submit" th:text="#{admin.plans.price.add}">Add version</button>
+</div>
+</form>
+</section>
+</main>
+</div>
+</body>
+</html>

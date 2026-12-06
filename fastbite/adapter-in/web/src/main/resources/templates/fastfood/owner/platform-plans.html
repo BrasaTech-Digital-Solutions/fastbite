@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en" xmlns:th="http://www.thymeleaf.org" th:lang="${#locale.language}">
+<head><link rel="icon" type="image/svg+xml" th:href="@{/images/favicon.svg}">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title th:text="#{admin.plans.title}">Plans — FastBite</title>
+<link rel="stylesheet" th:href="@{/css/platform.css}">
+<link rel="stylesheet" th:href="@{/css/workspace.css}">
+<link rel="stylesheet" th:href="@{/css/platform-admin.css}">
+</head>
+<body class="workspace">
+<div th:replace="~{fastfood/fragments/environment :: banner}"></div><a class="skip-link" href="#workspace-main" th:text="#{workspace.rebuild.more.51}">Skip to content</a>
+<aside th:replace="~{fastfood/owner/platform-shell :: sidebar}"></aside>
+<div class="workspace-content admin-content"><nav th:replace="~{fastfood/owner/platform-shell :: mobile-nav}"></nav><header th:replace="~{fastfood/owner/workspace-shell :: topbar}"></header>
+<main class="workspace-main" id="workspace-main">
+<p class="eyebrow" th:text="#{workspace.rebuild.more.70}">BRASATECH PLATFORM ADMINISTRATION</p>
+<h1 th:text="#{admin.nav.plans}">Plans</h1>
+<p th:text="#{admin.plans.intro}">The plans owners can subscribe to. FastBite creates each price in Stripe itself; a new price applies to new subscriptions only.</p>
+<div th:if="${error}" class="alert error" role="alert" th:text="${error}"></div>
+<div th:if="${notice}" class="alert success" role="status" th:text="${notice}"></div>
+
+<section class="panel">
+<h2 th:text="#{admin.plans.list}">Plans</h2>
+<div class="admin-empty" th:if="${#lists.isEmpty(plans)}" th:text="#{admin.plans.empty}">No plans yet.</div>
+<div class="table-scroll" th:unless="${#lists.isEmpty(plans)}">
+<table class="admin-table">
+<thead><tr>
+<th scope="col" th:text="#{admin.plans.col.plan}">Plan</th>
+<th scope="col" th:text="#{admin.plans.col.price}">Current price</th>
+<th scope="col" th:text="#{admin.plans.col.features}">Features</th>
+<th scope="col" th:text="#{admin.plans.col.subscribers}">Subscriptions</th>
+<th scope="col" th:text="#{admin.plans.col.status}">Status</th>
+<th scope="col"><span class="sr-only" th:text="#{admin.plans.manage}">Manage</span></th>
+</tr></thead>
+<tbody>
+<tr th:each="entry : ${plans}" th:with="plan=${entry.plan()}">
+<td><strong th:text="${plan.name(language)}">Restaurante</strong><br><span class="admin-plan-code" th:text="${plan.code() + ' · ' + plan.kind() + ' · ' + plan.billingScope()}">RESTAURANT · BASE · LOCATION</span></td>
+<td th:text="${currentPrices[plan.code()] != null} ? ${currentPrices[plan.code()]} : (${plan.free()} ? #{admin.plans.free.price} : #{admin.plans.no.price})">49 € + IVA / mes</td>
+<td><span th:if="${#sets.isEmpty(plan.features())}" class="fine">—</span><span th:each="f, it : ${plan.features()}" th:text="${#messages.msg('admin.plans.feature.' + f.name()) + (it.last ? '' : ', ')}">Analytics</span></td>
+<td th:text="${entry.subscribers()}">0</td>
+<td>
+<span class="admin-stage-pill" th:classappend="${plan.active()} ? '' : 'is-muted'" th:text="${plan.active()} ? #{admin.plans.active} : #{admin.plans.inactive}">Active</span>
+<span class="admin-stage-pill is-warn" th:if="${plan.hidden()}" th:text="#{admin.plans.hidden}">Hidden</span>
+</td>
+<td><a class="text-link" th:href="@{/owner/platform/plans/{code}(code=${plan.code()})}" th:text="#{admin.plans.manage}">Manage</a></td>
+</tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section class="panel ws-mt-large">
+<h2 th:text="#{admin.plans.create}">New plan</h2>
+<p class="fine" th:text="#{admin.plans.create.desc}">A base plan, billed per location. Add its price on the next page: owners only see a plan once it has an active price.</p>
+<form th:action="@{/owner/platform/plans}" method="post">
+<div class="admin-form-grid">
+<label><span th:text="#{admin.plans.field.code}">Code</span><input name="code" type="text" required maxlength="32" pattern="[A-Za-z][A-Za-z0-9_\-]{1,31}" placeholder="PLUS"></label>
+<label><span th:text="#{admin.plans.field.name.es}">Name (Spanish)</span><input name="nameEs" type="text" required maxlength="80"></label>
+<label><span th:text="#{admin.plans.field.name.en}">Name (English)</span><input name="nameEn" type="text" maxlength="80"></label>
+<label><span th:text="#{admin.plans.field.name.pt}">Name (Portuguese)</span><input name="namePt" type="text" maxlength="80"></label>
+<label><span th:text="#{admin.plans.field.kind}">Kind</span><select name="kind" disabled><option value="BASE" th:text="#{admin.plans.kind.base}">Base plan</option><option value="ADDON" th:text="#{admin.plans.kind.addon}">Add-on (later)</option></select></label>
+<label><span th:text="#{admin.plans.field.scope}">Billed per</span><select name="scope" disabled><option value="LOCATION" th:text="#{admin.plans.scope.location}">Location</option><option value="NIF" th:text="#{admin.plans.scope.nif}">NIF (later)</option></select></label>
+<label><span th:text="#{admin.plans.field.trial}">Trial days</span><input name="trialDays" type="number" min="0" max="365" value="30" required></label>
+<label><span th:text="#{admin.plans.field.order}">Order</span><input name="sortOrder" type="number" min="0" max="1000" value="100" required></label>
+</div>
+<fieldset class="admin-feature-grid">
+<legend th:text="#{admin.plans.field.features}">Features</legend>
+<label th:each="f : ${allFeatures}"><input type="checkbox" name="feature" th:value="${f.name()}"> <span th:text="#{${'admin.plans.feature.' + f.name()}}">Feature</span></label>
+</fieldset>
+<p class="fine" th:text="#{admin.plans.trial.note}">The trial days are kept with the plan; today every location still gets the location trial (30 days, per NIF).</p>
+<button class="button" type="submit" th:text="#{admin.plans.create.button}">Create plan</button>
+</form>
+</section>
+</main>
+</div>
+</body>
+</html>

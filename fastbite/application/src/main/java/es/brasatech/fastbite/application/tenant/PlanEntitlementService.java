@@ -4,10 +4,22 @@ import es.brasatech.fastbite.domain.tenant.PlanFeature;
 import org.springframework.stereotype.Service;
 import java.util.Set;
 
+/**
+ * Which features a location's plan has. Which plan has which feature is data (the admin console's
+ * "Planes", {@code public.subscription_plan_features}); the features themselves come with the code
+ * ({@link PlanFeature}). Trial and billing status are evaluated separately.
+ */
 @Service
 public class PlanEntitlementService {
-    // One operational plan. Trial and billing status are evaluated separately.
-    private static final Set<PlanFeature> FEATURES = Set.of(PlanFeature.REVIEW_COLLECTOR, PlanFeature.KDS_TIMERS, PlanFeature.BULK_OPERATIONS, PlanFeature.ANALYTICS);
+    private final SubscriptionPlanService plans;
+
+    public PlanEntitlementService(SubscriptionPlanService plans) {
+        this.plans = java.util.Objects.requireNonNull(plans, "plans");
+    }
+
     public boolean isFeatureEnabled(String plan, PlanFeature feature) { return getEnabledFeatures(plan).contains(feature); }
-    public Set<PlanFeature> getEnabledFeatures(String plan) { return "RESTAURANT".equals(plan) ? FEATURES : Set.of(); }
+
+    public Set<PlanFeature> getEnabledFeatures(String plan) {
+        return plan == null || plan.isBlank() ? Set.of() : plans.features(plan);
+    }
 }

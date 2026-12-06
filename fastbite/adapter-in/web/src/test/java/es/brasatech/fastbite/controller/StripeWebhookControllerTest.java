@@ -563,6 +563,22 @@ class StripeWebhookControllerTest {
         assertThat(captor.getValue().description()).isEqualTo("1 x Restaurant");
         assertThat(captor.getValue().periodStart()).isEqualTo(Instant.ofEpochSecond(1796000000L));
         assertThat(captor.getValue().periodEnd()).isEqualTo(Instant.ofEpochSecond(1798592000L));
+        assertThat(captor.getValue().stripePriceId()).isNull();
+    }
+
+    @Test
+    @DisplayName("POST /api/webhooks/stripe - the paid invoice names the price charged, in either API shape")
+    void paidInvoiceCarriesThePriceChargedSoItsPlanVersionIsKnown() throws Exception {
+        BillingAccount account = new BillingAccount("bistro", "owner", "bk", Instant.now(), "active", "cus_1",
+                "sub_price", 0, 0, false, null, null, 0, 0);
+        when(subscriptions.refreshSubscriptionReturning("sub_price")).thenReturn(Optional.of(account));
+        deliver("{\"id\":\"evt_price_old\",\"type\":\"invoice.paid\",\"data\":{\"object\":{\"id\":\"in_price_old\",\"subscription\":\"sub_price\","
+                + "\"amount_paid\":4900,\"currency\":\"eur\",\"lines\":{\"data\":[{\"price\":{\"id\":\"price_v1\"}}]}}}}");
+        deliver("{\"id\":\"evt_price_new\",\"type\":\"invoice.paid\",\"data\":{\"object\":{\"id\":\"in_price_new\",\"subscription\":\"sub_price\","
+                + "\"amount_paid\":4900,\"currency\":\"eur\",\"lines\":{\"data\":[{\"pricing\":{\"price_details\":{\"price\":\"price_v2\"}}}]}}}}");
+        ArgumentCaptor<SubscriptionInvoicePaidEvent> captor = ArgumentCaptor.forClass(SubscriptionInvoicePaidEvent.class);
+        verify(invoicePaidPort, org.mockito.Mockito.times(2)).onInvoicePaid(captor.capture());
+        assertThat(captor.getAllValues()).extracting(SubscriptionInvoicePaidEvent::stripePriceId).containsExactly("price_v1", "price_v2");
     }
 
     @Test

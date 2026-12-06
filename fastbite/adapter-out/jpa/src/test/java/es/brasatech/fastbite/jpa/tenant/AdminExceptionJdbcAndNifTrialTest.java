@@ -100,7 +100,7 @@ class AdminExceptionJdbcAndNifTrialTest {
         var admins = new PlatformAdmins("admin@fastbite.es");
         var gateway = mock(SubscriptionGateway.class);
         when(gateway.configured()).thenReturn(true);
-        when(gateway.createCheckout(any(BillingAccount.class), anyString()))
+        when(gateway.createCheckout(any(BillingAccount.class), any(), anyString()))
                 .thenReturn(new SubscriptionGateway.Checkout("cs_1", "https://checkout.stripe.test/cs_1",
                         day40.plus(1, ChronoUnit.DAYS).getEpochSecond(), "shop2", null, false, null, null));
 
@@ -144,7 +144,7 @@ class AdminExceptionJdbcAndNifTrialTest {
 
         subsDay40.checkout("shop2", "owner2@example.com");
         ArgumentCaptor<BillingAccount> captor = ArgumentCaptor.forClass(BillingAccount.class);
-        verify(gateway).createCheckout(captor.capture(), anyString());
+        verify(gateway).createCheckout(captor.capture(), any(), anyString());
         assertThat(captor.getValue().trialEndsAt()).isEqualTo(day40.plus(45, ChronoUnit.DAYS));
 
         // 3. Both actions are recorded in admin_exceptions audit trail

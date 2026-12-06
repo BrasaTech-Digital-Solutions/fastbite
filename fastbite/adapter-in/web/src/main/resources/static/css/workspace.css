@@ -407,3 +407,9 @@
 .fb-dialog-title { margin-top: 0; }
 .fb-dialog-message { white-space: pre-line; line-height: 1.5; }
 .fb-native-dialog [hidden] { display: none; }
+/* Plans on the owner's billing page, from the admin console's "Planes" */
+.billing-plans{margin:18px 0 6px}
+.billing-plan-list{list-style:none;margin:8px 0 0;padding:0;display:grid;gap:10px}
+.billing-plan{display:flex;justify-content:space-between;align-items:center;gap:15px;padding:14px 16px;border:1px solid var(--line);border-radius:12px;background:var(--surface)}
+.billing-plan.is-current{border-color:var(--green);background:var(--green-subtle)}
+@media (max-width:768px){.billing-plan{flex-direction:column;align-items:flex-start}}
