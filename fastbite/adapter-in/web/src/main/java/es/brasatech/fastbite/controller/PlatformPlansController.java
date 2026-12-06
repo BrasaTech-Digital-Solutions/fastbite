@@ -23,8 +23,10 @@ import org.springframework.web.servlet.mvc.support.RedirectAttributes;
 
 import java.math.BigDecimal;
 import java.util.EnumSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -58,8 +60,15 @@ public class PlatformPlansController {
         String admin = requirePlatformAdmin(auth);
         shell(admin, model);
         Locale locale = LocaleContextHolder.getLocale();
-        model.addAttribute("plans", plans.adminPlans(admin));
+        var adminPlans = plans.adminPlans(admin);
+        Map<String, PlanPrice> currentPriceObjects = new LinkedHashMap<>();
+        for (var entry : adminPlans) {
+            entry.prices().stream().filter(SubscriptionPlanService.PriceRow::current).findFirst()
+                    .ifPresent(row -> currentPriceObjects.put(entry.plan().code(), row.price()));
+        }
+        model.addAttribute("plans", adminPlans);
         model.addAttribute("currentPrices", PlanPriceText.currentTexts(plans, messages, locale));
+        model.addAttribute("currentPriceObjects", currentPriceObjects);
         model.addAttribute("allFeatures", List.of(PlanFeature.values()));
         model.addAttribute("language", locale.getLanguage());
         return "fastfood/owner/platform-plans";
@@ -72,6 +81,7 @@ public class PlatformPlansController {
         shell(admin, model);
         Locale locale = LocaleContextHolder.getLocale();
         model.addAttribute("entry", plan);
+        model.addAttribute("stripeMode", plans.stripeMode().orElse(null));
         model.addAttribute("priceTexts", PlanPriceText.texts(plan.prices().stream().map(SubscriptionPlanService.PriceRow::price).toList(),
                 messages, locale));
         model.addAttribute("allFeatures", List.of(PlanFeature.values()));
@@ -104,8 +114,9 @@ public class PlatformPlansController {
         try {
             var result = plans.addPrice(admin, code, cents(amount), interval, taxBehavior);
             if (result.stripeError() == null) {
+                String createdPriceId = plans.stripeMode().map(result.price()::stripePriceId).orElse(null);
                 flash.addFlashAttribute("notice", message("admin.plans.price.added", result.price().version(),
-                        result.price().stripePriceId()));
+                        createdPriceId != null ? createdPriceId : result.price().lookupKey()));
             } else {
                 flash.addFlashAttribute("error", message("admin.plans.price.added.pending", result.price().version()));
             }
@@ -134,7 +145,8 @@ public class PlatformPlansController {
         String admin = requirePlatformAdmin(auth);
         try {
             PlanPrice price = plans.ensureStripe(admin, priceId);
-            flash.addFlashAttribute("notice", message("admin.plans.price.stripe", price.version(), price.stripePriceId()));
+            String ensuredPriceId = plans.stripeMode().map(price::stripePriceId).orElse(price.lookupKey());
+            flash.addFlashAttribute("notice", message("admin.plans.price.stripe", price.version(), ensuredPriceId));
         } catch (IllegalArgumentException | IllegalStateException e) {
             flash.addFlashAttribute("error", message("admin.plans.error.stripe"));
         }

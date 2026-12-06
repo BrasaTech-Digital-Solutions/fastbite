@@ -5,6 +5,7 @@ import es.brasatech.fastbite.application.platform.PlatformAdmins;
 import es.brasatech.fastbite.domain.tenant.PlanDefinition;
 import es.brasatech.fastbite.domain.tenant.PlanFeature;
 import es.brasatech.fastbite.domain.tenant.PlanPrice;
+import es.brasatech.fastbite.domain.tenant.StripeMode;
 import org.junit.jupiter.api.Test;
 
 import java.time.Clock;
@@ -13,6 +14,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -28,21 +30,25 @@ import static org.mockito.Mockito.verify;
 
 class SubscriptionPlanServiceTest {
 
-    /** Stripe in memory: creates a price per lookup key once, as the real gateway finds it again. */
+    /** Stripe in memory: creates a price per (mode, lookup key) once, as the real gateway finds it again. */
     static class FakeStripe implements PlanPriceGateway {
         final List<String> created = new ArrayList<>();
+        StripeMode mode = StripeMode.TEST;
         String legacy;
         boolean down;
 
-        @Override public boolean configured() { return true; }
+        @Override public boolean configured() { return mode != null; }
+        @Override public Optional<StripeMode> mode() { return Optional.ofNullable(mode); }
         @Override public String legacyRestaurantPriceId() { return legacy; }
         @Override public StripeIds ensure(PlanDefinition plan, PlanPrice version) {
             if (down) throw new IllegalStateException("Stripe could not create the price now (timeout)");
             if (legacy != null && plan.code().equals("RESTAURANT") && version.version() == 1) {
-                return new StripeIds("prod_legacy", legacy);
+                return new StripeIds("prod_legacy_" + mode.keyPart(), legacy);
             }
-            if (!created.contains(version.lookupKey())) created.add(version.lookupKey());
-            return new StripeIds("fastbite_plan_" + plan.code().toLowerCase(), "price_" + version.lookupKey());
+            String entry = mode.keyPart() + ":" + version.lookupKey();
+            if (!created.contains(entry)) created.add(entry);
+            return new StripeIds("fastbite_plan_" + mode.keyPart() + "_" + plan.code().toLowerCase(),
+                    "price_" + mode.keyPart() + "_" + version.lookupKey());
         }
     }
 
@@ -80,27 +86,54 @@ class SubscriptionPlanServiceTest {
 
     @Test void checkoutEnsuresTheStripePriceOnceAndThenReusesIt() {
         var first = service.checkoutPrice(null);
-        assertThat(first.stripePriceId()).isEqualTo("price_fastbite_restaurant_v1");
+        assertThat(first.stripePriceId(StripeMode.TEST)).isEqualTo("price_test_fastbite_restaurant_v1");
+        assertThat(first.stripePriceId(StripeMode.LIVE)).isNull();
         var second = service.checkoutPrice("RESTAURANT");
-        assertThat(second.stripePriceId()).isEqualTo(first.stripePriceId());
-        assertThat(stripe.created).containsExactly("fastbite_restaurant_v1");
-        assertThat(port.prices.getFirst().stripePriceId()).isEqualTo("price_fastbite_restaurant_v1");
+        assertThat(second.stripePriceId(StripeMode.TEST)).isEqualTo(first.stripePriceId(StripeMode.TEST));
+        assertThat(stripe.created).containsExactly("test:fastbite_restaurant_v1");
+        assertThat(port.prices.getFirst().stripePriceId(StripeMode.TEST)).isEqualTo("price_test_fastbite_restaurant_v1");
+    }
+
+    @Test void switchingFromTestToLiveCreatesLivePriceLeavesTestIdsUntouchedAndRecognisesBoth() {
+        var inTest = service.checkoutPrice("RESTAURANT");
+        assertThat(inTest.stripeTestProductId()).isEqualTo("fastbite_plan_test_restaurant");
+        assertThat(inTest.stripeTestPriceId()).isEqualTo("price_test_fastbite_restaurant_v1");
+        assertThat(inTest.hasLiveStripePrice()).isFalse();
+
+        // Key switches from TEST to LIVE: checkout creates the live product/price without touching test ids
+        stripe.mode = StripeMode.LIVE;
+        var inLive = service.checkoutPrice("RESTAURANT");
+        assertThat(inLive.stripeLiveProductId()).isEqualTo("fastbite_plan_live_restaurant");
+        assertThat(inLive.stripeLivePriceId()).isEqualTo("price_live_fastbite_restaurant_v1");
+        assertThat(inLive.stripeTestProductId()).isEqualTo("fastbite_plan_test_restaurant");
+        assertThat(inLive.stripeTestPriceId()).isEqualTo("price_test_fastbite_restaurant_v1");
+        assertThat(stripe.created).containsExactly("test:fastbite_restaurant_v1", "live:fastbite_restaurant_v1");
+
+        // Second live checkout reuses the stored live price without calling Stripe again
+        var inLiveAgain = service.checkoutPrice("RESTAURANT");
+        assertThat(inLiveAgain.stripeLivePriceId()).isEqualTo("price_live_fastbite_restaurant_v1");
+        assertThat(stripe.created).containsExactly("test:fastbite_restaurant_v1", "live:fastbite_restaurant_v1");
+
+        // Webhooks recognise BOTH the test price id and the live price id (even after a newer version is added)
+        service.addPrice("brasatech", "RESTAURANT", 5900, "month", "exclusive");
+        assertThat(service.priceByStripeId("price_test_fastbite_restaurant_v1")).map(PlanPrice::id).contains(inTest.id());
+        assertThat(service.priceByStripeId("price_live_fastbite_restaurant_v1")).map(PlanPrice::id).contains(inLive.id());
     }
 
     @Test void checkoutOfAPlanNotOnOfferIsRefused() {
         assertThatThrownBy(() -> service.checkoutPrice("PLUS")).hasMessage(SubscriptionPlanService.NOT_OFFERED);
         stripe.down = true;
         assertThatThrownBy(() -> service.checkoutPrice("RESTAURANT")).isInstanceOf(IllegalStateException.class);
-        assertThat(port.prices.getFirst().hasStripePrice()).isFalse();
+        assertThat(port.prices.getFirst().hasStripePrice(StripeMode.TEST)).isFalse();
     }
 
     @Test void theConfiguredRestaurantPriceIsAdoptedAsV1SoItsSubscriptionsStayRecognised() {
         stripe.legacy = "price_legacy_env";
         var adopted = service.priceByStripeId("price_legacy_env").orElseThrow();
         assertThat(adopted.id()).isEqualTo(InMemorySubscriptionPlanPort.RESTAURANT_V1);
-        assertThat(adopted.stripePriceId()).isEqualTo("price_legacy_env");
+        assertThat(adopted.stripePriceId(StripeMode.TEST)).isEqualTo("price_legacy_env");
         assertThat(service.priceByStripeId("price_other")).isEmpty();
-        assertThat(service.checkoutPrice(null).stripePriceId()).isEqualTo("price_legacy_env");
+        assertThat(service.checkoutPrice(null).stripePriceId(StripeMode.TEST)).isEqualTo("price_legacy_env");
         assertThat(stripe.created).isEmpty();
     }
 
@@ -132,13 +165,13 @@ class SubscriptionPlanServiceTest {
         var v1 = service.addPrice("brasatech", "PLUS-TEST", 7900, "month", "inclusive");
         assertThat(v1.stripeError()).isNull();
         assertThat(v1.price().version()).isEqualTo(1);
-        assertThat(v1.price().stripePriceId()).isEqualTo("price_fastbite_plus-test_v1");
+        assertThat(v1.price().stripePriceId(StripeMode.TEST)).isEqualTo("price_test_fastbite_plus-test_v1");
         var v2 = service.addPrice("brasatech", "PLUS-TEST", 8900, "month", "exclusive");
         assertThat(service.currentPrice("PLUS-TEST").orElseThrow().version()).isEqualTo(2);
         service.setPriceActive("brasatech", v2.price().id(), false);
         assertThat(service.currentPrice("PLUS-TEST").orElseThrow().version()).isEqualTo(1);
         // An old version's price is still recognised for its subscribers
-        assertThat(service.priceByStripeId(v2.price().stripePriceId())).isPresent();
+        assertThat(service.priceByStripeId(v2.price().stripePriceId(StripeMode.TEST))).isPresent();
         assertThat(service.offers()).extracting(o -> o.plan().code()).containsExactly("RESTAURANT", "PLUS-TEST");
         service.setPlanFlags("brasatech", "PLUS-TEST", true, true);
         assertThat(service.offers()).extracting(o -> o.plan().code()).containsExactly("RESTAURANT");
@@ -157,10 +190,10 @@ class SubscriptionPlanServiceTest {
         stripe.down = true;
         var result = service.addPrice("brasatech", "PLUS", 7900, "month", "exclusive");
         assertThat(result.stripeError()).isNotNull();
-        assertThat(result.price().hasStripePrice()).isFalse();
+        assertThat(result.price().hasStripePrice(StripeMode.TEST)).isFalse();
         stripe.down = false;
         // Lazily at the first checkout
-        assertThat(service.checkoutPrice("PLUS").stripePriceId()).isEqualTo("price_fastbite_plus_v1");
+        assertThat(service.checkoutPrice("PLUS").stripePriceId(StripeMode.TEST)).isEqualTo("price_test_fastbite_plus_v1");
     }
 
     @Test void onlyPlatformAdminsManagePlansAndInputIsChecked() {

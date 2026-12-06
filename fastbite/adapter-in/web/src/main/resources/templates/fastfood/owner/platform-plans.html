@@ -35,7 +35,8 @@
 <tbody>
 <tr th:each="entry : ${plans}" th:with="plan=${entry.plan()}">
 <td><strong th:text="${plan.name(language)}">Restaurante</strong><br><span class="admin-plan-code" th:text="${plan.code() + ' · ' + plan.kind() + ' · ' + plan.billingScope()}">RESTAURANT · BASE · LOCATION</span></td>
-<td th:text="${currentPrices[plan.code()] != null} ? ${currentPrices[plan.code()]} : (${plan.free()} ? #{admin.plans.free.price} : #{admin.plans.no.price})">49 € + IVA / mes</td>
+<td><span th:text="${currentPrices[plan.code()] != null} ? ${currentPrices[plan.code()]} : (${plan.free()} ? #{admin.plans.free.price} : #{admin.plans.no.price})">49 € + IVA / mes</span>
+<th:block th:if="${currentPriceObjects != null and currentPriceObjects[plan.code()] != null}" th:with="cp=${currentPriceObjects[plan.code()]}"><br><span class="admin-stage-pill" th:classappend="${cp.hasTestStripePrice() or cp.hasLiveStripePrice()} ? '' : 'is-warn'" th:text="#{admin.plans.stripe.modes(${cp.hasTestStripePrice()} ? '✓' : '—', ${cp.hasLiveStripePrice()} ? '✓' : '—')}">Test ✓ · Live —</span></th:block></td>
 <td><span th:if="${#sets.isEmpty(plan.features())}" class="fine">—</span><span th:each="f, it : ${plan.features()}" th:text="${#messages.msg('admin.plans.feature.' + f.name()) + (it.last ? '' : ', ')}">Analytics</span></td>
 <td th:text="${entry.subscribers()}">0</td>
 <td>

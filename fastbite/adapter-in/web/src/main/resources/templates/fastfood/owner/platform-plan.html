@@ -76,15 +76,17 @@
 <td><strong th:text="${'v' + price.version()}">v1</strong></td>
 <td th:text="${priceTexts[price.id()]}">49 € + IVA / mes</td>
 <td><span class="admin-plan-code" th:text="${price.lookupKey()}">fastbite_restaurant_v1</span><br>
-<span class="admin-plan-code" th:if="${price.hasStripePrice()}" th:text="${price.stripePriceId()}">price_123</span>
-<span class="admin-stage-pill is-warn" th:unless="${price.hasStripePrice()}" th:text="#{admin.plans.stripe.pending}">Not in Stripe yet</span></td>
+<span class="admin-stage-pill" th:classappend="${price.hasTestStripePrice() or price.hasLiveStripePrice()} ? '' : 'is-warn'" th:text="#{admin.plans.stripe.modes(${price.hasTestStripePrice()} ? '✓' : '—', ${price.hasLiveStripePrice()} ? '✓' : '—')}">Test ✓ · Live —</span>
+<span class="admin-stage-pill is-warn" th:if="${!price.hasTestStripePrice() and !price.hasLiveStripePrice()}" th:text="#{admin.plans.stripe.pending}">Not in Stripe yet</span>
+<th:block th:if="${price.hasTestStripePrice()}"><br><span class="admin-plan-code" th:text="#{admin.plans.stripe.id.test(${price.stripeTestPriceId()})}">Test: price_test_123</span></th:block>
+<th:block th:if="${price.hasLiveStripePrice()}"><br><span class="admin-plan-code" th:text="#{admin.plans.stripe.id.live(${price.stripeLivePriceId()})}">Live: price_live_123</span></th:block></td>
 <td th:text="${row.subscribers()}">0</td>
 <td>
 <span class="admin-stage-pill" th:if="${row.current()}" th:text="#{admin.plans.current}">For new subscriptions</span>
 <span class="admin-stage-pill is-muted" th:unless="${price.active()}" th:text="#{admin.plans.inactive}">Inactive</span>
 </td>
 <td><div class="admin-actions-row">
-<form th:unless="${price.hasStripePrice()}" th:action="@{/owner/platform/plans/{code}/prices/{id}/stripe(code=${plan.code()}, id=${price.id()})}" method="post">
+<form th:if="${stripeMode != null ? !price.hasStripePrice(stripeMode) : (!price.hasTestStripePrice() and !price.hasLiveStripePrice())}" th:action="@{/owner/platform/plans/{code}/prices/{id}/stripe(code=${plan.code()}, id=${price.id()})}" method="post">
 <button class="button secondary" type="submit" th:text="#{admin.plans.stripe.create}">Create in Stripe</button>
 </form>
 <form th:action="@{/owner/platform/plans/{code}/prices/{id}/active(code=${plan.code()}, id=${price.id()})}" method="post">

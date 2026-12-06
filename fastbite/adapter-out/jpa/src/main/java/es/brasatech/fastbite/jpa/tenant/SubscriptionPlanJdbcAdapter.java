@@ -4,6 +4,7 @@ import es.brasatech.fastbite.application.tenant.SubscriptionPlanPort;
 import es.brasatech.fastbite.domain.tenant.PlanDefinition;
 import es.brasatech.fastbite.domain.tenant.PlanFeature;
 import es.brasatech.fastbite.domain.tenant.PlanPrice;
+import es.brasatech.fastbite.domain.tenant.StripeMode;
 import org.springframework.stereotype.Component;
 
 import javax.sql.DataSource;
@@ -19,6 +20,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
@@ -35,7 +37,8 @@ import static es.brasatech.fastbite.jpa.tenant.RegistrationJdbc.update;
 public class SubscriptionPlanJdbcAdapter implements SubscriptionPlanPort {
 
     private static final String PRICE_COLUMNS = "id, plan_code, version, currency, unit_amount, billing_interval, "
-            + "tax_behavior, stripe_product_id, stripe_price_id, lookup_key, active, created_at, created_by";
+            + "tax_behavior, stripe_test_product_id, stripe_test_price_id, stripe_live_product_id, stripe_live_price_id, "
+            + "lookup_key, active, created_at, created_by";
 
     private final DataSource source;
 
@@ -146,12 +149,31 @@ public class SubscriptionPlanJdbcAdapter implements SubscriptionPlanPort {
     }
 
     @Override
-    public PlanPrice storeStripe(String priceId, String stripeProductId, String stripePriceId) {
+    public PlanPrice storeStripe(String priceId, StripeMode mode, String stripeProductId, String stripePriceId) {
+        Objects.requireNonNull(mode, "mode");
         return transaction(source, c -> {
-            // The first one stored wins; a second instance that created nothing new stores the same ids
-            update(c, "UPDATE public.subscription_plan_prices SET stripe_product_id = ?, stripe_price_id = ? "
-                    + "WHERE id = ? AND stripe_price_id IS NULL", stripeProductId, stripePriceId, priceId);
+            // The first one stored for this mode wins; the other mode's columns are never touched
+            String sql = mode == StripeMode.LIVE
+                    ? "UPDATE public.subscription_plan_prices SET stripe_live_product_id = ?, stripe_live_price_id = ? "
+                            + "WHERE id = ? AND stripe_live_price_id IS NULL"
+                    : "UPDATE public.subscription_plan_prices SET stripe_test_product_id = ?, stripe_test_price_id = ? "
+                            + "WHERE id = ? AND stripe_test_price_id IS NULL";
+            update(c, sql, stripeProductId, stripePriceId, priceId);
             return readPrice(c, priceId);
+        });
+    }
+
+    @Override
+    public Optional<PlanPrice> findByStripePriceId(String stripePriceId) {
+        if (stripePriceId == null || stripePriceId.isBlank()) {
+            return Optional.empty();
+        }
+        return transaction(source, c -> {
+            try (var q = statement(c, "SELECT " + PRICE_COLUMNS + " FROM public.subscription_plan_prices "
+                    + "WHERE stripe_test_price_id = ? OR stripe_live_price_id = ?", stripePriceId, stripePriceId);
+                    var r = q.executeQuery()) {
+                return r.next() ? Optional.of(price(r)) : Optional.empty();
+            }
         });
     }
 
@@ -213,8 +235,10 @@ public class SubscriptionPlanJdbcAdapter implements SubscriptionPlanPort {
     private static PlanPrice price(ResultSet r) throws SQLException {
         return new PlanPrice(r.getString("id"), r.getString("plan_code"), r.getInt("version"), r.getString("currency"),
                 r.getLong("unit_amount"), r.getString("billing_interval"), r.getString("tax_behavior"),
-                r.getString("stripe_product_id"), r.getString("stripe_price_id"), r.getString("lookup_key"),
-                r.getBoolean("active"), instant(r.getTimestamp("created_at")), r.getString("created_by"));
+                r.getString("stripe_test_product_id"), r.getString("stripe_test_price_id"),
+                r.getString("stripe_live_product_id"), r.getString("stripe_live_price_id"),
+                r.getString("lookup_key"), r.getBoolean("active"), instant(r.getTimestamp("created_at")),
+                r.getString("created_by"));
     }
 
     /** A feature the code no longer knows is ignored (a newer instance may have added it). */

@@ -10,6 +10,7 @@ import es.brasatech.fastbite.application.tenant.TenantSignupService;
 import es.brasatech.fastbite.domain.tenant.PlanDefinition;
 import es.brasatech.fastbite.domain.tenant.PlanFeature;
 import es.brasatech.fastbite.domain.tenant.PlanPrice;
+import es.brasatech.fastbite.domain.tenant.StripeMode;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -17,6 +18,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.time.Instant;
 import java.util.EnumSet;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -39,6 +41,7 @@ class SubscriptionPlanJdbcTest {
     private static PlanPriceGateway stripe() {
         return new PlanPriceGateway() {
             @Override public boolean configured() { return true; }
+            @Override public Optional<StripeMode> mode() { return Optional.of(StripeMode.TEST); }
             @Override public StripeIds ensure(PlanDefinition plan, PlanPrice version) {
                 return new StripeIds("fastbite_plan_" + plan.code().toLowerCase(), "price_" + version.lookupKey());
             }
@@ -75,7 +78,8 @@ class SubscriptionPlanJdbcTest {
         var v2 = service.addPrice("planadmin", "JDBCPLUS", 99000, "year", "exclusive").price();
         assertThat(v1.version()).isEqualTo(1);
         assertThat(v2.version()).isEqualTo(2);
-        assertThat(v2.stripePriceId()).isEqualTo("price_fastbite_jdbcplus_v2");
+        assertThat(v2.stripePriceId(StripeMode.TEST)).isEqualTo("price_fastbite_jdbcplus_v2");
+        assertThat(v2.stripePriceId(StripeMode.LIVE)).isNull();
         service.setPriceActive("planadmin", v2.id(), false);
         service.setPlanFlags("planadmin", "JDBCPLUS", true, true);
         service.setFeatures("planadmin", "JDBCPLUS", EnumSet.of(PlanFeature.KDS_TIMERS, PlanFeature.ANALYTICS));
@@ -90,13 +94,34 @@ class SubscriptionPlanJdbcTest {
                 .contains("PLAN_CREATE", "PLAN_PRICE_ADD", "PLAN_PRICE_DEACTIVATE", "PLAN_FLAGS", "PLAN_FEATURES");
     }
 
-    @Test void theFirstStoredStripePriceWins() {
+    @Test void storesStripeIdsPerModeIndependentlyAndFindsByEitherModesPriceId() {
         var service = service(stripe());
         service.createPlan("planadmin", new SubscriptionPlanService.NewPlan("JDBCWIN", "Win", null, null, 0, 60, Set.of()));
         var noStripe = service(null);
         var price = noStripe.addPrice("planadmin", "JDBCWIN", 1000, "month", "exclusive").price();
-        assertThat(port.storeStripe(price.id(), "prod_a", "price_first").stripePriceId()).isEqualTo("price_first");
-        assertThat(port.storeStripe(price.id(), "prod_b", "price_second").stripePriceId()).isEqualTo("price_first");
+
+        // Store TEST ids: first wins for TEST; LIVE stays empty
+        var withTest = port.storeStripe(price.id(), StripeMode.TEST, "prod_test_a", "price_test_first");
+        assertThat(withTest.stripeTestProductId()).isEqualTo("prod_test_a");
+        assertThat(withTest.stripeTestPriceId()).isEqualTo("price_test_first");
+        assertThat(withTest.stripeLivePriceId()).isNull();
+        assertThat(port.storeStripe(price.id(), StripeMode.TEST, "prod_test_b", "price_test_second").stripeTestPriceId())
+                .isEqualTo("price_test_first");
+
+        // Store LIVE ids: TEST ids are untouched; first wins for LIVE
+        var withBoth = port.storeStripe(price.id(), StripeMode.LIVE, "prod_live_a", "price_live_first");
+        assertThat(withBoth.stripeTestProductId()).isEqualTo("prod_test_a");
+        assertThat(withBoth.stripeTestPriceId()).isEqualTo("price_test_first");
+        assertThat(withBoth.stripeLiveProductId()).isEqualTo("prod_live_a");
+        assertThat(withBoth.stripeLivePriceId()).isEqualTo("price_live_first");
+        assertThat(port.storeStripe(price.id(), StripeMode.LIVE, "prod_live_b", "price_live_second").stripeLivePriceId())
+                .isEqualTo("price_live_first");
+
+        // findByStripePriceId matches BOTH test and live price ids
+        assertThat(port.findByStripePriceId("price_test_first")).map(PlanPrice::id).contains(price.id());
+        assertThat(port.findByStripePriceId("price_live_first")).map(PlanPrice::id).contains(price.id());
+        assertThat(port.findByStripePriceId("price_unknown")).isEmpty();
+        assertThat(port.findByStripePriceId("  ")).isEmpty();
     }
 
     @Test void twoInstancesAddingAVersionAtOnceGetTwoNumbers() throws Exception {

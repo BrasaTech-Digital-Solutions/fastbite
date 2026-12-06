@@ -153,6 +153,7 @@ public class WebAdapterHints implements RuntimeHintsRegistrar {
         for (Class<?> type : new Class<?>[]{es.brasatech.fastbite.domain.tenant.PlanDefinition.class,
                 es.brasatech.fastbite.domain.tenant.PlanPrice.class,
                 es.brasatech.fastbite.domain.tenant.PlanFeature.class,
+                es.brasatech.fastbite.domain.tenant.StripeMode.class,
                 es.brasatech.fastbite.application.tenant.SubscriptionPlanService.AdminPlan.class,
                 es.brasatech.fastbite.application.tenant.SubscriptionPlanService.PriceRow.class,
                 es.brasatech.fastbite.application.tenant.SubscriptionPlanService.Offer.class,

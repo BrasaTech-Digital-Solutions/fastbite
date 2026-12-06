@@ -39,9 +39,11 @@ CREATE TABLE IF NOT EXISTS public.subscription_plan_prices (
     unit_amount BIGINT NOT NULL,
     billing_interval VARCHAR(8) NOT NULL,
     tax_behavior VARCHAR(12) NOT NULL,
-    stripe_product_id VARCHAR(128),
-    -- Null until FastBite creates (or finds) it in Stripe
-    stripe_price_id VARCHAR(128) UNIQUE,
+    -- Null until FastBite creates (or finds) them in Stripe for that mode (test / live)
+    stripe_test_product_id VARCHAR(128),
+    stripe_test_price_id VARCHAR(128) UNIQUE,
+    stripe_live_product_id VARCHAR(128),
+    stripe_live_price_id VARCHAR(128) UNIQUE,
     -- fastbite_<code>_v<version>: how the Stripe price is found again
     lookup_key VARCHAR(160) NOT NULL UNIQUE,
     active BOOLEAN NOT NULL DEFAULT TRUE,

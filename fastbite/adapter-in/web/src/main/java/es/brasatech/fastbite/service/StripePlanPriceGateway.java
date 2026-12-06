@@ -11,12 +11,14 @@ import com.stripe.param.ProductCreateParams;
 import es.brasatech.fastbite.application.tenant.PlanPriceGateway;
 import es.brasatech.fastbite.domain.tenant.PlanDefinition;
 import es.brasatech.fastbite.domain.tenant.PlanPrice;
+import es.brasatech.fastbite.domain.tenant.StripeMode;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.util.Locale;
+import java.util.Optional;
 
 /**
  * Creates the Stripe Product of a plan and the Price of each of its versions, idempotently, so no
@@ -36,17 +38,31 @@ public class StripePlanPriceGateway implements PlanPriceGateway {
 
     private static final Logger log = LoggerFactory.getLogger(StripePlanPriceGateway.class);
     private final String key;
+    private final StripeMode mode;
     private final String legacyPriceId;
 
     public StripePlanPriceGateway(@Value("${stripe.secret.key:}") String key,
             @Value("${stripe.restaurant-price-id:}") String legacyPriceId) {
-        this.key = key == null ? "" : key;
+        this.key = key == null ? "" : key.strip();
+        this.mode = StripeMode.fromSecretKey(this.key).orElse(null);
         this.legacyPriceId = legacyPriceId == null || legacyPriceId.isBlank() ? null : legacyPriceId.strip();
+        if (this.mode != null) {
+            log.info("Stripe billing mode: {}", this.mode);
+        } else if (this.key.isBlank()) {
+            log.info("Stripe billing mode: UNCONFIGURED");
+        } else {
+            log.warn("Stripe billing mode: UNKNOWN (unrecognised key prefix)");
+        }
     }
 
     @Override
     public boolean configured() {
-        return !key.isBlank();
+        return mode != null;
+    }
+
+    @Override
+    public Optional<StripeMode> mode() {
+        return Optional.ofNullable(mode);
     }
 
     @Override
@@ -102,11 +118,13 @@ public class StripePlanPriceGateway implements PlanPriceGateway {
                     .setNickname(plan.code() + " v" + version.version())
                     .putMetadata("fastbite_plan", plan.code())
                     .putMetadata("fastbite_plan_version", String.valueOf(version.version()))
-                    // Keyed by the version's row (and the archived price it replaces): the same version retried
-                    // gets the same price, while another database's version with this lookup key does not
-                    .build(), options("fastbite-plan-price-" + version.id() + (archivedId == null ? "" : "-" + archivedId)));
-            log.info("Plan {} v{}: created Stripe price {} (lookup key {})", plan.code(), version.version(),
-                    created.getId(), version.lookupKey());
+                    // Keyed by mode, the version's row (and the archived price it replaces): test and live
+                    // calls never collide, the same version retried gets the same price, while another
+                    // database's version with this lookup key does not
+                    .build(), options("fastbite-plan-price-" + mode.keyPart() + "-" + version.id()
+                            + (archivedId == null ? "" : "-" + archivedId)));
+            log.info("Plan {} v{}: created Stripe {} price {} (lookup key {})", plan.code(), version.version(),
+                    mode.keyPart(), created.getId(), version.lookupKey());
             return new StripeIds(productId, created.getId());
         } catch (StripeException e) {
             log.warn("Stripe plan price call failed: code={} param={} status={} requestId={}", e.getCode(),
@@ -140,8 +158,8 @@ public class StripePlanPriceGateway implements PlanPriceGateway {
                 .setId(id)
                 .setName("FastBite " + plan.nameEs())
                 .putMetadata("fastbite_plan", plan.code())
-                .build(), options("fastbite-plan-product-" + id));
-        log.info("Plan {}: created Stripe product {}", plan.code(), created.getId());
+                .build(), options("fastbite-plan-product-" + mode.keyPart() + "-" + id));
+        log.info("Plan {}: created Stripe {} product {}", plan.code(), mode.keyPart(), created.getId());
         return created.getId();
     }
 

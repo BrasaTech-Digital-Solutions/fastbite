@@ -12,6 +12,7 @@ import es.brasatech.fastbite.domain.tenant.BillingAccount;
 import es.brasatech.fastbite.domain.tenant.PlanDefinition;
 import es.brasatech.fastbite.domain.tenant.PlanFeature;
 import es.brasatech.fastbite.domain.tenant.PlanPrice;
+import es.brasatech.fastbite.domain.tenant.StripeMode;
 import es.brasatech.fastbite.domain.tenant.TenantLocation;
 import es.brasatech.fastbite.security.SecurityConfig;
 import es.brasatech.fastbite.security.TenantUser;
@@ -60,9 +61,12 @@ class PlatformPlansControllerTest {
     static final PlanDefinition PLUS = new PlanDefinition("PLUS", "Plus", "Plus", "Plus", "BASE", "LOCATION", true, false,
             20, 30, EnumSet.of(PlanFeature.AI_IMPORTER), NOW, "brasatech");
     static final PlanPrice RESTAURANT_V1 = new PlanPrice("v1", "RESTAURANT", 1, "eur", 4900, "month", "exclusive",
-            "fastbite_plan_restaurant", "price_r1", "fastbite_restaurant_v1", true, NOW, "V57");
+            "fastbite_plan_restaurant", "price_r1", null, null, "fastbite_restaurant_v1", true, NOW, "V57");
+    static final PlanPrice RESTAURANT_V2 = new PlanPrice("v2", "RESTAURANT", 2, "eur", 5900, "month", "exclusive",
+            "fastbite_plan_restaurant", "price_r2_test", "fastbite_plan_restaurant", "price_r2_live",
+            "fastbite_restaurant_v2", false, NOW, "brasatech");
     static final PlanPrice PLUS_V1 = new PlanPrice("p1", "PLUS", 1, "eur", 7990, "month", "inclusive",
-            "fastbite_plan_plus", null, "fastbite_plus_v1", true, NOW, "brasatech");
+            null, null, null, null, "fastbite_plus_v1", true, NOW, "brasatech");
 
     static MockHttpSession ownerSession(String username) {
         var authorities = AuthorityUtils.createAuthorityList("ROLE_OWNER");
@@ -97,8 +101,10 @@ class PlatformPlansControllerTest {
             when(plans.plans()).thenReturn(List.of(RESTAURANT, PLUS));
             when(plans.currentPrice("RESTAURANT")).thenReturn(Optional.of(RESTAURANT_V1));
             when(plans.currentPrice("PLUS")).thenReturn(Optional.of(PLUS_V1));
+            when(plans.stripeMode()).thenReturn(Optional.of(StripeMode.TEST));
             var restaurantEntry = new SubscriptionPlanService.AdminPlan(RESTAURANT,
-                    List.of(new SubscriptionPlanService.PriceRow(RESTAURANT_V1, true, 3)));
+                    List.of(new SubscriptionPlanService.PriceRow(RESTAURANT_V2, false, 0),
+                            new SubscriptionPlanService.PriceRow(RESTAURANT_V1, true, 3)));
             var plusEntry = new SubscriptionPlanService.AdminPlan(PLUS,
                     List.of(new SubscriptionPlanService.PriceRow(PLUS_V1, true, 0)));
             when(plans.adminPlans("brasatech")).thenReturn(List.of(restaurantEntry, plusEntry));
@@ -112,15 +118,34 @@ class PlatformPlansControllerTest {
                     .andExpect(status().isOk())
                     .andExpect(content().string(containsString("Planes")))
                     .andExpect(content().string(containsString("49 € + IVA / mes")))
+                    .andExpect(content().string(containsString("Pruebas ✓ · Real —")))
+                    .andExpect(content().string(containsString("Pruebas — · Real —")))
                     .andExpect(content().string(containsString("79,90 € IVA incluido / mes")))
                     .andExpect(content().string(containsString("RESTAURANT · BASE · LOCATION")))
                     .andExpect(content().string(containsString("href=\"/owner/platform/plans/PLUS\"")));
+            mockMvc.perform(get("/owner/platform/plans/RESTAURANT").session(ownerSession("brasatech")).locale(Locale.ENGLISH))
+                    .andExpect(status().isOk())
+                    .andExpect(content().string(containsString("Test ✓ · Live —")))
+                    .andExpect(content().string(containsString("Test ✓ · Live ✓")))
+                    .andExpect(content().string(containsString("Test: price_r1")))
+                    .andExpect(content().string(containsString("Live: price_r2_live")));
+            mockMvc.perform(get("/owner/platform/plans/RESTAURANT").session(ownerSession("brasatech")).locale(Locale.forLanguageTag("pt")))
+                    .andExpect(status().isOk())
+                    .andExpect(content().string(containsString("Teste ✓ · Real —")))
+                    .andExpect(content().string(containsString("Teste ✓ · Real ✓")));
             mockMvc.perform(get("/owner/platform/plans/PLUS").session(ownerSession("brasatech")).locale(Locale.ENGLISH))
                     .andExpect(status().isOk())
                     .andExpect(content().string(containsString("fastbite_plus_v1")))
+                    .andExpect(content().string(containsString("Test — · Live —")))
                     .andExpect(content().string(containsString("Not in Stripe yet")))
                     .andExpect(content().string(containsString("Create in Stripe")))
                     .andExpect(content().string(containsString("79.90 € VAT included / month")));
+            // In LIVE mode, a version that only has a TEST price offers "Create in Stripe"
+            when(plans.stripeMode()).thenReturn(Optional.of(StripeMode.LIVE));
+            mockMvc.perform(get("/owner/platform/plans/RESTAURANT").session(ownerSession("brasatech")).locale(Locale.ENGLISH))
+                    .andExpect(status().isOk())
+                    .andExpect(content().string(containsString("/owner/platform/plans/RESTAURANT/prices/v1/stripe")))
+                    .andExpect(content().string(not(containsString("/owner/platform/plans/RESTAURANT/prices/v2/stripe"))));
             mockMvc.perform(get("/owner/platform/plans/NOPE").session(ownerSession("brasatech")))
                     .andExpect(status().isNotFound());
         }
@@ -137,7 +162,7 @@ class PlatformPlansControllerTest {
                     EnumSet.of(PlanFeature.AI_IMPORTER, PlanFeature.ANALYTICS)));
 
             when(plans.addPrice("brasatech", "PLUS", 7990, "month", "inclusive"))
-                    .thenReturn(new SubscriptionPlanService.PriceResult(PLUS_V1.withStripe("fastbite_plan_plus", "price_p1"), null));
+                    .thenReturn(new SubscriptionPlanService.PriceResult(PLUS_V1.withStripe(StripeMode.TEST, "fastbite_plan_plus", "price_p1"), null));
             mockMvc.perform(post("/owner/platform/plans/PLUS/prices").session(ownerSession("brasatech")).with(csrf())
                             .param("amount", "79,90").param("interval", "month").param("taxBehavior", "inclusive"))
                     .andExpect(status().is3xxRedirection())

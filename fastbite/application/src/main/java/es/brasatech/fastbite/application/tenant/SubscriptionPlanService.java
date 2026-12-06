@@ -5,6 +5,7 @@ import es.brasatech.fastbite.application.platform.PlatformAdmins;
 import es.brasatech.fastbite.domain.tenant.PlanDefinition;
 import es.brasatech.fastbite.domain.tenant.PlanFeature;
 import es.brasatech.fastbite.domain.tenant.PlanPrice;
+import es.brasatech.fastbite.domain.tenant.StripeMode;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -170,10 +171,16 @@ public class SubscriptionPlanService {
         return ensureStripe(offer.plan(), offer.price());
     }
 
+    /** The Stripe mode of the configured gateway, or empty when Stripe is not configured. */
+    public Optional<StripeMode> stripeMode() {
+        return gateway == null ? Optional.empty() : gateway.mode();
+    }
+
     /**
-     * The version a Stripe price was created for, old versions included. The price configured before
-     * plans were data ({@code STRIPE_RESTAURANT_PRICE_ID}) is adopted as Restaurant v1 the first time
-     * it is seen, so the subscriptions sold with it stay recognised.
+     * The version a Stripe price was created for, old versions and both test and live modes included.
+     * The price configured before plans were data ({@code STRIPE_RESTAURANT_PRICE_ID}) is adopted as
+     * Restaurant v1 in the current mode the first time it is seen, so the subscriptions sold with it
+     * stay recognised.
      */
     public Optional<PlanPrice> priceByStripeId(String stripePriceId) {
         if (stripePriceId == null || stripePriceId.isBlank()) return Optional.empty();
@@ -182,15 +189,18 @@ public class SubscriptionPlanService {
         // Another instance may have stored it since this one read the plans
         invalidate();
         known = findByStripeId(stripePriceId);
-        if (known.isPresent() || gateway == null || !stripePriceId.equals(gateway.legacyRestaurantPriceId())) {
+        if (known.isPresent() || gateway == null || !gateway.configured()
+                || !stripePriceId.equals(gateway.legacyRestaurantPriceId())) {
             return known;
         }
+        StripeMode mode = gateway.mode().orElse(null);
+        if (mode == null) return Optional.empty();
         Optional<PlanPrice> v1 = prices(PlanDefinition.RESTAURANT).stream().filter(p -> p.version() == 1).findFirst();
         Optional<PlanDefinition> restaurant = plan(PlanDefinition.RESTAURANT);
-        if (v1.isEmpty() || restaurant.isEmpty() || v1.get().hasStripePrice()) return Optional.empty();
+        if (v1.isEmpty() || restaurant.isEmpty() || v1.get().hasStripePrice(mode)) return Optional.empty();
         try {
             PlanPrice adopted = ensureStripe(restaurant.get(), v1.get());
-            return stripePriceId.equals(adopted.stripePriceId()) ? Optional.of(adopted) : Optional.empty();
+            return stripePriceId.equals(adopted.stripePriceId(mode)) ? Optional.of(adopted) : Optional.empty();
         } catch (RuntimeException e) {
             log.warn("The configured Restaurant price could not be adopted as Restaurant v1: {}", e.getMessage());
             return Optional.empty();
@@ -198,17 +208,19 @@ public class SubscriptionPlanService {
     }
 
     private Optional<PlanPrice> findByStripeId(String stripePriceId) {
-        return catalog().prices().stream().filter(p -> stripePriceId.equals(p.stripePriceId())).findFirst();
+        return catalog().prices().stream().filter(p -> p.matchesStripePriceId(stripePriceId)).findFirst();
     }
 
     private PlanPrice ensureStripe(PlanDefinition plan, PlanPrice price) {
-        if (price.hasStripePrice()) return price;
         if (gateway == null || !gateway.configured()) throw new IllegalStateException(UNAVAILABLE);
-        // Stripe first, with no connection held; then the ids are kept (the first stored wins)
+        StripeMode mode = gateway.mode().orElseThrow(() -> new IllegalStateException(UNAVAILABLE));
+        if (price.hasStripePrice(mode)) return price;
+        // Stripe first, with no connection held; then the ids are kept for this mode (the first stored wins)
         PlanPriceGateway.StripeIds ids = gateway.ensure(plan, price);
-        PlanPrice stored = port.storeStripe(price.id(), ids.productId(), ids.priceId());
+        PlanPrice stored = port.storeStripe(price.id(), mode, ids.productId(), ids.priceId());
         invalidate();
-        log.info("Plan {} v{} uses Stripe price {}", plan.code(), price.version(), stored.stripePriceId());
+        log.info("Plan {} v{} uses Stripe {} price {}", plan.code(), price.version(), mode.keyPart(),
+                stored.stripePriceId(mode));
         return stored;
     }
 
@@ -307,10 +319,12 @@ public class SubscriptionPlanService {
         PlanPrice price = catalog().prices().stream().filter(p -> p.id().equals(priceId)).findFirst()
                 .orElseThrow(() -> new IllegalArgumentException("Unknown price."));
         PlanDefinition plan = plan(price.planCode()).orElseThrow(() -> new IllegalArgumentException("Unknown plan."));
-        boolean had = price.hasStripePrice();
+        StripeMode mode = gateway == null ? null : gateway.mode().orElse(null);
+        boolean had = mode != null && price.hasStripePrice(mode);
         PlanPrice stored = ensureStripe(plan, price);
-        if (!had) {
-            record(admin, "PLAN_PRICE_STRIPE", null, describe(stored) + " " + stored.stripePriceId(), clock.instant());
+        if (!had && mode != null) {
+            record(admin, "PLAN_PRICE_STRIPE", null,
+                    describe(stored) + " " + mode.keyPart() + ":" + stored.stripePriceId(mode), clock.instant());
         }
         return stored;
     }

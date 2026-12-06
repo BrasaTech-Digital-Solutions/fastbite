@@ -10,6 +10,7 @@ import com.stripe.param.PriceListParams;
 import com.stripe.param.ProductCreateParams;
 import es.brasatech.fastbite.domain.tenant.PlanDefinition;
 import es.brasatech.fastbite.domain.tenant.PlanPrice;
+import es.brasatech.fastbite.domain.tenant.StripeMode;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
@@ -27,8 +28,8 @@ import static org.mockito.Mockito.times;
 class StripePlanPriceGatewayTest {
     private static final PlanDefinition RESTAURANT = new PlanDefinition("RESTAURANT", "Restaurante", "Restaurant",
             "Restaurante", "BASE", "LOCATION", true, false, 10, 30, Set.of(), Instant.now(), "V57");
-    private static final PlanPrice V1 = new PlanPrice("v1", "RESTAURANT", 1, "eur", 4900, "month", "exclusive", null,
-            null, "fastbite_restaurant_v1", true, Instant.now(), "V57");
+    private static final PlanPrice V1 = new PlanPrice("v1", "RESTAURANT", 1, "eur", 4900, "month", "exclusive",
+            null, null, null, null, "fastbite_restaurant_v1", true, Instant.now(), "V57");
 
     private static Price stripePrice(String id, long amount, boolean active) {
         var price = new Price(); price.setId(id); price.setProduct("fastbite_plan_restaurant"); price.setActive(active);
@@ -68,7 +69,7 @@ class StripePlanPriceGatewayTest {
                 assertThat(params.getId()).isEqualTo("fastbite_plan_restaurant");
                 assertThat(params.getName()).isEqualTo("FastBite Restaurante");
                 assertThat(params.getMetadata()).containsEntry("fastbite_plan", "RESTAURANT");
-                assertThat(options.getIdempotencyKey()).isEqualTo("fastbite-plan-product-fastbite_plan_restaurant");
+                assertThat(options.getIdempotencyKey()).isEqualTo("fastbite-plan-product-test-fastbite_plan_restaurant");
                 var product = new Product(); product.setId(params.getId()); return product;
             });
             prices.when(() -> Price.create(any(PriceCreateParams.class), any(RequestOptions.class))).thenAnswer(call -> {
@@ -82,12 +83,34 @@ class StripePlanPriceGatewayTest {
                 assertThat(params.getRecurring().getIntervalCount()).isEqualTo(1L);
                 assertThat(params.getLookupKey()).isEqualTo("fastbite_restaurant_v1");
                 assertThat(params.getTransferLookupKey()).isFalse();
-                assertThat(options.getIdempotencyKey()).isEqualTo("fastbite-plan-price-v1");
+                assertThat(options.getIdempotencyKey()).isEqualTo("fastbite-plan-price-test-v1");
                 return stripePrice("price_created", 4900, true);
             });
             var ids = new StripePlanPriceGateway("sk_test_unit", "").ensure(RESTAURANT, V1);
             assertThat(ids.priceId()).isEqualTo("price_created");
             prices.verify(() -> Price.create(any(PriceCreateParams.class), any(RequestOptions.class)), times(1));
+        }
+    }
+
+    @Test void liveModeUsesLiveIdempotencyKeysSoTestAndLiveNeverCollide() {
+        try (var prices = mockStatic(Price.class); var products = mockStatic(Product.class)) {
+            prices.when(() -> Price.list(any(PriceListParams.class), any(RequestOptions.class))).thenReturn(listOf());
+            products.when(() -> Product.retrieve(eq("fastbite_plan_restaurant"), any(RequestOptions.class)))
+                    .thenThrow(new InvalidRequestException("No such product", "id", "req_1", "resource_missing", 404, null));
+            products.when(() -> Product.create(any(ProductCreateParams.class), any(RequestOptions.class))).thenAnswer(call -> {
+                RequestOptions options = call.getArgument(1);
+                assertThat(options.getIdempotencyKey()).isEqualTo("fastbite-plan-product-live-fastbite_plan_restaurant");
+                var product = new Product(); product.setId("fastbite_plan_restaurant"); return product;
+            });
+            prices.when(() -> Price.create(any(PriceCreateParams.class), any(RequestOptions.class))).thenAnswer(call -> {
+                RequestOptions options = call.getArgument(1);
+                assertThat(options.getIdempotencyKey()).isEqualTo("fastbite-plan-price-live-v1");
+                return stripePrice("price_live_created", 4900, true);
+            });
+            var gateway = new StripePlanPriceGateway("sk_live_unit", "");
+            assertThat(gateway.configured()).isTrue();
+            assertThat(gateway.mode()).contains(StripeMode.LIVE);
+            assertThat(gateway.ensure(RESTAURANT, V1).priceId()).isEqualTo("price_live_created");
         }
     }
 
@@ -118,10 +141,16 @@ class StripePlanPriceGatewayTest {
         }
     }
 
-    @Test void withoutASecretKeyNothingIsCalled() {
+    @Test void withoutASecretKeyOrWithUnrecognisedPrefixNothingIsCalled() {
         var gateway = new StripePlanPriceGateway("", "");
         assertThat(gateway.configured()).isFalse();
+        assertThat(gateway.mode()).isEmpty();
         assertThat(gateway.legacyRestaurantPriceId()).isNull();
         assertThatThrownBy(() -> gateway.ensure(RESTAURANT, V1)).isInstanceOf(IllegalStateException.class);
+
+        var unknown = new StripePlanPriceGateway("not-a-stripe-key", "");
+        assertThat(unknown.configured()).isFalse();
+        assertThat(unknown.mode()).isEmpty();
+        assertThatThrownBy(() -> unknown.ensure(RESTAURANT, V1)).isInstanceOf(IllegalStateException.class);
     }
 }

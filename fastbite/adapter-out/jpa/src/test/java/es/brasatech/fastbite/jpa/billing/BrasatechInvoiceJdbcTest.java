@@ -163,9 +163,9 @@ class BrasatechInvoiceJdbcTest {
         var restaurant = new es.brasatech.fastbite.domain.tenant.PlanDefinition("RESTAURANT", "Restaurante", "Restaurant",
                 "Restaurante", "BASE", "LOCATION", true, false, 10, 30, java.util.Set.of(), NOW, "V57");
         when(plans.priceByStripeId("price_plus_v1")).thenReturn(Optional.of(new es.brasatech.fastbite.domain.tenant.PlanPrice(
-                "p1", "PLUS", 1, "eur", 4900, "month", "inclusive", "prod", "price_plus_v1", "fastbite_plus_v1", true, NOW, "admin")));
+                "p1", "PLUS", 1, "eur", 4900, "month", "inclusive", "prod", "price_plus_v1", null, null, "fastbite_plus_v1", true, NOW, "admin")));
         when(plans.priceByStripeId("price_restaurant_v1")).thenReturn(Optional.of(new es.brasatech.fastbite.domain.tenant.PlanPrice(
-                "r1", "RESTAURANT", 1, "eur", 4900, "month", "exclusive", "prod", "price_restaurant_v1", "fastbite_restaurant_v1", true, NOW, "V57")));
+                "r1", "RESTAURANT", 1, "eur", 4900, "month", "exclusive", "prod", "price_restaurant_v1", null, null, "fastbite_restaurant_v1", true, NOW, "V57")));
         when(plans.plan("PLUS")).thenReturn(Optional.of(plus));
         when(plans.plan("RESTAURANT")).thenReturn(Optional.of(restaurant));
         org.springframework.beans.factory.ObjectProvider<es.brasatech.fastbite.application.tenant.SubscriptionPlanService> provider =

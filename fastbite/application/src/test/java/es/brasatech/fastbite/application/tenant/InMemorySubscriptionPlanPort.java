@@ -3,6 +3,7 @@ package es.brasatech.fastbite.application.tenant;
 import es.brasatech.fastbite.domain.tenant.PlanDefinition;
 import es.brasatech.fastbite.domain.tenant.PlanFeature;
 import es.brasatech.fastbite.domain.tenant.PlanPrice;
+import es.brasatech.fastbite.domain.tenant.StripeMode;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -30,8 +31,8 @@ class InMemorySubscriptionPlanPort implements SubscriptionPlanPort {
         plans.add(new PlanDefinition("RESTAURANT", "Restaurante", "Restaurant", "Restaurante", "BASE", "LOCATION", true,
                 false, 10, 30, EnumSet.of(PlanFeature.ANALYTICS, PlanFeature.BULK_OPERATIONS, PlanFeature.REVIEW_COLLECTOR,
                 PlanFeature.KDS_TIMERS), seeded, "V57"));
-        prices.add(new PlanPrice(RESTAURANT_V1, "RESTAURANT", 1, "eur", 4900, "month", "exclusive", null, null,
-                "fastbite_restaurant_v1", true, seeded, "V57"));
+        prices.add(new PlanPrice(RESTAURANT_V1, "RESTAURANT", 1, "eur", 4900, "month", "exclusive",
+                null, null, null, null, "fastbite_restaurant_v1", true, seeded, "V57"));
     }
 
     @Override public synchronized Catalog load() { loads++; return new Catalog(plans, prices); }
@@ -54,7 +55,7 @@ class InMemorySubscriptionPlanPort implements SubscriptionPlanPort {
         plan(planCode);
         int version = prices.stream().filter(p -> p.planCode().equals(planCode)).mapToInt(PlanPrice::version).max().orElse(0) + 1;
         PlanPrice price = new PlanPrice(UUID.randomUUID().toString(), planCode, version, currency, unitAmountCents, interval,
-                taxBehavior, null, null, PlanPrice.lookupKey(planCode, version), true, now, createdBy);
+                taxBehavior, null, null, null, null, PlanPrice.lookupKey(planCode, version), true, now, createdBy);
         prices.add(price);
         return price;
     }
@@ -64,12 +65,16 @@ class InMemorySubscriptionPlanPort implements SubscriptionPlanPort {
         prices.set(prices.indexOf(price), price.withActive(active));
     }
 
-    @Override public synchronized PlanPrice storeStripe(String priceId, String stripeProductId, String stripePriceId) {
+    @Override public synchronized PlanPrice storeStripe(String priceId, StripeMode mode, String stripeProductId, String stripePriceId) {
         PlanPrice price = price(priceId);
-        if (price.hasStripePrice()) return price;
-        PlanPrice stored = price.withStripe(stripeProductId, stripePriceId);
+        if (price.hasStripePrice(mode)) return price;
+        PlanPrice stored = price.withStripe(mode, stripeProductId, stripePriceId);
         prices.set(prices.indexOf(price), stored);
         return stored;
+    }
+
+    @Override public synchronized Optional<PlanPrice> findByStripePriceId(String stripePriceId) {
+        return prices.stream().filter(p -> p.matchesStripePriceId(stripePriceId)).findFirst();
     }
 
     @Override public synchronized Map<String, Integer> subscriberCounts() {

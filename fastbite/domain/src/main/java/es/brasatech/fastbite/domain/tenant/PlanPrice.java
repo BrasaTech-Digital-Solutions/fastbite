@@ -2,20 +2,24 @@ package es.brasatech.fastbite.domain.tenant;
 
 import java.time.Instant;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.Set;
 
 /**
  * One version of a plan's price ({@code public.subscription_plan_prices}). A version never changes once
  * it is created: a new price is a new version, for new subscriptions only, and existing subscriptions
  * keep the Stripe price they were sold with. Its Stripe Product and Price are created by FastBite
- * (idempotently, found again by {@link #lookupKey()}); {@code stripePriceId} is null until then.
+ * per mode (test and live separately, idempotently, found again by {@link #lookupKey()}); each mode's
+ * ids are null until then.
  *
  * @param taxBehavior {@link #TAX_EXCLUSIVE} (amount + VAT) or {@link #TAX_INCLUSIVE} (VAT included)
  * @param active      may be sold to new subscribers; the highest active version is the plan's current one
  */
 public record PlanPrice(String id, String planCode, int version, String currency, long unitAmountCents,
-        String interval, String taxBehavior, String stripeProductId, String stripePriceId, String lookupKey,
-        boolean active, Instant createdAt, String createdBy) {
+        String interval, String taxBehavior,
+        String stripeTestProductId, String stripeTestPriceId,
+        String stripeLiveProductId, String stripeLivePriceId,
+        String lookupKey, boolean active, Instant createdAt, String createdBy) {
 
     public static final String MONTH = "month";
     public static final String YEAR = "year";
@@ -36,8 +40,33 @@ public record PlanPrice(String id, String planCode, int version, String currency
         return TAX_INCLUSIVE.equals(taxBehavior);
     }
 
-    public boolean hasStripePrice() {
-        return stripePriceId != null && !stripePriceId.isBlank();
+    public String stripeProductId(StripeMode mode) {
+        if (mode == null) return null;
+        return mode == StripeMode.LIVE ? stripeLiveProductId : stripeTestProductId;
+    }
+
+    public String stripePriceId(StripeMode mode) {
+        if (mode == null) return null;
+        return mode == StripeMode.LIVE ? stripeLivePriceId : stripeTestPriceId;
+    }
+
+    public boolean hasStripePrice(StripeMode mode) {
+        String id = stripePriceId(mode);
+        return id != null && !id.isBlank();
+    }
+
+    public boolean hasTestStripePrice() {
+        return hasStripePrice(StripeMode.TEST);
+    }
+
+    public boolean hasLiveStripePrice() {
+        return hasStripePrice(StripeMode.LIVE);
+    }
+
+    /** Whether a Stripe price id belongs to this version in either test or live mode. */
+    public boolean matchesStripePriceId(String stripePriceId) {
+        if (stripePriceId == null || stripePriceId.isBlank()) return false;
+        return stripePriceId.equals(stripeTestPriceId) || stripePriceId.equals(stripeLivePriceId);
     }
 
     /** Whether a Stripe price has exactly this version's terms (one unit per interval). */
@@ -50,13 +79,18 @@ public record PlanPrice(String id, String planCode, int version, String currency
                 && stripeIntervalCount != null && stripeIntervalCount == 1L;
     }
 
-    public PlanPrice withStripe(String productId, String priceId) {
-        return new PlanPrice(id, planCode, version, currency, unitAmountCents, interval, taxBehavior, productId,
-                priceId, lookupKey, active, createdAt, createdBy);
+    public PlanPrice withStripe(StripeMode mode, String productId, String priceId) {
+        Objects.requireNonNull(mode, "mode");
+        return mode == StripeMode.LIVE
+                ? new PlanPrice(id, planCode, version, currency, unitAmountCents, interval, taxBehavior,
+                        stripeTestProductId, stripeTestPriceId, productId, priceId, lookupKey, active, createdAt, createdBy)
+                : new PlanPrice(id, planCode, version, currency, unitAmountCents, interval, taxBehavior,
+                        productId, priceId, stripeLiveProductId, stripeLivePriceId, lookupKey, active, createdAt, createdBy);
     }
 
     public PlanPrice withActive(boolean newActive) {
         return new PlanPrice(id, planCode, version, currency, unitAmountCents, interval, taxBehavior,
-                stripeProductId, stripePriceId, lookupKey, newActive, createdAt, createdBy);
+                stripeTestProductId, stripeTestPriceId, stripeLiveProductId, stripeLivePriceId,
+                lookupKey, newActive, createdAt, createdBy);
     }
 }

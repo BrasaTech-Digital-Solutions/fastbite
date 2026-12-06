@@ -4,6 +4,7 @@ import es.brasatech.fastbite.application.platform.PlatformAdmins;
 import es.brasatech.fastbite.application.platform.PlatformEnvironment;
 import es.brasatech.fastbite.domain.tenant.BillingAccount;
 import es.brasatech.fastbite.domain.tenant.PlanPrice;
+import es.brasatech.fastbite.domain.tenant.StripeMode;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -58,9 +59,22 @@ class SubscriptionServicePlansTest {
         var price = ArgumentCaptor.forClass(PlanPrice.class);
         verify(gateway).createCheckout(any(), price.capture(), eq("fastbite-subscription-billing-key-1"));
         assertThat(price.getValue().planCode()).isEqualTo("RESTAURANT");
-        assertThat(price.getValue().stripePriceId()).isEqualTo("price_fastbite_restaurant_v1");
+        assertThat(price.getValue().stripePriceId(StripeMode.TEST)).isEqualTo("price_test_fastbite_restaurant_v1");
         // PLUS v1 was created when the admin added it; Restaurant v1 only now, at its first checkout
-        assertThat(stripe.created).containsExactly("fastbite_plus_v1", "fastbite_restaurant_v1");
+        assertThat(stripe.created).containsExactly("test:fastbite_plus_v1", "test:fastbite_restaurant_v1");
+    }
+
+    @Test void checkoutAfterLiveKeySwitchCreatesAndPassesLivePriceLeavingTestPriceIntact() {
+        when(gateway.createCheckout(any(), any(), anyString())).thenReturn(open("cs_live_1", "RESTAURANT"));
+        // Pre-populate TEST price
+        plans.checkoutPrice("RESTAURANT");
+        // Switch gateway to LIVE mode and run checkout
+        stripe.mode = StripeMode.LIVE;
+        service.checkout("cafe", "owner", "RESTAURANT");
+        var price = ArgumentCaptor.forClass(PlanPrice.class);
+        verify(gateway).createCheckout(any(), price.capture(), eq("fastbite-subscription-billing-key-1"));
+        assertThat(price.getValue().stripeTestPriceId()).isEqualTo("price_test_fastbite_restaurant_v1");
+        assertThat(price.getValue().stripeLivePriceId()).isEqualTo("price_live_fastbite_restaurant_v1");
     }
 
     @Test void choosingAnotherPlanClosesTheOpenCheckoutFirst() {

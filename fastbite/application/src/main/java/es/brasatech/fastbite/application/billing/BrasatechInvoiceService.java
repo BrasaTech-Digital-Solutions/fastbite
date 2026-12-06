@@ -21,6 +21,7 @@ import es.brasatech.fastbite.domain.fiscal.TicketLine;
 import es.brasatech.fastbite.domain.fiscal.TicketRecipient;
 import es.brasatech.fastbite.domain.fiscal.VatBreakdown;
 import es.brasatech.fastbite.domain.tenant.PlanPrice;
+import es.brasatech.fastbite.domain.tenant.StripeMode;
 import es.brasatech.fastbite.domain.tenant.SubscriptionInvoicePaidEvent;
 import es.brasatech.fastbite.domain.tenant.TenantContext;
 import es.brasatech.fastbite.domain.tenant.TenantLocation;
@@ -116,7 +117,7 @@ public class BrasatechInvoiceService implements SubscriptionInvoicePaidPort, es.
                 seriesPrefix, correctivePrefix, description, operationDescription, defaultVatRate,
                 simplifiedLimitCents, ZoneId.of(zone), productionEnabled, testSeriesPrefix, testCorrectivePrefix,
                 // Only the prefix is looked at; the key is not kept
-                stripeSecretKey != null && (stripeSecretKey.startsWith("sk_live_") || stripeSecretKey.startsWith("rk_live_"))));
+                StripeMode.fromSecretKey(stripeSecretKey).orElse(null) == StripeMode.LIVE));
     }
 
     public BrasatechInvoiceService(BrasatechInvoiceStore store, FiscalProfileService fiscalProfiles,

@@ -11,6 +11,7 @@ import es.brasatech.fastbite.application.tenant.SubscriptionGateway;
 import es.brasatech.fastbite.application.tenant.SubscriptionPlanService;
 import es.brasatech.fastbite.domain.tenant.BillingAccount;
 import es.brasatech.fastbite.domain.tenant.PlanPrice;
+import es.brasatech.fastbite.domain.tenant.StripeMode;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -31,6 +32,7 @@ public class StripeBillingGateway implements SubscriptionGateway {
     private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(StripeBillingGateway.class);
     private static final long MIN_STRIPE_TRIAL_REMAINING_HOURS = 48;
     private final String key, publicUrl;
+    private final StripeMode mode;
     private final boolean automaticTax;
     private final Clock clock;
     private final SubscriptionPlanService plans;
@@ -40,12 +42,15 @@ public class StripeBillingGateway implements SubscriptionGateway {
             @Value("${fastbite.public-url:http://localhost:8080}") String publicUrl,
             @Value("${stripe.automatic-tax:false}") boolean automaticTax,
             Clock clock, SubscriptionPlanService plans) {
-        this.key=key == null ? "" : key; this.publicUrl=publicUrl.replaceAll("/+$", ""); this.automaticTax=automaticTax;
+        this.key = key == null ? "" : key.strip();
+        this.mode = StripeMode.fromSecretKey(this.key).orElse(null);
+        this.publicUrl = publicUrl.replaceAll("/+$", "");
+        this.automaticTax = automaticTax;
         this.clock = clock == null ? Clock.systemUTC() : clock;
         this.plans = java.util.Objects.requireNonNull(plans, "plans");
     }
     /** The price is no longer configured: FastBite creates each plan version's price itself. */
-    @Override public boolean configured() { return !key.isBlank(); }
+    @Override public boolean configured() { return mode != null; }
     private RequestOptions options(String idempotencyKey) {
         if (!configured()) throw new IllegalArgumentException("Subscription checkout is not available yet. Your trial remains available.");
         return RequestOptions.builder().setApiKey(key).setIdempotencyKey(idempotencyKey).setConnectTimeout(5000).setReadTimeout(15000)
@@ -53,18 +58,25 @@ public class StripeBillingGateway implements SubscriptionGateway {
                 .setMaxNetworkRetries(0).build();
     }
     @Override public Checkout createCheckout(BillingAccount account, PlanPrice version, String idempotencyKey) {
-        if (version == null || !version.hasStripePrice()) throw new IllegalStateException("Billing is temporarily unavailable. Please try again shortly.");
+        String stripePriceId = version == null ? null : version.stripePriceId(mode);
+        if (stripePriceId == null || stripePriceId.isBlank()) {
+            throw new IllegalStateException("Billing is temporarily unavailable. Please try again shortly.");
+        }
         try {
-            Price price = Price.retrieve(version.stripePriceId(), options(null));
+            Price price = Price.retrieve(stripePriceId, options(null));
             if (!validPrice(price, version) || !Boolean.TRUE.equals(price.getActive())) {
-                log.warn("Stripe price {} no longer has the terms of {} v{}", version.stripePriceId(), version.planCode(), version.version());
+                log.warn("Stripe price {} no longer has the terms of {} v{}", stripePriceId, version.planCode(), version.version());
                 throw new IllegalStateException("Billing is temporarily unavailable. Please try again shortly.");
             }
-            return map(Session.create(buildCheckoutParams(account, version), options(idempotencyKey)));
+            return map(Session.create(buildCheckoutParams(account, version, stripePriceId), options(idempotencyKey)));
         } catch (StripeException e) { throw unavailable(e); }
     }
 
     SessionCreateParams buildCheckoutParams(BillingAccount account, PlanPrice version) {
+        return buildCheckoutParams(account, version, version.stripePriceId(mode));
+    }
+
+    private SessionCreateParams buildCheckoutParams(BillingAccount account, PlanPrice version, String stripePriceId) {
         Map<String,String> metadata = Map.of("type", "PLATFORM_SUBSCRIPTION", "plan", version.planCode(),
                 "planVersion", String.valueOf(version.version()),
                 "tenantId", account.tenantId(), "ownerUsername", account.owner(), "billingKey", account.billingKey(), "checkoutAttempt", String.valueOf(account.attempt()));
@@ -81,7 +93,7 @@ public class StripeBillingGateway implements SubscriptionGateway {
                 .setCancelUrl(publicUrl + "/owner/billing/" + account.tenantId() + "?checkout=canceled")
                 .setExpiresAt(account.checkoutExpires()).setClientReferenceId(account.tenantId()).putAllMetadata(metadata)
                 .setSubscriptionData(subscriptionData.build())
-                .addLineItem(SessionCreateParams.LineItem.builder().setPrice(version.stripePriceId()).setQuantity(1L).build())
+                .addLineItem(SessionCreateParams.LineItem.builder().setPrice(stripePriceId).setQuantity(1L).build())
                 .setAllowPromotionCodes(true)
                 .setAutomaticTax(SessionCreateParams.AutomaticTax.builder().setEnabled(automaticTax).build())
                 .setBillingAddressCollection(SessionCreateParams.BillingAddressCollection.REQUIRED)

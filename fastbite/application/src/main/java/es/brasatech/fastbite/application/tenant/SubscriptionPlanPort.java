@@ -3,10 +3,12 @@ package es.brasatech.fastbite.application.tenant;
 import es.brasatech.fastbite.domain.tenant.PlanDefinition;
 import es.brasatech.fastbite.domain.tenant.PlanFeature;
 import es.brasatech.fastbite.domain.tenant.PlanPrice;
+import es.brasatech.fastbite.domain.tenant.StripeMode;
 
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 /** The subscription plans, their features and their versioned prices, as data (platform schema). */
@@ -39,12 +41,15 @@ public interface SubscriptionPlanPort {
     void setPriceActive(String priceId, boolean active);
 
     /**
-     * Keeps the Stripe Product and Price of a version, unless it has a Stripe price already (then the
-     * stored one wins).
+     * Keeps the Stripe Product and Price of a version for the given mode, unless that mode already has a
+     * Stripe price stored (then the stored one wins). Never touches the other mode's columns.
      *
      * @return the version as stored
      */
-    PlanPrice storeStripe(String priceId, String stripeProductId, String stripePriceId);
+    PlanPrice storeStripe(String priceId, StripeMode mode, String stripeProductId, String stripePriceId);
+
+    /** Finds a price version by its Stripe price id in either test or live mode. */
+    Optional<PlanPrice> findByStripePriceId(String stripePriceId);
 
     /** Live subscriptions (not canceled, not expired) per price version id. */
     Map<String, Integer> subscriberCounts();
@@ -56,5 +61,5 @@ public interface SubscriptionPlanPort {
     void linkSubscription(String tenantId, String planCode, String planPriceId);
 
     /** The price version a location's subscription was sold with, if it has one. */
-    java.util.Optional<String> subscribedPriceId(String tenantId);
+    Optional<String> subscribedPriceId(String tenantId);
 }

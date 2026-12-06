@@ -7,6 +7,7 @@ import com.stripe.param.checkout.SessionCreateParams;
 import es.brasatech.fastbite.application.tenant.SubscriptionPlanService;
 import es.brasatech.fastbite.domain.tenant.BillingAccount;
 import es.brasatech.fastbite.domain.tenant.PlanPrice;
+import es.brasatech.fastbite.domain.tenant.StripeMode;
 import org.junit.jupiter.api.Test;
 import java.time.Clock;
 import java.time.Instant;
@@ -18,13 +19,14 @@ import static org.mockito.Mockito.*;
 
 class StripeBillingGatewayTest {
     private final SubscriptionPlanService plans = mock(SubscriptionPlanService.class);
-    private static PlanPrice version(String id, int number, String stripePriceId, boolean active) {
-        return new PlanPrice(id, "RESTAURANT", number, "eur", 4900, "month", "exclusive", "fastbite_plan_restaurant",
-                stripePriceId, PlanPrice.lookupKey("RESTAURANT", number), active, Instant.now(), "V57");
+    private static PlanPrice version(String id, int number, String stripeTestPriceId, boolean active) {
+        return new PlanPrice(id, "RESTAURANT", number, "eur", 4900, "month", "exclusive",
+                stripeTestPriceId == null ? null : "fastbite_plan_restaurant", stripeTestPriceId,
+                null, null, PlanPrice.lookupKey("RESTAURANT", number), active, Instant.now(), "V57");
     }
     private static PlanPrice v1() { return version("v1", 1, "price_restaurant", true); }
     private StripeBillingGateway gateway(Clock clock) {
-        return new StripeBillingGateway("unit-key", "https://fastbite.example", false, clock, plans);
+        return new StripeBillingGateway("sk_test_unit", "https://fastbite.example", false, clock, plans);
     }
     private Price price() {
         var price=new Price(); price.setId("price_restaurant"); price.setActive(true); price.setCurrency("eur"); price.setUnitAmount(4900L); price.setTaxBehavior("exclusive");
@@ -62,7 +64,7 @@ class StripeBillingGatewayTest {
         p=price();p.getRecurring().setIntervalCount(2L);assertThat(StripeBillingGateway.validPrice(p,v1())).isFalse();
         p=price();p.setTaxBehavior("inclusive");assertThat(StripeBillingGateway.validPrice(p,v1())).isFalse();
         // The stored version's terms decide, not one plan's constants: a VAT-included yearly version
-        var yearly=new PlanPrice("v2","RESTAURANT",2,"eur",52900,"year","inclusive",null,"price_y",PlanPrice.lookupKey("RESTAURANT",2),true,Instant.now(),"admin");
+        var yearly=new PlanPrice("v2","RESTAURANT",2,"eur",52900,"year","inclusive",null,"price_y",null,null,PlanPrice.lookupKey("RESTAURANT",2),true,Instant.now(),"admin");
         p=price();p.setUnitAmount(52900L);p.setTaxBehavior("inclusive");p.getRecurring().setInterval("year");
         assertThat(StripeBillingGateway.validPrice(p,yearly)).isTrue();
         assertThat(new StripeBillingGateway("","https://fastbite.example",false,Clock.systemUTC(),plans).configured()).isFalse();
@@ -159,6 +161,29 @@ class StripeBillingGatewayTest {
             prices.when(() -> Price.retrieve(eq("price_restaurant"), any(RequestOptions.class))).thenReturn(changed);
             assertThatThrownBy(() -> gateway(Clock.systemUTC()).createCheckout(account(), v1(), "k"))
                     .isInstanceOf(IllegalStateException.class);
+        }
+    }
+
+    @Test void liveGatewayUsesLivePriceIdAndNeverFallsBackToTestPriceId() {
+        var liveGateway = new StripeBillingGateway("sk_live_unit", "https://fastbite.example", false, Clock.systemUTC(), plans);
+        // Only test price stored: live checkout must refuse rather than sending a test price id
+        assertThatThrownBy(() -> liveGateway.createCheckout(account(), v1(), "k"))
+                .isInstanceOf(IllegalStateException.class);
+
+        // Both test and live stored: live checkout uses the live price id
+        var both = v1().withStripe(StripeMode.LIVE, "fastbite_plan_restaurant", "price_live_restaurant");
+        try (var prices = mockStatic(Price.class); var sessions = mockStatic(Session.class)) {
+            var livePrice = price();
+            livePrice.setId("price_live_restaurant");
+            prices.when(() -> Price.retrieve(eq("price_live_restaurant"), any(RequestOptions.class))).thenReturn(livePrice);
+            sessions.when(() -> Session.create(any(SessionCreateParams.class), any(RequestOptions.class))).thenAnswer(call -> {
+                SessionCreateParams params = call.getArgument(0);
+                assertThat(params.getLineItems().getFirst().getPrice()).isEqualTo("price_live_restaurant");
+                var session = new Session(); session.setId("cs_live"); session.setUrl("https://checkout.stripe.com/live");
+                session.setExpiresAt(params.getExpiresAt());
+                return session;
+            });
+            assertThat(liveGateway.createCheckout(account(), both, "live-attempt").id()).isEqualTo("cs_live");
         }
     }
 }
