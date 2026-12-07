@@ -330,13 +330,6 @@ export async function ensureVerifactuAuthorized(
       signForm.locator('button[type="submit"]').click(),
     ]);
     if (cfg.target === 'local') {
-      const cur = new URL(page.url());
-      const mockOrigin = new URL(cfg.digitalSignMockUrl);
-      if (cur.pathname.startsWith('/_mock/sign/') && cur.origin !== mockOrigin.origin) {
-        await page.goto(`${mockOrigin.origin}${cur.pathname}${cur.search}`, {
-          waitUntil: 'domcontentloaded',
-        });
-      }
       const mockBtn = page.locator('#mock-sign-btn');
       await expect(mockBtn).toBeVisible({ timeout: 20_000 });
       await Promise.all([

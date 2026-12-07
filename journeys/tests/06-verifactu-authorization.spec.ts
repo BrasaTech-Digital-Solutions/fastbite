@@ -50,15 +50,6 @@ test.describe('Chapter 06: VERI*FACTU authorisation (Digital Sign) and trial sta
           ]);
 
           if (cfg.target === 'local') {
-            // When running an isolated compose stack on a custom mock port (e.g. 8599 instead of 8099),
-            // rewrite the mock signing URL's origin to cfg.digitalSignMockUrl before clicking sign.
-            const cur = new URL(page.url());
-            const mockOrigin = new URL(cfg.digitalSignMockUrl);
-            if (cur.pathname.startsWith('/_mock/sign/') && cur.origin !== mockOrigin.origin) {
-              await page.goto(`${mockOrigin.origin}${cur.pathname}${cur.search}`, {
-                waitUntil: 'domcontentloaded',
-              });
-            }
             const mockSignBtn = page.locator('#mock-sign-btn');
             await expect(mockSignBtn).toBeVisible({ timeout: 20_000 });
             await Promise.all([

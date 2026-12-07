@@ -174,9 +174,16 @@ test.describe('Chapter 07: Operate in production (guest, kitchen, counter, invoi
       );
 
       await j.step(
-        'Mostrador: activa Efectivo y Tarjeta en producción y realiza ventas rápidas (tickets simplificados)',
+        'Activa Efectivo y Tarjeta en Pagos',
         async () => {
           await ensureCounterPaymentModesEnabled(page, cfg.prodUrl, st.tenantId);
+        },
+        { requireRehearsalSafe: true },
+      );
+
+      await j.step(
+        'Mostrador: realiza ventas rápidas (tickets simplificados)',
+        async () => {
           await page.goto(`${cfg.prodUrl}/${st.tenantId}/counter`, { waitUntil: 'domcontentloaded' });
           // Sale 1: Cash simplified ticket (will be cancelled in Tickets)
           await addFirstCounterProduct(page);
