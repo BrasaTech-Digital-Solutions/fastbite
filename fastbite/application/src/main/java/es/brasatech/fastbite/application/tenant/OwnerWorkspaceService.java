@@ -4,6 +4,7 @@ import es.brasatech.fastbite.application.fiscal.FiscalIssuerPort;
 import es.brasatech.fastbite.application.fiscal.FiscalProfileService;
 import es.brasatech.fastbite.application.fiscal.FiscalTicketRepository;
 import es.brasatech.fastbite.application.office.ProductService;
+import es.brasatech.fastbite.application.payment.PaymentService;
 import es.brasatech.fastbite.application.platform.PlatformEnvironment;
 import es.brasatech.fastbite.application.settings.RestaurantSettingsService;
 import es.brasatech.fastbite.application.verifactu.VerifactuAuthorizationService;
@@ -11,6 +12,7 @@ import es.brasatech.fastbite.application.verifactu.VerifactuNotificationService;
 import es.brasatech.fastbite.application.verifactu.VerifactuService;
 import es.brasatech.fastbite.domain.fiscal.FiscalProfile;
 import es.brasatech.fastbite.domain.fiscal.SpanishTaxId;
+import es.brasatech.fastbite.domain.payment.PaymentConfig;
 import es.brasatech.fastbite.domain.settings.RestaurantSettings;
 import es.brasatech.fastbite.domain.tenant.SetupProgress;
 import es.brasatech.fastbite.domain.tenant.TenantContext;
@@ -55,6 +57,7 @@ public class OwnerWorkspaceService {
     private final VerifactuAuthorizationService verifactuAuthorizations;
     private final SubscriptionService subscriptions;
     private final VerifactuNotificationService verifactuNotifications;
+    private final PaymentService paymentService;
 
     public OwnerWorkspaceService(TenantLocationService locations, OwnerWorkspacePort progress, ProductService products, RestaurantSettingsService settings,
             FiscalProfileService fiscalProfiles, FiscalTicketRepository tickets, VerifactuService verifactu,
@@ -62,7 +65,7 @@ public class OwnerWorkspaceService {
             OrderService orders, UserService users,
             TableService tables, TableSignatureUtil tableSignatures) {
         this(locations, progress, products, settings, fiscalProfiles, tickets, verifactu, fiscalIssuers,
-                environment, clock, orders, users, tables, tableSignatures, null, null, null);
+                environment, clock, orders, users, tables, tableSignatures, null, null, null, null);
     }
 
     public OwnerWorkspaceService(TenantLocationService locations, OwnerWorkspacePort progress, ProductService products, RestaurantSettingsService settings,
@@ -73,7 +76,19 @@ public class OwnerWorkspaceService {
             VerifactuAuthorizationService verifactuAuthorizations,
             SubscriptionService subscriptions) {
         this(locations, progress, products, settings, fiscalProfiles, tickets, verifactu, fiscalIssuers,
-                environment, clock, orders, users, tables, tableSignatures, verifactuAuthorizations, subscriptions, null);
+                environment, clock, orders, users, tables, tableSignatures, verifactuAuthorizations, subscriptions, null, null);
+    }
+
+    public OwnerWorkspaceService(TenantLocationService locations, OwnerWorkspacePort progress, ProductService products, RestaurantSettingsService settings,
+            FiscalProfileService fiscalProfiles, FiscalTicketRepository tickets, VerifactuService verifactu,
+            FiscalIssuerPort fiscalIssuers, PlatformEnvironment environment, Clock clock,
+            OrderService orders, UserService users,
+            TableService tables, TableSignatureUtil tableSignatures,
+            VerifactuAuthorizationService verifactuAuthorizations,
+            SubscriptionService subscriptions,
+            VerifactuNotificationService verifactuNotifications) {
+        this(locations, progress, products, settings, fiscalProfiles, tickets, verifactu, fiscalIssuers,
+                environment, clock, orders, users, tables, tableSignatures, verifactuAuthorizations, subscriptions, verifactuNotifications, null);
     }
 
     @Autowired
@@ -84,7 +99,8 @@ public class OwnerWorkspaceService {
             TableService tables, TableSignatureUtil tableSignatures,
             @Autowired(required = false) VerifactuAuthorizationService verifactuAuthorizations,
             @Autowired(required = false) SubscriptionService subscriptions,
-            @Autowired(required = false) VerifactuNotificationService verifactuNotifications) {
+            @Autowired(required = false) VerifactuNotificationService verifactuNotifications,
+            @Autowired(required = false) PaymentService paymentService) {
         this.locations = Objects.requireNonNull(locations, "locations");
         this.progress = Objects.requireNonNull(progress, "progress");
         this.products = Objects.requireNonNull(products, "products");
@@ -102,6 +118,7 @@ public class OwnerWorkspaceService {
         this.verifactuAuthorizations = verifactuAuthorizations;
         this.subscriptions = subscriptions;
         this.verifactuNotifications = verifactuNotifications;
+        this.paymentService = paymentService;
     }
 
     public void requireOwner(String owner, String tenant) {
@@ -134,8 +151,10 @@ public class OwnerWorkspaceService {
             boolean verifactuCollaborationActive = !environment.sandbox()
                     && verifactuAuthorizations != null
                     && verifactuAuthorizations.isCollaborationActive();
+            boolean counterPaymentMethodActive = !environment.sandbox() && hasActiveCounterPaymentMethod();
             Summary summary = new Summary(updated, productCount, serviceSettings, fiscal, firstTable,
-                    hasStaff, chargesEnabled, environment.sandbox(), verifactuAuthorized, verifactuCollaborationActive);
+                    hasStaff, chargesEnabled, environment.sandbox(), verifactuAuthorized, verifactuCollaborationActive,
+                    counterPaymentMethodActive);
             boolean trialStartedNow = false;
             if (!environment.sandbox() && !updated.opened() && summary.ready()) {
                 progress.update(tenant, p -> p.withOpening(p.workAlone(), true));
@@ -149,7 +168,8 @@ public class OwnerWorkspaceService {
                     subscriptions.startTrialIfNeeded(tenant, fiscal.taxId(), clock.instant());
                 }
                 summary = new Summary(updated, productCount, serviceSettings, fiscal, firstTable,
-                        hasStaff, chargesEnabled, false, verifactuAuthorized, verifactuCollaborationActive);
+                        hasStaff, chargesEnabled, false, verifactuAuthorized, verifactuCollaborationActive,
+                        counterPaymentMethodActive);
             }
             if (!environment.sandbox() && updated.opened() && subscriptions != null
                     && subscriptions.isTrialNotStarted(tenant)) {
@@ -438,6 +458,16 @@ public class OwnerWorkspaceService {
                 fiscalIssuers.findPriorUsageByOwner(owner, parsed.value(), tenant));
     }
 
+    private boolean hasActiveCounterPaymentMethod() {
+        if (paymentService == null) {
+            return false;
+        }
+        return paymentService.findAllConfigs().stream()
+                .filter(PaymentConfig::active)
+                .anyMatch(cfg -> cfg.activeModes() != null
+                        && cfg.activeModes().stream().anyMatch(m -> m != null && !m.isBlank()));
+    }
+
     private <T> T inTenant(String tenant,Supplier<T> work) {
         String before=TenantContext.getCurrentTenant();
         try { TenantContext.setCurrentTenant(tenant); return work.get(); }
@@ -446,33 +476,45 @@ public class OwnerWorkspaceService {
     public record PracticeTable(String id, String name, String url) {}
     public record Summary(SetupProgress progress, int products, RestaurantSettings settings, FiscalProfile fiscal,
             PracticeTable firstTable, boolean hasStaff, boolean chargesEnabled, boolean sandbox,
-            boolean verifactuAuthorized, boolean verifactuCollaborationActive) {
+            boolean verifactuAuthorized, boolean verifactuCollaborationActive,
+            boolean counterPaymentMethodActive) {
+        public Summary(SetupProgress progress, int products, RestaurantSettings settings, FiscalProfile fiscal,
+                PracticeTable firstTable, boolean hasStaff, boolean chargesEnabled, boolean sandbox,
+                boolean verifactuAuthorized, boolean verifactuCollaborationActive) {
+            this(progress, products, settings, fiscal, firstTable, hasStaff, chargesEnabled, sandbox,
+                    verifactuAuthorized, verifactuCollaborationActive, false);
+        }
         public Summary(SetupProgress progress, int products, RestaurantSettings settings, FiscalProfile fiscal,
                 PracticeTable firstTable, boolean hasStaff, boolean chargesEnabled, boolean sandbox) {
-            this(progress, products, settings, fiscal, firstTable, hasStaff, chargesEnabled, sandbox, false, false);
+            this(progress, products, settings, fiscal, firstTable, hasStaff, chargesEnabled, sandbox, false, false, false);
         }
         public Summary(SetupProgress progress, int products, RestaurantSettings settings, FiscalProfile fiscal) {
-            this(progress, products, settings, fiscal, null, false, false, false, false, false);
+            this(progress, products, settings, fiscal, null, false, false, false, false, false, false);
         }
         public boolean menuDone() { return products > 0; }
         public boolean fiscalDone() { return fiscal.complete(); }
         public boolean verifactuRequired() { return !sandbox; }
         public boolean verifactuDone() { return sandbox || (fiscalDone() && verifactuAuthorized && verifactuCollaborationActive); }
         public boolean serviceDone() { return progress.serviceReviewed(); }
+        public boolean counterPaymentMethodRequired() { return !sandbox; }
+        public boolean counterPaymentMethodDone() { return !counterPaymentMethodRequired() || counterPaymentMethodActive; }
         public boolean paymentsRequired() { return settings.takeaway(); }
         public boolean paymentsDone() { return !paymentsRequired() || chargesEnabled; }
         public boolean teamDone() { return hasStaff || progress.workAlone(); }
         public boolean previewDone() { return progress.previewReviewed(); }
         public int completed() { return (menuDone()?1:0)+(fiscalDone()?1:0)
                 +(verifactuRequired() && verifactuDone()?1:0)
-                +(serviceDone()?1:0)+(paymentsRequired() && chargesEnabled?1:0)+(teamDone()?1:0)+(previewDone()?1:0); }
-        public int steps() { return (paymentsRequired()?6:5)+(verifactuRequired()?1:0); }
+                +(serviceDone()?1:0)
+                +(counterPaymentMethodRequired() && counterPaymentMethodDone()?1:0)
+                +(paymentsRequired() && chargesEnabled?1:0)+(teamDone()?1:0)+(previewDone()?1:0); }
+        public int steps() { return (paymentsRequired()?6:5)+(verifactuRequired()?1:0)+(counterPaymentMethodRequired()?1:0); }
         public boolean ready() { return completed()==steps(); }
         public String nextStep() {
             if (!menuDone()) return "menu";
             if (!fiscalDone()) return "fiscal";
             if (verifactuRequired() && !verifactuDone()) return "verifactu";
             if (!serviceDone()) return "service";
+            if (counterPaymentMethodRequired() && !counterPaymentMethodDone()) return "counter-payments";
             if (!paymentsDone()) return "payments";
             if (!teamDone()) return "team";
             if (!previewDone()) return "preview";

@@ -939,4 +939,48 @@ class OwnerVerifactuOpeningControllerTest {
                     .andExpect(redirectedUrl("/owner/console?location=" + TENANT));
         }
     }
+
+    @Test
+    void openingChecklistShowsCounterPaymentMethodStepInEsEnPtAndMarksDoneWhenActive() throws Exception {
+        var progress = new SetupProgress(true, true, true, false).withOpening(true, false);
+        var dineOnly = new RestaurantSettings(true, false, 0, 0, false);
+
+        // Incomplete counter payment step -> pending & next-step link points to /{tenant}/backoffice?section=payment
+        when(workspace.summary(OWNER, TENANT)).thenReturn(new OwnerWorkspaceService.Summary(
+                progress, 5, dineOnly, COMPLETE, null, true, false, false, true, true, false));
+
+        String esHtml = mockMvc.perform(get("/owner/console?view=today&location=" + TENANT)
+                        .locale(Locale.forLanguageTag("es")).with(user(ownerPrincipal())))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        assertThat(esHtml)
+                .contains("id=\"opening-step-counter-payments\"")
+                .contains("Activa al menos un método de pago (Gestión → Pagos)")
+                .contains("href=\"/" + TENANT + "/backoffice?section=payment\"")
+                .contains("id=\"opening-next-action\" href=\"/" + TENANT + "/backoffice?section=payment\"");
+
+        String enHtml = mockMvc.perform(get("/owner/console?view=today&location=" + TENANT)
+                        .locale(Locale.ENGLISH).with(user(ownerPrincipal())))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        assertThat(enHtml)
+                .contains("id=\"opening-step-counter-payments\"")
+                .contains("Enable at least one payment method (Management → Payments)")
+                .contains("href=\"/" + TENANT + "/backoffice?section=payment\"");
+
+        String ptHtml = mockMvc.perform(get("/owner/console?view=today&location=" + TENANT)
+                        .locale(Locale.forLanguageTag("pt")).with(user(ownerPrincipal())))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        assertThat(ptHtml)
+                .contains("id=\"opening-step-counter-payments\"")
+                .contains("Ativa pelo menos um método de pagamento (Gestão → Pagamentos)")
+                .contains("href=\"/" + TENANT + "/backoffice?section=payment\"");
+
+        // Complete counter payment step -> checkmark done
+        when(workspace.summary(OWNER, TENANT)).thenReturn(new OwnerWorkspaceService.Summary(
+                progress, 5, dineOnly, COMPLETE, null, true, false, false, true, true, true));
+        String doneHtml = mockMvc.perform(get("/owner/console?view=today&location=" + TENANT)
+                        .locale(Locale.forLanguageTag("es")).with(user(ownerPrincipal())))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        assertThat(doneHtml)
+                .contains("id=\"opening-step-counter-payments\"><span class=\"step-number done\">✓</span>");
+    }
 }

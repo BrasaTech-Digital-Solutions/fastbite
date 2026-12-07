@@ -1148,6 +1148,24 @@ OPEN_PREV_CODE=$(curl -s -o /dev/null -w '%{http_code}' -b "$J" -c "$J" \
   "$P/owner/workspace/$T/setup")
 record "${OPEN_PREV_CODE:-000}" 302 "POST $P/owner/workspace/$T/setup (complete preview opening step)"
 
+# J82: Without an active counter payment mode, production must remain closed and show the Pagos checklist step
+PROD_BEFORE_PAY=$(curl -s -H 'Accept-Language: es' -b "$J" -c "$J" "$P/owner/console?location=$T")
+PROD_OPENED_BEFORE_PAY=$($DC exec -T postgres psql -U fastbite -d fastbite_production -tAc "select opened from public.owner_onboarding where tenant_id='$T'" 2>/dev/null | tr -d '\r')
+if [ "$PROD_OPENED_BEFORE_PAY" = "f" ] && grep -qF -- "/$T/backoffice?section=payment" <<<"$PROD_BEFORE_PAY"; then
+  record_match 1 "J82: production location $T stays closed until a counter payment method is enabled"
+else
+  record_match 0 "J82: production location $T stays closed until a counter payment method is enabled (opened=${PROD_OPENED_BEFORE_PAY:-empty})"
+fi
+
+# Enable CASH and CARD counter payment modes in production BackOffice
+OPEN_PAY_CODE=$(curl -s -o /dev/null -w '%{http_code}' -b "$J" -c "$J" \
+  -H "Content-Type: application/json" \
+  -H "Referer: $P/$T/backoffice" \
+  -H "X-CSRF-TOKEN: $VF_CSRF" \
+  -d '{"id":"default","activeModes":["CASH","CARD"],"moneyDenominations":[],"active":true}' \
+  "$P/api/backoffice/payment")
+record "${OPEN_PAY_CODE:-000}" 200 "POST $P/api/backoffice/payment (enable CASH and CARD counter payment modes)"
+
 curl -s -o /dev/null -b "$J" -c "$J" "$P/owner/console?location=$T"
 PROD_OPENED_DB=$($DC exec -T postgres psql -U fastbite -d fastbite_production -tAc "select opened from public.owner_onboarding where tenant_id='$T'" 2>/dev/null | tr -d '\r')
 PROD_TRIAL_DB=$($DC exec -T postgres psql -U fastbite -d fastbite_production -tAc "select count(*) from public.tenant_billing where tenant_id='$T' and trial_started_at is not null" 2>/dev/null | tr -d '\r')

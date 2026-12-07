@@ -338,5 +338,6 @@ export async function ensureVerifactuAuthorized(
       ]);
     }
   }
+  await ensureCounterPaymentModesEnabled(page, cfg.prodUrl, st.tenantId);
   return updateShowcaseState(cfg, showcaseId, { verifactuAuthorized: true });
 }

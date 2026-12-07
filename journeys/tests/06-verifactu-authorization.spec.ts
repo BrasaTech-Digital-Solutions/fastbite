@@ -1,7 +1,12 @@
 import { expect, test } from '@playwright/test';
 import { getConfig, type TargetName } from '../src/config.js';
 import { loadShowcaseFixture } from '../src/fixtures.js';
-import { ensureWorkspaceAndFiscalReady, fillFiscalProfile, ownerLogin } from '../src/helpers.js';
+import {
+  ensureCounterPaymentModesEnabled,
+  ensureWorkspaceAndFiscalReady,
+  fillFiscalProfile,
+  ownerLogin,
+} from '../src/helpers.js';
 import { JourneyRecorder } from '../src/journey.js';
 import { updateShowcaseState } from '../src/state.js';
 
@@ -62,6 +67,14 @@ test.describe('Chapter 06: VERI*FACTU authorisation (Digital Sign) and trial sta
               'Completa la firma en la pantalla de Digital Sign hasta volver a FastBite y pulsa Resume.',
             );
           }
+        },
+        { requireRehearsalSafe: true },
+      );
+
+      await j.step(
+        'Activa Efectivo y Tarjeta en Pagos',
+        async () => {
+          await ensureCounterPaymentModesEnabled(page, cfg.prodUrl, st.tenantId);
         },
         { requireRehearsalSafe: true },
       );

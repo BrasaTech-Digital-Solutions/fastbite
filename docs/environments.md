@@ -11,7 +11,9 @@ FastBite runs as two environments with the same version:
 When a restaurant is ready, it is promoted: the owner brings in their sandbox setup in one click from
 production's Backup page (menu, settings, theme and business details; never orders, accounts or payment
 settings). Production previews the diff, saves an automatic pre-promotion snapshot, and offers a 7-day undo.
-Exporting and importing a **production bundle** ZIP manually remains available as a fallback.
+Exporting and importing a **production bundle** ZIP manually remains available as a fallback. Because payment
+settings are not promoted, a new production location's opening checklist requires enabling at least one counter
+payment method (Management → Payments) before the location opens.
 
 ## Linked or standalone
 

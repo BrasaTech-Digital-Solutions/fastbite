@@ -2,7 +2,6 @@ import { expect, test, type Page } from '@playwright/test';
 import { getConfig, type TargetName } from '../src/config.js';
 import { loadShowcaseFixture } from '../src/fixtures.js';
 import {
-  ensureCounterPaymentModesEnabled,
   ensureVerifactuAuthorized,
   ownerLogin,
 } from '../src/helpers.js';
@@ -169,14 +168,6 @@ test.describe('Chapter 07: Operate in production (guest, kitchen, counter, invoi
               await page.waitForTimeout(450);
             }
           }
-        },
-        { requireRehearsalSafe: true },
-      );
-
-      await j.step(
-        'Activa Efectivo y Tarjeta en Pagos',
-        async () => {
-          await ensureCounterPaymentModesEnabled(page, cfg.prodUrl, st.tenantId);
         },
         { requireRehearsalSafe: true },
       );

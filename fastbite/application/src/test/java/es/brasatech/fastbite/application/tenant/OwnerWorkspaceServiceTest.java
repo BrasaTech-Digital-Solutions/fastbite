@@ -62,7 +62,8 @@ class OwnerWorkspaceServiceTest {
         assertEquals(3,new OwnerWorkspaceService.Summary(checked,0,RestaurantSettings.DEFAULTS,COMPLETE).completed());
         assertFalse(new OwnerWorkspaceService.Summary(checked,0,RestaurantSettings.DEFAULTS,COMPLETE).ready());
         assertFalse(new OwnerWorkspaceService.Summary(checked.withOpening(true,false),1,RestaurantSettings.DEFAULTS,COMPLETE,null,false,true,false).ready());
-        assertTrue(new OwnerWorkspaceService.Summary(checked.withOpening(true,false),1,RestaurantSettings.DEFAULTS,COMPLETE,null,false,true,false,true,true).ready());
+        assertFalse(new OwnerWorkspaceService.Summary(checked.withOpening(true,false),1,RestaurantSettings.DEFAULTS,COMPLETE,null,false,true,false,true,true,false).ready());
+        assertTrue(new OwnerWorkspaceService.Summary(checked.withOpening(true,false),1,RestaurantSettings.DEFAULTS,COMPLETE,null,false,true,false,true,true,true).ready());
     }
     @Test void aLocationIsNotReadyUntilItsBusinessDetailsAreComplete(){
         var checked=new SetupProgress(true,true,true,false);
@@ -253,12 +254,15 @@ class OwnerWorkspaceServiceTest {
     @Test void openingRequiresVerifactuAuthorizationAndCollaborationSwitchAndStartsTrial() {
         var verifactuAuth = mock(VerifactuAuthorizationService.class);
         var subscriptions = mock(SubscriptionService.class);
+        var paymentService = mock(es.brasatech.fastbite.application.payment.PaymentService.class);
+        when(paymentService.findAllConfigs()).thenReturn(java.util.List.of(
+                new es.brasatech.fastbite.domain.payment.PaymentConfig("default", java.util.List.of("CASH"), java.util.List.of(), true)));
         Instant now = Instant.parse("2026-11-20T12:00:00Z");
         var production = new OwnerWorkspaceService(locations, port, products, settings, fiscal, tickets,
                 mock(es.brasatech.fastbite.application.verifactu.VerifactuService.class),
                 issuers, new es.brasatech.fastbite.application.platform.PlatformEnvironment("production"),
                 Clock.fixed(now, ZoneOffset.UTC), orders, users, tables, tableSignatures,
-                verifactuAuth, subscriptions);
+                verifactuAuth, subscriptions, null, paymentService);
         when(locations.isOwnerOf("owner", "cafe")).thenReturn(true);
         when(settings.get()).thenReturn(new RestaurantSettings(true, false, 0, 0, false));
         when(fiscal.get()).thenReturn(COMPLETE);
@@ -342,18 +346,75 @@ class OwnerWorkspaceServiceTest {
         var progress = new SetupProgress(true,true,true,false);
         var dineOnly = new RestaurantSettings(true,false,0,0,false);
         var takeaway = new RestaurantSettings(true,true,0,0,false);
-        var dine = new OwnerWorkspaceService.Summary(progress,1,dineOnly,COMPLETE,null,true,false,false,true,true);
-        assertEquals(6,dine.steps());
+        var dine = new OwnerWorkspaceService.Summary(progress,1,dineOnly,COMPLETE,null,true,false,false,true,true,true);
+        assertEquals(7,dine.steps());
         assertTrue(dine.ready());
         assertEquals("",dine.nextStep());
-        assertEquals("menu",new OwnerWorkspaceService.Summary(progress,0,dineOnly,COMPLETE,null,true,false,false,true,true).nextStep());
-        assertEquals("fiscal",new OwnerWorkspaceService.Summary(progress,1,dineOnly,FiscalProfile.EMPTY,null,true,false,false,true,true).nextStep());
-        assertEquals("verifactu",new OwnerWorkspaceService.Summary(progress,1,dineOnly,COMPLETE,null,true,false,false,false,true).nextStep());
-        var awaitingStripe = new OwnerWorkspaceService.Summary(progress,1,takeaway,COMPLETE,null,true,false,false,true,true);
-        assertEquals(7,awaitingStripe.steps());
+        assertEquals("menu",new OwnerWorkspaceService.Summary(progress,0,dineOnly,COMPLETE,null,true,false,false,true,true,true).nextStep());
+        assertEquals("fiscal",new OwnerWorkspaceService.Summary(progress,1,dineOnly,FiscalProfile.EMPTY,null,true,false,false,true,true,true).nextStep());
+        assertEquals("verifactu",new OwnerWorkspaceService.Summary(progress,1,dineOnly,COMPLETE,null,true,false,false,false,true,true).nextStep());
+        assertEquals("counter-payments",new OwnerWorkspaceService.Summary(progress,1,dineOnly,COMPLETE,null,true,false,false,true,true,false).nextStep());
+        var awaitingStripe = new OwnerWorkspaceService.Summary(progress,1,takeaway,COMPLETE,null,true,false,false,true,true,true);
+        assertEquals(8,awaitingStripe.steps());
         assertFalse(awaitingStripe.ready());
         assertEquals("payments",awaitingStripe.nextStep());
-        assertTrue(new OwnerWorkspaceService.Summary(progress,1,takeaway,COMPLETE,null,true,true,false,true,true).ready());
+        assertTrue(new OwnerWorkspaceService.Summary(progress,1,takeaway,COMPLETE,null,true,true,false,true,true,true).ready());
+    }
+    @Test void openingRequiresActiveCounterPaymentMethodInProductionAndKeepsAlreadyOpenLocationsOpen() {
+        var verifactuAuth = mock(VerifactuAuthorizationService.class);
+        var subscriptions = mock(SubscriptionService.class);
+        var paymentService = mock(es.brasatech.fastbite.application.payment.PaymentService.class);
+        Instant now = Instant.parse("2026-12-07T12:00:00Z");
+        var production = new OwnerWorkspaceService(locations, port, products, settings, fiscal, tickets,
+                mock(es.brasatech.fastbite.application.verifactu.VerifactuService.class),
+                issuers, new es.brasatech.fastbite.application.platform.PlatformEnvironment("production"),
+                Clock.fixed(now, ZoneOffset.UTC), orders, users, tables, tableSignatures,
+                verifactuAuth, subscriptions, null, paymentService);
+        when(locations.isOwnerOf("owner", "cafe")).thenReturn(true);
+        when(settings.get()).thenReturn(new RestaurantSettings(true, false, 0, 0, false));
+        when(fiscal.get()).thenReturn(COMPLETE);
+        when(products.findAll()).thenReturn(java.util.List.of(mock(es.brasatech.fastbite.domain.product.ProductDto.class)));
+        when(verifactuAuth.hasValidAuthorization("12345678Z")).thenReturn(true);
+        when(verifactuAuth.isCollaborationActive()).thenReturn(true);
+        var holder = new java.util.concurrent.atomic.AtomicReference<>(new SetupProgress(true, true, true, false).withOpening(true, false));
+        when(port.read("cafe")).thenAnswer(i -> holder.get());
+        doAnswer(i -> {
+            java.util.function.UnaryOperator<SetupProgress> update = i.getArgument(1);
+            holder.set(update.apply(holder.get()));
+            return null;
+        }).when(port).update(eq("cafe"), any());
+
+        // No payment config yet -> blocked from opening
+        when(paymentService.findAllConfigs()).thenReturn(java.util.List.of());
+        var before = production.summary("owner", "cafe");
+        assertTrue(before.counterPaymentMethodRequired());
+        assertFalse(before.counterPaymentMethodDone());
+        assertFalse(before.ready());
+        assertEquals("counter-payments", before.nextStep());
+        assertFalse(before.opened());
+        verifyNoInteractions(subscriptions);
+
+        // Active config with empty modes -> still blocked
+        when(paymentService.findAllConfigs()).thenReturn(java.util.List.of(
+                new es.brasatech.fastbite.domain.payment.PaymentConfig("default", java.util.List.of(), java.util.List.of(), true)));
+        assertFalse(production.summary("owner", "cafe").opened());
+        verifyNoInteractions(subscriptions);
+
+        // Enable at least one active counter payment mode -> opens and starts trial
+        when(paymentService.findAllConfigs()).thenReturn(java.util.List.of(
+                new es.brasatech.fastbite.domain.payment.PaymentConfig("default", java.util.List.of("CASH"), java.util.List.of(), true)));
+        var opened = production.summary("owner", "cafe");
+        assertTrue(opened.counterPaymentMethodDone());
+        assertTrue(opened.ready());
+        assertTrue(opened.opened());
+        verify(subscriptions).startTrialIfNeeded("cafe", "12345678Z", now);
+
+        // Existing already-open location is NOT closed if active modes are later removed
+        when(paymentService.findAllConfigs()).thenReturn(java.util.List.of(
+                new es.brasatech.fastbite.domain.payment.PaymentConfig("default", java.util.List.of(), java.util.List.of(), true)));
+        var stillOpen = production.summary("owner", "cafe");
+        assertTrue(stillOpen.opened());
+        assertFalse(stillOpen.counterPaymentMethodDone());
     }
     @Test void readingWithStaffDoesNotClearWorkAloneOrWriteProgress() {
         var production = createService(new es.brasatech.fastbite.application.platform.PlatformEnvironment("production"), issuers);
