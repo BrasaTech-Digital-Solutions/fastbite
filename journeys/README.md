@@ -31,7 +31,14 @@ cp .env.example .env   # optional for local; required for rehearsal credentials
 2. **Stripe test mode guard (`src/safety.ts` -> `assertStripeTestMode`)**:
    - Refuses to continue if any live publishable key (`pk_live_*`) is detected or if a Stripe Checkout / Portal page lacks a `TEST MODE` / `cs_test_` / `pk_test_` marker.
    - Test card numbers come only from `journeys/.env` / environment variables and are never printed or committed.
-3. **Clear demo naming & automatic cleanup**:
+3. **No built-in passwords on non-local targets (`src/config.ts` -> `getConfig`)**:
+   - Built-in demo passwords (`FastBiteDemo2026!`, `StaffDemo2026!`, `AdminDemo2026!`) and default `demo-admin` apply to `local` targets (localhost URLs) **only**.
+   - On any non-local target (`rehearsal` or any non-localhost URL), if any of `FASTBITE_OWNER_PASSWORD`, `FASTBITE_STAFF_PASSWORD`, `FASTBITE_ADMIN_USERNAME`, or `FASTBITE_ADMIN_PASSWORD` is missing or blank, the suite throws `MissingCredentialsError` and stops **before the first request**, naming only the missing variable(s) (never any secret value).
+4. **No passwords in `state.json` or gallery; do not share raw `out/` from rehearsal runs**:
+   - `out/<run>/state.json` never writes owner, staff, or admin passwords — credentials are read from `config` at runtime.
+   - All password inputs are masked (`type="password"`) and step captions never interpolate passwords (and redact them defensively), so the gallery (`index.html` + `chapters/**/*.png` screenshots) does not expose clear-text passwords.
+   - **Important:** Playwright traces (`trace.zip`) and videos (`video.webm`) capture typed keystrokes and DOM snapshots. **Never share `out/<run>/` as-is from a `rehearsal` run** — only the gallery (`index.html` + PNGs, excluding `trace.zip` and `video.webm`) is the shareable part.
+5. **Clear demo naming & automatic cleanup**:
    - Showcases are created as **Demo Kebab** (`demokebab*`), **Demo Café** (`democafe*`), and **Demo Restaurante** (`demorest*`) under `demo-*` owner usernames.
    - Chapter 12 closes/deletes what the run created unless `--keep` (`FASTBITE_KEEP=1`) is passed.
 
@@ -111,11 +118,11 @@ See `.env.example` for the full template:
 | `FASTBITE_DIGITALSIGN_MOCK_PORT` | Local Digital Sign mock port (default: `8099`) |
 | `FASTBITE_SHOWCASE` | `all` (default) or comma-separated subset of `demo-kebab`, `demo-cafe`, `demo-restaurante` |
 | `FASTBITE_RUN_ID` | Alphanumeric suffix appended to slugs/usernames (auto-generated per run for idempotency) |
-| `FASTBITE_OWNER_PASSWORD` | Password used for demo owner accounts (min 10 chars) |
+| `FASTBITE_OWNER_PASSWORD` | Password used for demo owner accounts (min 10 chars; **required on non-local targets**) |
 | `FASTBITE_OWNER_EMAIL` | Real email address on `rehearsal` (supports `+tag` aliases) |
-| `FASTBITE_STAFF_PASSWORD` | Password used for demo staff accounts (min 10 chars) |
-| `FASTBITE_ADMIN_USERNAME` | Platform admin username (must be in server's `FASTBITE_PLATFORM_ADMINS`) |
-| `FASTBITE_ADMIN_PASSWORD` | Platform admin password |
+| `FASTBITE_STAFF_PASSWORD` | Password used for demo staff accounts (min 10 chars; **required on non-local targets**) |
+| `FASTBITE_ADMIN_USERNAME` | Platform admin username (must be in server's `FASTBITE_PLATFORM_ADMINS`; **required on non-local targets**) |
+| `FASTBITE_ADMIN_PASSWORD` | Platform admin password (**required on non-local targets**) |
 | `FASTBITE_ADMIN_EMAIL` | Platform admin email (for auto-signup on fresh local compose stack) |
 | `FASTBITE_STRIPE_TEST_CARD` | Optional Stripe test card number (test mode only) |
 | `FASTBITE_STRIPE_TEST_EXPIRY` | Optional Stripe test card expiry |

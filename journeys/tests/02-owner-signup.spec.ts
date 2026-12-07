@@ -26,7 +26,7 @@ test.describe('Chapter 02: Owner signup and email verification', () => {
       const st = await ensureOwnerSignedUpAndVerified(page, cfg, showcaseId, j);
 
       await j.step(`Inicia sesión como propietario de «${fixture.tradeName}» y entra al panel`, async () => {
-        await ownerLogin(page, cfg, st.username, st.password);
+        await ownerLogin(page, cfg, st.username, cfg.ownerPassword);
         await expect(page).toHaveURL(/\/owner\/console/, { timeout: 20_000 });
       });
 

@@ -32,7 +32,7 @@ test.describe('Chapter 12: Close location, delete & undo location, delete & undo
         await j.step(
           `Modo --keep activo: se conservan «${fixture.tradeName}» (${st.tenantId}) y el propietario ${st.username} para futuras demos`,
           async () => {
-            await ownerLogin(page, cfg, st.username, st.password);
+            await ownerLogin(page, cfg, st.username, cfg.ownerPassword);
             await page.goto(`${cfg.prodUrl}/owner/console?view=restaurants`, {
               waitUntil: 'domcontentloaded',
             });
@@ -46,7 +46,7 @@ test.describe('Chapter 12: Close location, delete & undo location, delete & undo
       await j.step(
         `Elimina el local secundario sin actividad fiscal (${st.extraLocationId}), deshace el borrado y vuelve a eliminarlo`,
         async () => {
-          await ownerLogin(page, cfg, st.username, st.password);
+          await ownerLogin(page, cfg, st.username, cfg.ownerPassword);
           await page.goto(
             `${cfg.prodUrl}/owner/console?view=location-config&section=general&location=${encodeURIComponent(st.extraLocationId)}`,
             { waitUntil: 'domcontentloaded' },

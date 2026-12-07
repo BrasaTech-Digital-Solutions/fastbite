@@ -1,9 +1,31 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isLocalUrl } from './safety.js';
 
 export type TargetName = 'local' | 'rehearsal';
 export type ShowcaseId = 'demo-kebab' | 'demo-cafe' | 'demo-restaurante';
+
+export const REQUIRED_NON_LOCAL_CREDENTIAL_VARS = [
+  'FASTBITE_OWNER_PASSWORD',
+  'FASTBITE_STAFF_PASSWORD',
+  'FASTBITE_ADMIN_USERNAME',
+  'FASTBITE_ADMIN_PASSWORD',
+] as const;
+
+export class MissingCredentialsError extends Error {
+  readonly missingVars: readonly string[];
+
+  constructor(missingVars: string[], targetLabel: string) {
+    super(
+      `SAFETY STOP: Missing required credentials for non-local target (${targetLabel}): ${missingVars.join(', ')}. ` +
+        `Built-in default passwords are only allowed on local targets. ` +
+        `Set ${missingVars.join(', ')} in journeys/.env or the environment before running.`,
+    );
+    this.name = 'MissingCredentialsError';
+    this.missingVars = missingVars;
+  }
+}
 
 export const ALL_SHOWCASES: readonly ShowcaseId[] = [
   'demo-kebab',
@@ -92,8 +114,8 @@ export function resolveShowcases(raw?: string): ShowcaseId[] {
 
 export function getConfig(targetOverride?: TargetName): JourneyConfig {
   loadDotEnv();
-  const rawTarget = (targetOverride ?? process.env.FASTBITE_TARGET ?? 'local').toLowerCase();
-  const target: TargetName = rawTarget === 'rehearsal' ? 'rehearsal' : 'local';
+  const rawTarget = (targetOverride ?? process.env.FASTBITE_TARGET ?? 'local').trim().toLowerCase();
+  const target: TargetName = rawTarget === 'local' ? 'local' : 'rehearsal';
 
   const defaultProd =
     target === 'rehearsal'
@@ -105,6 +127,28 @@ export function getConfig(targetOverride?: TargetName): JourneyConfig {
       : `http://sandbox.fastbite.localhost:${process.env.FASTBITE_PROXY_PORT || '8088'}`;
   const defaultMailpit = `http://127.0.0.1:${process.env.FASTBITE_MAIL_UI_PORT || '8027'}`;
   const defaultDsMock = `http://127.0.0.1:${process.env.FASTBITE_DIGITALSIGN_MOCK_PORT || '8099'}`;
+
+  const prodUrl = stripTrailingSlash(process.env.FASTBITE_PROD_URL || defaultProd);
+  const sandboxUrl = stripTrailingSlash(process.env.FASTBITE_SANDBOX_URL || defaultSandbox);
+
+  const isStrictlyLocal = rawTarget === 'local' && isLocalUrl(prodUrl) && isLocalUrl(sandboxUrl);
+
+  const envVal = (name: string): string => (process.env[name] ?? '').trim();
+  const rawOwnerPassword = envVal('FASTBITE_OWNER_PASSWORD');
+  const rawStaffPassword = envVal('FASTBITE_STAFF_PASSWORD');
+  const rawAdminUsername = envVal('FASTBITE_ADMIN_USERNAME');
+  const rawAdminPassword = envVal('FASTBITE_ADMIN_PASSWORD');
+
+  if (!isStrictlyLocal) {
+    const missing: string[] = [];
+    if (!rawOwnerPassword) missing.push('FASTBITE_OWNER_PASSWORD');
+    if (!rawStaffPassword) missing.push('FASTBITE_STAFF_PASSWORD');
+    if (!rawAdminUsername) missing.push('FASTBITE_ADMIN_USERNAME');
+    if (!rawAdminPassword) missing.push('FASTBITE_ADMIN_PASSWORD');
+    if (missing.length > 0) {
+      throw new MissingCredentialsError(missing, rawTarget === 'local' ? prodUrl : rawTarget);
+    }
+  }
 
   const runId = (process.env.FASTBITE_RUN_ID || 'local1').replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
   const timestamp = process.env.FASTBITE_RUN_STAMP || `${target}-${runId}`;
@@ -119,8 +163,8 @@ export function getConfig(targetOverride?: TargetName): JourneyConfig {
 
   return {
     target,
-    prodUrl: stripTrailingSlash(process.env.FASTBITE_PROD_URL || defaultProd),
-    sandboxUrl: stripTrailingSlash(process.env.FASTBITE_SANDBOX_URL || defaultSandbox),
+    prodUrl,
+    sandboxUrl,
     mailpitUrl: stripTrailingSlash(process.env.FASTBITE_MAILPIT_URL || defaultMailpit),
     digitalSignMockUrl: stripTrailingSlash(process.env.FASTBITE_DIGITALSIGN_MOCK_URL || defaultDsMock),
     showcases: resolveShowcases(),
@@ -130,11 +174,11 @@ export function getConfig(targetOverride?: TargetName): JourneyConfig {
     record,
     keep,
     slowMo,
-    ownerPassword: process.env.FASTBITE_OWNER_PASSWORD || 'FastBiteDemo2026!',
+    ownerPassword: isStrictlyLocal ? rawOwnerPassword || 'FastBiteDemo2026!' : rawOwnerPassword,
     ownerEmailTemplate: process.env.FASTBITE_OWNER_EMAIL || '',
-    staffPassword: process.env.FASTBITE_STAFF_PASSWORD || 'StaffDemo2026!',
-    adminUsername: process.env.FASTBITE_ADMIN_USERNAME || 'demo-admin',
-    adminPassword: process.env.FASTBITE_ADMIN_PASSWORD || 'AdminDemo2026!',
+    staffPassword: isStrictlyLocal ? rawStaffPassword || 'StaffDemo2026!' : rawStaffPassword,
+    adminUsername: isStrictlyLocal ? rawAdminUsername || 'demo-admin' : rawAdminUsername,
+    adminPassword: isStrictlyLocal ? rawAdminPassword || 'AdminDemo2026!' : rawAdminPassword,
     adminEmail: process.env.FASTBITE_ADMIN_EMAIL || 'demo-admin@demo.fastbite.local',
     stripeTestCard: process.env.FASTBITE_STRIPE_TEST_CARD || '',
     stripeTestExpiry: process.env.FASTBITE_STRIPE_TEST_EXPIRY || '',

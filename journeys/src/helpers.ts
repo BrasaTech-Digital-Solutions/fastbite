@@ -94,7 +94,7 @@ export async function ensureOwnerSignedUpAndVerified(
     await page.fill('#fullName', `Propietario ${fixture.tradeName}`);
     await page.fill('#email', st.email);
     await page.fill('#username', st.username);
-    await page.fill('#password', st.password);
+    await page.fill('#password', cfg.ownerPassword);
     await page.locator('input[name="acceptTerms"]').check();
     const marketingBox = page.locator('input[name="marketing"]');
     if ((await marketingBox.count()) > 0) {
@@ -253,7 +253,7 @@ export async function ensureWorkspaceAndFiscalReady(
   const st = await ensureOwnerSignedUpAndVerified(page, cfg, showcaseId);
   if (st.workspaceConfigured) return st;
   const fixture = loadShowcaseFixture(showcaseId);
-  await ownerLogin(page, cfg, st.username, st.password);
+  await ownerLogin(page, cfg, st.username, cfg.ownerPassword);
   await fillFiscalProfile(page, cfg, st.tenantId, fixture, st.nif);
   return updateShowcaseState(cfg, showcaseId, { workspaceConfigured: true });
 }
@@ -319,7 +319,7 @@ export async function ensureVerifactuAuthorized(
 ): Promise<ShowcaseRuntimeState> {
   const st = await ensureWorkspaceAndFiscalReady(page, cfg, showcaseId);
   if (st.verifactuAuthorized) return st;
-  await ownerLogin(page, cfg, st.username, st.password);
+  await ownerLogin(page, cfg, st.username, cfg.ownerPassword);
   await page.goto(`${cfg.prodUrl}/owner/console?view=tickets&location=${encodeURIComponent(st.tenantId)}`, {
     waitUntil: 'domcontentloaded',
   });

@@ -26,7 +26,7 @@ test.describe('Chapter 06: VERI*FACTU authorisation (Digital Sign) and trial sta
       );
 
       await j.step('Abre «Tickets y VERI*FACTU» del local en producción y verifica los datos fiscales', async () => {
-        await ownerLogin(page, cfg, st.username, st.password);
+        await ownerLogin(page, cfg, st.username, cfg.ownerPassword);
         await page.goto(
           `${cfg.prodUrl}/owner/console?view=tickets&location=${encodeURIComponent(st.tenantId)}`,
           { waitUntil: 'domcontentloaded' },

@@ -9,7 +9,6 @@ export interface ShowcaseRuntimeState {
   tradeName: string;
   username: string;
   email: string;
-  password: string;
   tenantId: string;
   extraLocationId: string;
   nif: string;
@@ -62,7 +61,6 @@ export function loadOrInitState(cfg: JourneyConfig): RunState {
       tradeName: def.tradeName,
       username,
       email: showcaseEmail(cfg, username),
-      password: cfg.ownerPassword,
       tenantId,
       extraLocationId,
       nif: generateValidSpanishNif(`${id}-${cfg.runId}`),
@@ -90,7 +88,17 @@ export function loadOrInitState(cfg: JourneyConfig): RunState {
 export function saveState(cfg: JourneyConfig, state: RunState): void {
   const file = stateFilePath(cfg);
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, JSON.stringify(state, null, 2), 'utf8');
+  const sanitizedShowcases: Record<string, ShowcaseRuntimeState> = {};
+  for (const [key, entry] of Object.entries(state.showcases)) {
+    const copy = { ...entry } as ShowcaseRuntimeState & { password?: unknown };
+    delete copy.password;
+    sanitizedShowcases[key] = copy;
+  }
+  const sanitized: RunState = {
+    ...state,
+    showcases: sanitizedShowcases,
+  };
+  fs.writeFileSync(file, JSON.stringify(sanitized, null, 2), 'utf8');
 }
 
 export function getShowcaseState(cfg: JourneyConfig, showcaseId: ShowcaseId): ShowcaseRuntimeState {

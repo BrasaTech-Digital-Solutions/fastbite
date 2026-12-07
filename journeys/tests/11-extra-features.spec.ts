@@ -25,7 +25,7 @@ test.describe('Chapter 11: Extra features (QR printable sheet, allergens, day re
       );
 
       await j.step('Abre la hoja imprimible de códigos QR de mesa', async () => {
-        await ownerLogin(page, cfg, st.username, st.password);
+        await ownerLogin(page, cfg, st.username, cfg.ownerPassword);
         await page.goto(`${cfg.prodUrl}/${st.tenantId}/backoffice/tables/qr-codes`, {
           waitUntil: 'domcontentloaded',
         });

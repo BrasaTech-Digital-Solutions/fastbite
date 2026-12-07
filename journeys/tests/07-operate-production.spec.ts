@@ -90,7 +90,7 @@ test.describe('Chapter 07: Operate in production (guest, kitchen, counter, invoi
       let tableQrUrl = '';
 
       await j.step('Inicia sesión y obtiene el código QR de mesa en producción', async () => {
-        await ownerLogin(page, cfg, st.username, st.password);
+        await ownerLogin(page, cfg, st.username, cfg.ownerPassword);
         await page.goto(`${cfg.prodUrl}/${st.tenantId}/backoffice/tables/qr-codes`, {
           waitUntil: 'domcontentloaded',
         });

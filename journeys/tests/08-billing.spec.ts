@@ -26,7 +26,7 @@ test.describe('Chapter 08: Billing, trial, plan change, and Stripe test subscrip
       );
 
       await j.step('Abre la vista general de «Facturación» en el espacio del propietario', async () => {
-        await ownerLogin(page, cfg, st.username, st.password);
+        await ownerLogin(page, cfg, st.username, cfg.ownerPassword);
         await page.goto(`${cfg.prodUrl}/owner/console?view=billing`, { waitUntil: 'domcontentloaded' });
         await expect(page.locator(`a[href*="/owner/billing/${st.tenantId}"]`).first()).toBeVisible({
           timeout: 15_000,

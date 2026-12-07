@@ -35,6 +35,16 @@ export class JourneyRecorder {
     this.chapterDir = path.join(cfg.outDir, 'chapters', folderName);
   }
 
+  private redactSecrets(text: string): string {
+    let result = text;
+    for (const secret of [this.cfg.ownerPassword, this.cfg.staffPassword, this.cfg.adminPassword]) {
+      if (secret && secret.length > 0 && result.includes(secret)) {
+        result = result.split(secret).join('[REDACTED]');
+      }
+    }
+    return result;
+  }
+
   /**
    * Executes one tutorial step with a Spanish caption.
    * - In `--teach` mode, renders a floating Spanish caption banner on the page.
@@ -48,19 +58,20 @@ export class JourneyRecorder {
   ): Promise<T> {
     this.stepCounter += 1;
     const stepIdx = this.stepCounter;
+    const safeCaption = this.redactSecrets(captionEs);
 
     if (opts.requireRehearsalSafe) {
-      await assertRehearsalSafe(this.page, this.cfg.target, captionEs);
+      await assertRehearsalSafe(this.page, this.cfg.target, safeCaption);
     }
 
     if (this.cfg.teach) {
-      await this.showCaptionOverlay(stepIdx, captionEs).catch(() => undefined);
+      await this.showCaptionOverlay(stepIdx, safeCaption).catch(() => undefined);
     }
 
     const result = await action();
 
     if (this.cfg.teach) {
-      await this.showCaptionOverlay(stepIdx, captionEs).catch(() => undefined);
+      await this.showCaptionOverlay(stepIdx, safeCaption).catch(() => undefined);
     }
 
     let screenshotRel: string | undefined;
@@ -83,7 +94,7 @@ export class JourneyRecorder {
         chapterTitleEs: this.chapterTitleEs,
         showcase: this.showcase,
         stepNum: stepIdx,
-        captionEs,
+        captionEs: safeCaption,
         screenshotRel,
         url: this.page.url(),
         timestamp: new Date().toISOString(),

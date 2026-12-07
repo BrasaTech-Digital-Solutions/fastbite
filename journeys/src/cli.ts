@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
-import { JOURNEYS_ROOT } from './config.js';
+import { getConfig, JOURNEYS_ROOT } from './config.js';
 import { buildTutorialGallery } from './gallery.js';
 
 /**
@@ -68,6 +68,9 @@ const childEnv: NodeJS.ProcessEnv = {
   FASTBITE_RUN_STAMP: stamp,
   FASTBITE_OUT_DIR: outDir,
 };
+
+// Validate target credentials before launching Playwright (stops before any request on non-local targets).
+getConfig(target);
 
 const pwArgs = ['playwright', 'test', `--project=${target}`];
 if (chapterFilter) {

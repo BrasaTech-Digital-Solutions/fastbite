@@ -46,7 +46,7 @@ test.describe('Chapter 04: Sandbox menu, staff accounts, and practice orders', (
       );
 
       await j.step('Accede al entorno Sandbox mediante enlace directo desde el panel de producción', async () => {
-        await ownerLogin(page, cfg, st.username, st.password);
+        await ownerLogin(page, cfg, st.username, cfg.ownerPassword);
         await openSandboxViaSso(page, cfg, st.tenantId);
         await ensureBackofficeReady(page, cfg.sandboxUrl, st.tenantId);
       });

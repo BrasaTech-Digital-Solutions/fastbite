@@ -56,7 +56,7 @@ test.describe('Chapter 10: Backup preview, backup ZIP download, and production b
       const bundleZipPath = path.join(downloadsDir, `${st.tenantId}-production-bundle.zip`);
 
       await j.step('Abre «Datos y copias» en producción y descarga la copia completa en ZIP', async () => {
-        await ownerLogin(page, cfg, st.username, st.password);
+        await ownerLogin(page, cfg, st.username, cfg.ownerPassword);
         await page.goto(
           `${cfg.prodUrl}/owner/console?view=data&section=backup&location=${encodeURIComponent(st.tenantId)}`,
           { waitUntil: 'domcontentloaded' },

@@ -26,7 +26,7 @@ test.describe('Chapter 03: Owner workspace, locations, fiscal details, and theme
       );
 
       await j.step(`Inicia sesión en el espacio del propietario de «${fixture.tradeName}»`, async () => {
-        await ownerLogin(page, cfg, st.username, st.password);
+        await ownerLogin(page, cfg, st.username, cfg.ownerPassword);
         await expect(page).toHaveURL(/\/owner\/console/);
       });
 

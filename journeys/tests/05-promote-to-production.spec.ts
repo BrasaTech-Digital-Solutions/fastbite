@@ -26,7 +26,7 @@ test.describe('Chapter 05: Promote sandbox to production', () => {
       );
 
       await j.step('Abre «Datos y copias» en producción y comprueba el enlace con el Sandbox', async () => {
-        await ownerLogin(page, cfg, st.username, st.password);
+        await ownerLogin(page, cfg, st.username, cfg.ownerPassword);
         await page.goto(
           `${cfg.prodUrl}/owner/console?view=data&section=backup&location=${encodeURIComponent(st.tenantId)}`,
           { waitUntil: 'domcontentloaded' },
