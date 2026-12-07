@@ -398,6 +398,31 @@ class CounterTakeawayEndpointTest {
     }
 
     @Test
+    void counterPageShowsNoticeAndBackOfficePaymentsLinkWhenNoActivePaymentModes() throws Exception {
+        when(paymentService.getActiveConfig()).thenReturn(
+                new es.brasatech.fastbite.domain.payment.PaymentConfig("empty", List.of(), List.of(), false));
+        when(tableService.findAll()).thenReturn(List.of());
+        when(fiscalTicketService.ready()).thenReturn(true);
+        when(fiscalTicketService.training()).thenReturn(false);
+
+        var authorities = AuthorityUtils.createAuthorityList("ROLE_ADMIN");
+        var user = new TenantUser("owner", "hash", true, authorities, "kebab");
+        var session = new MockHttpSession();
+        session.setAttribute("SPRING_SECURITY_CONTEXT",
+                new SecurityContextImpl(UsernamePasswordAuthenticationToken.authenticated(user, null, authorities)));
+
+        mockMvc.perform(get("/kebab/counter").session(session).locale(java.util.Locale.forLanguageTag("es")))
+                .andExpect(status().isOk())
+                .andExpect(content().string(org.hamcrest.Matchers.containsString("id=\"no-payment-modes-notice\"")))
+                .andExpect(content().string(org.hamcrest.Matchers.containsString("counter.payment.noModes")))
+                .andExpect(content().string(org.hamcrest.Matchers.containsString("href=\"/kebab/backoffice?section=payment\"")))
+                .andExpect(content().string(org.hamcrest.Matchers.containsString("data-message-no-payment-modes=")))
+                .andExpect(content().string(org.hamcrest.Matchers.containsString("id=\"btn-complete-order\"")))
+                .andExpect(content().string(org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString("class=\"counter-payment-layout\""))))
+                .andExpect(content().string(org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString("payment-method-btn"))));
+    }
+
+    @Test
     void missingCounterResourcesAreNotFound() throws Exception {
         // Both syntactically valid and arbitrary string IDs are tenant-scoped lookup keys.
         for (String id : List.of("9e5dcc63-5ea9-4d46-ae35-916827a19f03", "not!valid", "other-tenant-id")) {

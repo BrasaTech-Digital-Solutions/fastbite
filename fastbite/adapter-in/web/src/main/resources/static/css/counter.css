@@ -177,6 +177,9 @@
 .counter-order-customizations { color: var(--color-text-muted); font-size: 0.875em; }
 .counter-notice { margin-bottom: 1rem; padding: 1rem; border: 1px solid var(--color-border); border-radius: min(var(--radius), 6px); }
 .counter-notice-warning { border-color: var(--color-warning); }
+.counter-notice-text { margin: 0 0 0.75rem; }
+.counter-product-placeholder { display: flex; align-items: center; justify-content: center; width: 100%; aspect-ratio: 1 / 1; border-radius: var(--radius) var(--radius) 0 0; background: var(--color-surface-alt); color: var(--color-text-muted); }
+.counter-product-placeholder-icon { width: 2.5rem; height: 2.5rem; opacity: 0.4; }
 .counter-label { display: block; margin-bottom: 0.5rem; }
 .counter-payment-options { margin-bottom: 1.5rem; }
 .counter-payment-input { margin-bottom: 1rem; }

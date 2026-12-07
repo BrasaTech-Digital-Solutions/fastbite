@@ -33,6 +33,12 @@ const csrfHeader = document.querySelector('meta[name="_csrf_header"]')?.content;
 const i18nElement = document.getElementById('dictionary');
 const t = (key) => i18nElement?.dataset[key] || key;
 
+function activePaymentMethod() {
+    const activeBtn = document.querySelector('.payment-method-btn.active')
+        || document.querySelector('.payment-method-btn');
+    return activeBtn ? activeBtn.dataset.method : null;
+}
+
 function selectPaymentMethod(method) {
     document.querySelectorAll('.payment-method-btn').forEach(el => {
         el.classList.toggle('active', el.dataset.method === method);
@@ -45,7 +51,7 @@ function selectPaymentMethod(method) {
 
 // The ticket issued for a payment, exactly as stored; printing is optional, the ticket is issued anyway
 function printTicket(ticketId, requested = false) {
-    const doPrint = document.getElementById('print-receipt-toggle').checked;
+    const doPrint = Boolean(document.getElementById('print-receipt-toggle')?.checked);
     if ((!doPrint && !requested) || !ticketId) return;
 
     const url = `/counter/tickets/${encodeURIComponent(ticketId)}?t=${Date.now()}`;
@@ -61,7 +67,7 @@ function printTicket(ticketId, requested = false) {
 
 // The customer named on a full invoice, when the cashier chose one
 function invoiceDetails() {
-    if (!document.getElementById('type-invoice').checked) return null;
+    if (!document.getElementById('type-invoice')?.checked) return null;
     const value = id => document.getElementById(`pay-${id}`).value.trim();
     return { taxId: value('taxId'), country: value('country'), name: value('name'), address: value('address'),
         idType: value('idType') || null };
@@ -70,7 +76,9 @@ function invoiceDetails() {
 // Cash handed over, so the ticket can show the change
 function cashReceived(method) {
     if (method !== 'CASH') return null;
-    const received = parseFloat(document.getElementById('received-amount').value);
+    const receivedInput = document.getElementById('received-amount');
+    if (!receivedInput) return null;
+    const received = parseFloat(receivedInput.value);
     return Number.isFinite(received) ? received : null;
 }
 
@@ -247,7 +255,7 @@ function setupEventListeners() {
         });
     });
 
-    document.getElementById('received-amount').addEventListener('input', calculateChange);
+    document.getElementById('received-amount')?.addEventListener('input', calculateChange);
 
     // Customization Modal
     document.getElementById('btn-add-with-customs').addEventListener('click', saveCustomizations);
@@ -293,9 +301,12 @@ function calculateChange() {
     } else {
         total = calculateTotal();
     }
-    const received = parseFloat(document.getElementById('received-amount').value || 0);
+    const receivedInput = document.getElementById('received-amount');
+    const changeEl = document.getElementById('payment-change');
+    if (!receivedInput || !changeEl) return;
+    const received = parseFloat(receivedInput.value || 0);
     const change = Math.max(0, received - total);
-    document.getElementById('payment-change').textContent = formatPrice(change);
+    changeEl.textContent = formatPrice(change);
 }
 
 function selectAvailableTable(id, name) {
@@ -461,8 +472,10 @@ async function payIndividualOrder(orderId) {
 
     resetPaymentModal();
     payingSingleOrderId = orderId;
-    document.getElementById('payment-total').textContent = formatPrice(order.total);
-    document.getElementById('received-amount').value = order.total.toFixed(2);
+    const paymentTotalEl = document.getElementById('payment-total');
+    if (paymentTotalEl) paymentTotalEl.textContent = formatPrice(order.total);
+    const receivedAmountEl = document.getElementById('received-amount');
+    if (receivedAmountEl) receivedAmountEl.value = order.total.toFixed(2);
     calculateChange();
 
     window.FastBiteDialogs.open(document.getElementById('paymentModal'));
@@ -551,13 +564,15 @@ function showPaymentModal() {
     resetPaymentModal();
     payingSingleOrderId = null;
     const total = calculateTotal();
-    document.getElementById('payment-total').textContent = formatPrice(total);
-    document.getElementById('received-amount').value = total.toFixed(2);
+    const paymentTotalEl = document.getElementById('payment-total');
+    if (paymentTotalEl) paymentTotalEl.textContent = formatPrice(total);
+    const receivedAmountEl = document.getElementById('received-amount');
+    if (receivedAmountEl) receivedAmountEl.value = total.toFixed(2);
     
     // Ensure correct default method UI state
-    const activeBtn = document.querySelector('.payment-method-btn.active');
-    if (activeBtn) {
-        selectPaymentMethod(activeBtn.dataset.method);
+    const defaultMethod = activePaymentMethod();
+    if (defaultMethod) {
+        selectPaymentMethod(defaultMethod);
     }
 
     calculateChange();
@@ -574,13 +589,15 @@ async function showPaymentModalForTable() {
         }
     });
 
-    document.getElementById('payment-total').textContent = formatPrice(totalUnpaid);
-    document.getElementById('received-amount').value = totalUnpaid.toFixed(2);
+    const paymentTotalEl = document.getElementById('payment-total');
+    if (paymentTotalEl) paymentTotalEl.textContent = formatPrice(totalUnpaid);
+    const receivedAmountEl = document.getElementById('received-amount');
+    if (receivedAmountEl) receivedAmountEl.value = totalUnpaid.toFixed(2);
     
     // Ensure correct default method UI state
-    const activeBtn = document.querySelector('.payment-method-btn.active');
-    if (activeBtn) {
-        selectPaymentMethod(activeBtn.dataset.method);
+    const defaultMethod = activePaymentMethod();
+    if (defaultMethod) {
+        selectPaymentMethod(defaultMethod);
     }
 
     calculateChange();
@@ -589,6 +606,12 @@ async function showPaymentModalForTable() {
 }
 
 async function submitTableBulkPayment() {
+    const method = activePaymentMethod();
+    if (!method) {
+        showToast(t('messageNoPaymentModes'));
+        return;
+    }
+
     const btn = document.getElementById('btn-complete-order');
     const originalHtml = btn.innerHTML;
     btn.disabled = true;
@@ -608,7 +631,6 @@ async function submitTableBulkPayment() {
         }
 
         // One payment for all of them, and one ticket
-        const method = document.querySelector('.payment-method-btn.active').dataset.method;
         const response = await fetch('/counter/api/settle', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': csrfToken },
@@ -658,7 +680,11 @@ async function submitOrder(paid = true) {
         return;
     }
 
-    const method = paid ? document.querySelector('.payment-method-btn.active').dataset.method : 'CASH';
+    const method = paid ? activePaymentMethod() : 'CASH';
+    if (paid && !method) {
+        showToast(t('messageNoPaymentModes'));
+        return;
+    }
     const request = {
         items: cart,
         tableId: selectedTable ? selectedTable.id : null,

@@ -2,11 +2,30 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 
 const PORT = Number(process.env.PORT || 8099);
+const PUBLIC_BASE_URL = (process.env.MOCK_PUBLIC_BASE_URL || '').trim().replace(/\/+$/, '');
+const PUBLIC_PORT = (process.env.FASTBITE_DIGITALSIGN_MOCK_PORT || '').trim();
 const API_TOKEN = process.env.MOCK_API_TOKEN || 'local-digitalsign-mock-token';
 const WEBHOOK_SECRET = process.env.MOCK_WEBHOOK_SECRET || 'local-digitalsign-mock-webhook-secret';
 const WEBHOOK_URL = process.env.MOCK_WEBHOOK_URL || 'http://production:8080/api/webhooks/digital-sign';
 const TEMPLATE_ID = process.env.MOCK_TEMPLATE_ID || 'tpl_verifactu_anexo1_local';
 const SIGNER_ROLE = process.env.MOCK_SIGNER_ROLE || 'Representante';
+
+function resolvePublicBaseUrl(req) {
+  if (PUBLIC_BASE_URL) {
+    return PUBLIC_BASE_URL;
+  }
+  if (PUBLIC_PORT) {
+    return `http://127.0.0.1:${PUBLIC_PORT}`;
+  }
+  const forwardedHost = String(req.headers['x-forwarded-host'] || '').split(',')[0].trim();
+  const hostHeader = forwardedHost || String(req.headers.host || '').trim();
+  if (hostHeader && /^[a-zA-Z0-9.-]+(:\d+)?$/.test(hostHeader)) {
+    const protoHeader = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+    const proto = protoHeader === 'https' ? 'https' : 'http';
+    return `${proto}://${hostHeader}`;
+  }
+  return `http://127.0.0.1:${PORT}`;
+}
 
 const requests = new Map();
 const idempotency = new Map();
@@ -307,6 +326,7 @@ const server = http.createServer(async (req, res) => {
         }
         const id = `req_mock_${crypto.randomUUID()}`;
         const nowIso = new Date().toISOString();
+        const publicBaseUrl = resolvePublicBaseUrl(req);
         const signers = (input.signers || []).map(s => ({
           role: s.role,
           name: s.name,
@@ -314,7 +334,7 @@ const server = http.createServer(async (req, res) => {
           language: s.language || 'es',
           status: 'PENDING',
           signedAt: null,
-          signingUrl: `http://127.0.0.1:${PORT}/_mock/sign/${id}`,
+          signingUrl: `${publicBaseUrl}/_mock/sign/${id}`,
           files: [],
           signatureMethod: s.signatureMethod || 'CERTIFICATE',
           nif: s.nif || null,
@@ -359,8 +379,9 @@ const server = http.createServer(async (req, res) => {
         if (stored.status !== 'IN_PROGRESS') {
           return sendJson(res, 409, { error: { code: 'request.notInProgress', message: 'Request is not in progress' } });
         }
+        const publicBaseUrl = resolvePublicBaseUrl(req);
         return sendJson(res, 200, {
-          signingUrl: `http://127.0.0.1:${PORT}/_mock/sign/${stored.id}`,
+          signingUrl: `${publicBaseUrl}/_mock/sign/${stored.id}`,
           expiresAt: new Date(Date.now() + 3600_000).toISOString()
         });
       }

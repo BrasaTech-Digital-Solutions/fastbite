@@ -89,6 +89,7 @@ services:
       - "127.0.0.1:${FASTBITE_DIGITALSIGN_MOCK_PORT:-8099}:8099"
     environment:
       PORT: "8099"
+      MOCK_PUBLIC_BASE_URL: http://127.0.0.1:${FASTBITE_DIGITALSIGN_MOCK_PORT:-8099}
       MOCK_API_TOKEN: ${DIGITALSIGN_MOCK_API_TOKEN:-local-digitalsign-mock-token}
       MOCK_WEBHOOK_SECRET: ${DIGITALSIGN_MOCK_WEBHOOK_SECRET:-local-digitalsign-mock-webhook-secret}
       MOCK_WEBHOOK_URL: http://production:8080/api/webhooks/digital-sign

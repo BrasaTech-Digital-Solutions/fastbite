@@ -20,10 +20,14 @@
 
     <!-- Products Grid -->
     <th:block th:fragment="products(products)">
-        <div th:each="p : ${products}" th:if="${p.active}" class="counter-product-cell">
+        <div th:each="p : ${products}" th:if="${p.active}" class="counter-product-cell"
+            th:with="hasImage=${p.image != null and !#strings.isEmpty(#strings.trim(p.image))}">
             <div class="product-card" th:data-id="${p.id}" onclick="handleProductClick(this.dataset.id)">
                 <div class="price-tag" th:text="${#prices.format(p.price)}">0,00 €</div>
-                <img th:src="${p.image ?: '/images/placeholder.png'}" class="product-img" th:alt="${p.name}">
+                <img th:if="${hasImage}" th:src="${p.image}" class="product-img" th:alt="${p.name}">
+                <div th:unless="${hasImage}" class="counter-product-placeholder" aria-hidden="true">
+                    <svg class="icon counter-product-placeholder-icon" aria-hidden="true"><use href="#i-utensils"></use></svg>
+                </div>
                 <div class="counter-product-details">
                     <h6 class="counter-product-name" th:text="${p.name}">Product Name</h6>
                     <span class="allergen-chips counter-allergens" th:if="${p.allergensDeclared() && !#sets.isEmpty(p.allergens())}"

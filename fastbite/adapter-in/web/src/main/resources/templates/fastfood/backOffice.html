@@ -941,10 +941,11 @@
     <script src="../../static/js/guest-ui.js" th:src="@{/js/guest-ui.js}" defer></script>
     <script src="../../static/js/confirm-dialog.js" th:src="@{/js/confirm-dialog.js}" defer></script>
     <script src="../../static/js/backOffice.js" th:src="@{/js/backOffice.js}" defer></script>
-    <script th:if="${param.section != null && param.section[0] == 'privacy'}">
+    <script th:if="${param.section != null && (param.section[0] == 'privacy' || param.section[0] == 'payment')}"
+            th:inline="javascript">
         document.addEventListener('DOMContentLoaded', function () {
             if (typeof showSection === 'function') {
-                showSection('privacy');
+                showSection(/*[[${param.section[0]}]]*/ 'privacy');
             }
         });
     </script>

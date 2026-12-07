@@ -8,6 +8,7 @@ import es.brasatech.fastbite.domain.group.Group;
 import es.brasatech.fastbite.domain.payment.MoneyDenomination;
 import es.brasatech.fastbite.domain.payment.MoneyType;
 import es.brasatech.fastbite.domain.payment.PaymentConfig;
+import es.brasatech.fastbite.domain.product.ProductDto;
 import es.brasatech.fastbite.domain.settings.RestaurantSettings;
 import es.brasatech.fastbite.domain.table.Table;
 import es.brasatech.fastbite.domain.table.TableStatus;
@@ -134,6 +135,35 @@ class CounterFragmentsRenderTest {
         String discHtml = engine.process("templates/fastfood/fragments/backOffice.html", Set.of("discounts-list"), discCtx);
         assertThat(discHtml).contains("bo-item-card", "Promo Verano", "VERANO10", "Activo", "Activo en caja", "No acumulable")
                 .doesNotContain("cart-item", "btn-group", "fa-", "Counter POS Active", "Not Accumulative");
+    }
+
+    @Test
+    void productsFragmentOmitsBrokenImgWhenImageIsNullOrBlank() {
+        Context context = new Context(Locale.forLanguageTag("es"));
+        context.setVariable("products", List.of(
+                new ProductDto("p-null", "Dürüm de pollo", new BigDecimal("7.50"), "Pollo", null, Set.of(), true),
+                new ProductDto("p-blank", "Ayran tradicional", new BigDecimal("2.20"), "Bebida", "   ", Set.of(), true),
+                new ProductDto("p-img", "Kebab con foto", new BigDecimal("8.00"), "Mixto", "/images/kebab.webp", Set.of(), true)));
+
+        String html = engine.process("templates/fastfood/fragments/counter.html", Set.of("products"), context);
+
+        assertThat(html).contains("Dürüm de pollo", "Ayran tradicional", "Kebab con foto",
+                        "src=\"/images/kebab.webp\"", "counter-product-placeholder", "href=\"#i-utensils\"")
+                .doesNotContain("placeholder.png", "src=\"\"", "style=", "fa-");
+        assertThat(html.split("<img\\b", -1)).hasSize(2); // only 1 <img> (for p-img)
+        assertThat(html.split("counter-product-placeholder\"", -1)).hasSize(3); // 2 placeholders (p-null & p-blank)
+    }
+
+    @Test
+    void counterNoPaymentModesKeysExistInEveryBundle() throws IOException {
+        for (String file : List.of("i18n/messages.properties", "i18n/messages_es.properties", "i18n/messages_pt.properties")) {
+            Properties props = new Properties();
+            try (var reader = new InputStreamReader(new ClassPathResource(file).getInputStream(), StandardCharsets.UTF_8)) {
+                props.load(reader);
+            }
+            assertThat(props.getProperty("counter.payment.noModes")).as("counter.payment.noModes in %s", file).isNotBlank();
+            assertThat(props.getProperty("counter.payment.configureLink")).as("counter.payment.configureLink in %s", file).isNotBlank();
+        }
     }
 
     @Test

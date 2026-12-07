@@ -162,7 +162,13 @@
                     <div class="counter-notice counter-notice-warning" role="alert" th:unless="${ticketsReady}" th:text="#{ticket.error.notReady}">
                         This location cannot issue tickets yet.
                     </div>
-                    <div class="counter-payment-layout">
+                    <div class="counter-notice counter-notice-warning" id="no-payment-modes-notice" role="alert" th:if="${#lists.isEmpty(paymentConfig.activeModes)}">
+                        <p class="counter-notice-text" th:text="#{counter.payment.noModes}">No active payment method is configured.</p>
+                        <a class="counter-button counter-button-primary" sec:authorize="hasAnyRole('ADMIN', 'MANAGER')"
+                           th:href="${tenantId != null ? '/' + tenantId + '/backoffice?section=payment' : '/backoffice?section=payment'}"
+                           th:text="#{counter.payment.configureLink}">Go to Management → Payments</a>
+                    </div>
+                    <div class="counter-payment-layout" th:unless="${#lists.isEmpty(paymentConfig.activeModes)}">
                         <div class="counter-payment-methods">
                             <h6 class="counter-payment-section-title" th:text="#{label.order.summary}">Order Summary</h6>
                             <div class="counter-payment-total">
@@ -212,7 +218,7 @@
                         </div>
                     </div>
 
-                    <div class="counter-receipt-settings">
+                    <div class="counter-receipt-settings" th:unless="${#lists.isEmpty(paymentConfig.activeModes)}">
                         <div class="counter-receipt-content">
                             <div class="counter-receipt-options">
                                 <div class="counter-choice counter-print-switch">
@@ -245,7 +251,7 @@
                     <button type="button" class="counter-button counter-button-secondary-filled" data-dialog-close
                         th:text="#{button.cancel}">Cancel</button>
                     <button type="button" class="counter-button counter-button-success-filled counter-complete-order" id="btn-complete-order"
-                        th:disabled="${!ticketsReady}" th:text="#{button.complete.order}">COMPLETE
+                        th:disabled="${!ticketsReady or #lists.isEmpty(paymentConfig.activeModes)}" th:text="#{button.complete.order}">COMPLETE
                         ORDER</button>
                 </div>
             </div>
@@ -363,7 +369,8 @@
         th:data-button-cancel-order="#{button.cancel.order}"
         th:data-label-table-name="#{label.table.name}" th:data-label-loading="#{label.loading}"
         th:data-customizer-title="#{counter.customizer.title}"
-        th:data-message-no-pickup-orders="#{message.no.pickup.orders}">
+        th:data-message-no-pickup-orders="#{message.no.pickup.orders}"
+        th:data-message-no-payment-modes="#{counter.payment.noModes}">
     </div>
 
     </div> <!-- pos-wrapper -->
