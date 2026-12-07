@@ -1,0 +1,102 @@
+{
+  "id": "demo-cafe",
+  "tradeName": "Demo Café",
+  "legalName": "Demo Café Especialidad S.L.",
+  "theme": "cafe",
+  "addressLine": "Calle de Fuencarral 42",
+  "postalCode": "28004",
+  "city": "Madrid",
+  "province": "Madrid",
+  "phone": "+34 910 000 102",
+  "seriesPrefix": "DCF",
+  "defaultVatRate": "10",
+  "service": {
+    "dineIn": true,
+    "takeaway": true,
+    "tableQrTrusted": true
+  },
+  "customizations": [
+    {
+      "name": "Tipo de leche",
+      "type": "radio",
+      "options": [
+        { "name": "Leche entera", "price": "0.00", "isDefault": true, "allergens": ["MILK"] },
+        { "name": "Bebida de avena", "price": "0.40", "allergens": ["GLUTEN"] },
+        { "name": "Sin lactosa", "price": "0.20", "allergens": ["MILK"] }
+      ]
+    }
+  ],
+  "categories": [
+    {
+      "name": "Cafés",
+      "description": "Tueste natural de especialidad",
+      "icon": "☕",
+      "products": [
+        {
+          "name": "Café con leche",
+          "price": "2.10",
+          "vat": "10",
+          "description": "Espresso con leche vaporizada cremosa.",
+          "allergens": ["MILK"],
+          "customizations": ["Tipo de leche"],
+          "markUnavailable": false
+        },
+        {
+          "name": "Espresso doble",
+          "price": "1.90",
+          "vat": "10",
+          "description": "Doble carga de café arábica.",
+          "allergens": [],
+          "customizations": [],
+          "markUnavailable": false
+        }
+      ]
+    },
+    {
+      "name": "Desayunos",
+      "description": "Horneados cada mañana",
+      "icon": "🥐",
+      "products": [
+        {
+          "name": "Tostada con tomate y aceite",
+          "price": "3.20",
+          "vat": "10",
+          "description": "Pan de masa madre con tomate rallado y AOVE.",
+          "allergens": ["GLUTEN"],
+          "customizations": [],
+          "markUnavailable": false
+        },
+        {
+          "name": "Croissant de mantequilla",
+          "price": "2.60",
+          "vat": "10",
+          "description": "Hojaldre artesanal recién horneado (marcado agotado en demo).",
+          "allergens": ["GLUTEN", "MILK", "EGGS"],
+          "customizations": [],
+          "markUnavailable": true
+        }
+      ]
+    }
+  ],
+  "tables": [
+    { "name": "Mesa Ventana", "seats": 2 },
+    { "name": "Terraza 1", "seats": 4 }
+  ],
+  "staff": {
+    "withoutEmail": { "fullName": "Lucía Barra", "usernamePrefix": "cafe-barra", "role": "CASHIER" },
+    "withEmail": { "fullName": "Mateo Encargado", "usernamePrefix": "cafe-enc", "role": "MANAGER" }
+  },
+  "businessCustomer": {
+    "name": "Estudio Creativo Sol S.L.",
+    "taxId": "23456789D",
+    "country": "ES",
+    "address": "Gran Vía 28, Madrid"
+  },
+  "foreignVatCustomer": {
+    "name": "Lisboa Roasters Lda",
+    "taxId": "PT501234560",
+    "country": "PT",
+    "idType": "02",
+    "address": "Rua Augusta 45, Lisboa"
+  }
+}

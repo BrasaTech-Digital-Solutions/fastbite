@@ -1,0 +1,109 @@
+{
+  "id": "demo-restaurante",
+  "tradeName": "Demo Restaurante",
+  "legalName": "Demo Restaurante Cocina S.L.",
+  "theme": "modern",
+  "addressLine": "Calle de Jorge Juan 31",
+  "postalCode": "28001",
+  "city": "Madrid",
+  "province": "Madrid",
+  "phone": "+34 910 000 103",
+  "seriesPrefix": "DRS",
+  "defaultVatRate": "10",
+  "service": {
+    "dineIn": true,
+    "takeaway": false,
+    "tableQrTrusted": true
+  },
+  "customizations": [
+    {
+      "name": "Punto de la carne",
+      "type": "radio",
+      "options": [
+        { "name": "Al punto", "price": "0.00", "isDefault": true, "allergens": [] },
+        { "name": "Poco hecha", "price": "0.00", "allergens": [] },
+        { "name": "Muy hecha", "price": "0.00", "allergens": [] }
+      ]
+    }
+  ],
+  "categories": [
+    {
+      "name": "Entrantes",
+      "description": "Para compartir al centro",
+      "icon": "🥗",
+      "products": [
+        {
+          "name": "Croquetas caseras de jamón",
+          "price": "9.50",
+          "vat": "10",
+          "description": "Béchamel cremosa y jamón ibérico.",
+          "allergens": ["GLUTEN", "MILK", "EGGS"],
+          "customizations": [],
+          "markUnavailable": false
+        }
+      ]
+    },
+    {
+      "name": "Principales",
+      "description": "Brasa y mercado",
+      "icon": "🍽️",
+      "products": [
+        {
+          "name": "Solomillo a la parrilla",
+          "price": "22.50",
+          "vat": "10",
+          "description": "Solomillo de vaca madurada con patatas panadera.",
+          "allergens": [],
+          "customizations": ["Punto de la carne"],
+          "markUnavailable": false
+        },
+        {
+          "name": "Lubina al horno",
+          "price": "19.00",
+          "vat": "10",
+          "description": "Lubina salvaje con verduras asadas.",
+          "allergens": ["FISH"],
+          "customizations": [],
+          "markUnavailable": false
+        }
+      ]
+    },
+    {
+      "name": "Postres",
+      "description": "Elaboración propia",
+      "icon": "🍰",
+      "products": [
+        {
+          "name": "Tarta de queso al horno",
+          "price": "6.50",
+          "vat": "10",
+          "description": "Cremosa tarta de queso con base de galleta.",
+          "allergens": ["GLUTEN", "MILK", "EGGS"],
+          "customizations": [],
+          "markUnavailable": false
+        }
+      ]
+    }
+  ],
+  "tables": [
+    { "name": "Mesa 1", "seats": 4 },
+    { "name": "Mesa 2", "seats": 6 }
+  ],
+  "staff": {
+    "withoutEmail": { "fullName": "Carlos Sala", "usernamePrefix": "rest-sala", "role": "WAITER" },
+    "withEmail": { "fullName": "Elena Chef", "usernamePrefix": "rest-chef", "role": "COOK" }
+  },
+  "businessCustomer": {
+    "name": "Consultora Ibérica Asociados S.A.",
+    "taxId": "34567890V",
+    "country": "ES",
+    "address": "Calle de Velázquez 50, Madrid"
+  },
+  "foreignVatCustomer": {
+    "name": "Rheinland Tech GmbH",
+    "taxId": "DE123456788",
+    "country": "DE",
+    "idType": "02",
+    "address": "Königsallee 10, 40212 Düsseldorf"
+  }
+}

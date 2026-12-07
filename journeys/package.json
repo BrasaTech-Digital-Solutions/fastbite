@@ -1,0 +1,24 @@
+{
+  "name": "fastbite-journeys",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Guided, replayable Playwright lifecycle journeys and tutorial generator for FastBite",
+  "scripts": {
+    "journey": "tsx src/cli.ts",
+    "test:safety": "playwright test --project unit",
+    "test:local": "tsx src/cli.ts --target local",
+    "test:local:record": "tsx src/cli.ts --target local --record",
+    "test:rehearsal": "tsx src/cli.ts --target rehearsal",
+    "test:rehearsal:teach": "tsx src/cli.ts --target rehearsal --teach",
+    "test:rehearsal:record": "tsx src/cli.ts --target rehearsal --record",
+    "build-gallery": "tsx src/gallery.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.64.1",
+    "@types/node": "^22.0.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.3"
+  }
+}

@@ -1,0 +1,134 @@
+{
+  "id": "demo-kebab",
+  "tradeName": "Demo Kebab",
+  "legalName": "Demo Kebab Hostelería S.L.",
+  "theme": "fastfood",
+  "addressLine": "Calle Mayor 14",
+  "postalCode": "28013",
+  "city": "Madrid",
+  "province": "Madrid",
+  "phone": "+34 910 000 101",
+  "seriesPrefix": "DKB",
+  "defaultVatRate": "10",
+  "service": {
+    "dineIn": true,
+    "takeaway": true,
+    "tableQrTrusted": true
+  },
+  "customizations": [
+    {
+      "name": "Salsas",
+      "type": "checkbox",
+      "options": [
+        { "name": "Salsa blanca", "price": "0.00", "allergens": ["MILK"] },
+        { "name": "Salsa picante", "price": "0.00", "allergens": [] },
+        { "name": "Salsa yogur y menta", "price": "0.50", "allergens": ["MILK"] }
+      ]
+    },
+    {
+      "name": "Extras",
+      "type": "checkbox",
+      "options": [
+        { "name": "Queso feta", "price": "1.20", "allergens": ["MILK"] },
+        { "name": "Extra carne", "price": "2.00", "allergens": [] }
+      ]
+    },
+    {
+      "name": "Bebida del combo",
+      "type": "radio",
+      "options": [
+        { "name": "Agua mineral", "price": "0.00", "isDefault": true, "allergens": [] },
+        { "name": "Refresco de cola", "price": "0.50", "allergens": [] }
+      ]
+    }
+  ],
+  "categories": [
+    {
+      "name": "Kebabs y Dürüm",
+      "description": "Recién hechos a la plancha",
+      "icon": "🌯",
+      "products": [
+        {
+          "name": "Dürüm de pollo",
+          "price": "7.50",
+          "vat": "10",
+          "description": "Tortilla de trigo rellena de pollo asado, lechuga y tomate.",
+          "allergens": ["GLUTEN"],
+          "customizations": ["Salsas", "Extras"],
+          "markUnavailable": false
+        },
+        {
+          "name": "Kebab mixto en pan de pita",
+          "price": "7.00",
+          "vat": "10",
+          "description": "Pan de pita tostado con pollo y ternera especiada.",
+          "allergens": ["GLUTEN", "SESAME"],
+          "customizations": ["Salsas"],
+          "markUnavailable": false
+        }
+      ]
+    },
+    {
+      "name": "Combos",
+      "description": "Menús completos con bebida y patatas",
+      "icon": "🍟",
+      "products": [
+        {
+          "name": "Combo Dürüm completo",
+          "price": "10.50",
+          "vat": "10",
+          "description": "Dürüm de pollo con patatas fritas y bebida a elegir.",
+          "allergens": ["GLUTEN"],
+          "customizations": ["Salsas", "Bebida del combo"],
+          "markUnavailable": false
+        }
+      ]
+    },
+    {
+      "name": "Bebidas",
+      "description": "Bebidas frías",
+      "icon": "🥤",
+      "products": [
+        {
+          "name": "Ayran tradicional",
+          "price": "2.20",
+          "vat": "10",
+          "description": "Bebida refrescante de yogur batido.",
+          "allergens": ["MILK"],
+          "customizations": [],
+          "markUnavailable": false
+        },
+        {
+          "name": "Refresco frío",
+          "price": "2.50",
+          "vat": "21",
+          "description": "Lata 33cl bien fría.",
+          "allergens": [],
+          "customizations": [],
+          "markUnavailable": false
+        }
+      ]
+    }
+  ],
+  "tables": [
+    { "name": "Mesa 1", "seats": 4 },
+    { "name": "Barra 1", "seats": 2 }
+  ],
+  "staff": {
+    "withoutEmail": { "fullName": "Samir Caja", "usernamePrefix": "kebab-caja", "role": "CASHIER" },
+    "withEmail": { "fullName": "Nadia Cocina", "usernamePrefix": "kebab-cocina", "role": "COOK" }
+  },
+  "businessCustomer": {
+    "name": "Eventos Barrio Norte S.L.",
+    "taxId": "12345678Z",
+    "country": "ES",
+    "address": "Paseo de la Castellana 80, Madrid"
+  },
+  "foreignVatCustomer": {
+    "name": "Atelier Lumière SARL",
+    "taxId": "FR40303265045",
+    "country": "FR",
+    "idType": "02",
+    "address": "12 Rue de Rivoli, 75001 Paris"
+  }
+}

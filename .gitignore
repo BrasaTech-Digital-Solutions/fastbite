@@ -56,3 +56,11 @@ AGENT.md
 # Local secrets mounted by docker compose
 docker/secrets/*
 !docker/secrets/README.md
+
+### Playwright journeys (J81) ###
+journeys/.env
+!journeys/.env.example
+journeys/out/
+journeys/node_modules/
+journeys/test-results/
+journeys/playwright-report/
