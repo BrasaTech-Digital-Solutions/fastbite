@@ -48,22 +48,36 @@
                 </div>
                 <div class="counter-toolbar-actions">
                     <button class="counter-button counter-button-neutral" id="btn-select-table"
-                        th:classappend="${settings.dineIn} ? '' : 'is-hidden'">
-                        <svg class="icon counter-leading-icon" aria-hidden="true"><use href="#i-table"></use></svg> <span id="selected-table-name"
+                        th:classappend="${settings.dineIn} ? '' : 'is-hidden'"
+                        th:aria-label="#{label.assign.table}" th:title="#{label.assign.table}">
+                        <svg class="icon counter-leading-icon" aria-hidden="true"><use href="#i-table"></use></svg>
+                        <span class="counter-action-label-full" id="selected-table-name"
                             th:text="#{label.assign.table}">Assign Table</span>
+                        <span class="counter-action-label-short" id="selected-table-short" aria-hidden="true"
+                            th:data-default-label="#{counter.action.short.table}"
+                            th:text="#{counter.action.short.table}">Table</span>
                         <span class="counter-badge counter-count is-hidden" id="table-count">0</span>
                     </button>
                     <button class="counter-button counter-button-neutral" id="btn-takeaway"
-                        th:classappend="${settings.takeaway} ? '' : 'is-hidden'">
-                        <svg class="icon counter-leading-icon" aria-hidden="true"><use href="#i-bag"></use></svg> <span th:text="#{label.takeaway}">Takeaway</span>
+                        th:classappend="${settings.takeaway} ? '' : 'is-hidden'"
+                        th:aria-label="#{label.takeaway}" th:title="#{label.takeaway}">
+                        <svg class="icon counter-leading-icon" aria-hidden="true"><use href="#i-bag"></use></svg>
+                        <span class="counter-action-label-full" th:text="#{label.takeaway}">Takeaway</span>
+                        <span class="counter-action-label-short" aria-hidden="true" th:text="#{counter.action.short.takeaway}">Takeaway</span>
                     </button>
                     <button class="counter-button counter-button-neutral" type="button" th:if="${handlesTill}"
-                        data-dialog-open="cashCheckModal">
-                        <svg class="icon counter-leading-icon" aria-hidden="true"><use href="#i-coins"></use></svg> <span th:text="#{cash.check.button}">Check the cash</span>
+                        data-dialog-open="cashCheckModal"
+                        th:aria-label="#{cash.check.button}" th:title="#{cash.check.button}">
+                        <svg class="icon counter-leading-icon" aria-hidden="true"><use href="#i-coins"></use></svg>
+                        <span class="counter-action-label-full" th:text="#{cash.check.button}">Check the cash</span>
+                        <span class="counter-action-label-short" aria-hidden="true" th:text="#{counter.action.short.cash}">Cash</span>
                     </button>
                     <button class="counter-button counter-button-neutral" id="btn-pickup-orders"
-                        th:classappend="${settings.takeaway} ? '' : 'is-hidden'">
-                        <svg class="icon counter-leading-icon" aria-hidden="true"><use href="#i-coins"></use></svg> <span th:text="#{label.pickup.orders}">To collect</span>
+                        th:classappend="${settings.takeaway} ? '' : 'is-hidden'"
+                        th:aria-label="#{label.pickup.orders}" th:title="#{label.pickup.orders}">
+                        <svg class="icon counter-leading-icon" aria-hidden="true"><use href="#i-coins"></use></svg>
+                        <span class="counter-action-label-full" th:text="#{label.pickup.orders}">To collect</span>
+                        <span class="counter-action-label-short" aria-hidden="true" th:text="#{counter.action.short.pickup}">Pickup</span>
                         <span class="counter-badge counter-count is-hidden" id="pickup-count">0</span>
                     </button>
                 </div>

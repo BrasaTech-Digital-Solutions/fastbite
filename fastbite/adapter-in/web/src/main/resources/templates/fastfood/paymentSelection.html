@@ -18,12 +18,7 @@
 
     <main class="container guest-main guest-main-bottom">
         <!-- Step Indicator -->
-        <div class="step-indicator">
-            <div class="step completed">1</div>
-            <div class="step completed">2</div>
-            <div class="step completed">3</div>
-            <div class="step active">4</div>
-        </div>
+        <nav th:replace="~{fastfood/fragments/guest :: stepper(4, false, 'guest.stepper.payment', false)}"></nav>
 
         <!-- Payment Section -->
         <div class="page-column page-column-wide">

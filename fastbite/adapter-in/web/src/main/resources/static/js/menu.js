@@ -76,19 +76,70 @@ function addEventListenerToCustomizationModel() {
     document.getElementById('customizationSubmitBtn').addEventListener('click', addCustomizedItem);
 }
 
-// Category tabs: one panel shows at a time; arrow keys move between tabs
+// Category tabs: desktop (>= 992 px) shows one panel at a time; mobile (< 992 px) shows all
+// sections in a continuous scroll with a sticky chip bar, scroll-spy, and jump-to-section.
 function addCategoryTabs() {
+    const tabsList = document.getElementById('menuTabs');
     const tabButtons = Array.from(document.querySelectorAll('#menuTabs [role="tab"]'));
-    const select = button => {
+    if (!tabsList || !tabButtons.length) return;
+
+    const mobileQuery = window.matchMedia('(max-width: 991.98px)');
+    const prefersReducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const panels = tabButtons
+        .map(button => ({ button, panel: document.getElementById(button.dataset.tabTarget) }))
+        .filter(entry => entry.panel);
+
+    let activeButton = tabButtons.find(b => b.classList.contains('active')) || tabButtons[0];
+    let suppressSpyUntil = 0;
+
+    const setActiveChip = (button, scrollIntoView) => {
+        if (!button) return;
+        const changed = activeButton !== button;
+        activeButton = button;
         tabButtons.forEach(other => {
             const on = other === button;
             other.classList.toggle('active', on);
             other.setAttribute('aria-selected', String(on));
+            if (on) {
+                other.setAttribute('aria-current', 'true');
+            } else {
+                other.removeAttribute('aria-current');
+            }
             other.tabIndex = on ? 0 : -1;
-            const panel = document.getElementById(other.dataset.tabTarget);
-            if (panel) panel.hidden = !on;
+            if (!mobileQuery.matches) {
+                const panel = document.getElementById(other.dataset.tabTarget);
+                if (panel) panel.hidden = !on;
+            }
         });
+        if (scrollIntoView && mobileQuery.matches && changed) {
+            button.scrollIntoView({
+                inline: 'nearest',
+                block: 'nearest',
+                behavior: prefersReducedMotion() ? 'auto' : 'smooth'
+            });
+        }
     };
+
+    const stickyBottom = () => {
+        const rect = tabsList.getBoundingClientRect();
+        return Math.max(0, rect.bottom);
+    };
+
+    const select = button => {
+        if (mobileQuery.matches) {
+            const target = document.getElementById(button.dataset.tabTarget);
+            setActiveChip(button, true);
+            if (target) {
+                const behavior = prefersReducedMotion() ? 'auto' : 'smooth';
+                const top = Math.max(0, target.getBoundingClientRect().top + window.scrollY - stickyBottom() - 8);
+                suppressSpyUntil = Date.now() + (behavior === 'smooth' ? 500 : 100);
+                window.scrollTo({ top, behavior });
+            }
+            return;
+        }
+        setActiveChip(button, false);
+    };
+
     tabButtons.forEach((button, index) => {
         button.addEventListener('click', () => select(button));
         button.addEventListener('keydown', event => {
@@ -99,6 +150,38 @@ function addCategoryTabs() {
             select(next);
             next.focus();
         });
+    });
+
+    // Scroll-spy on mobile: highlight the section currently under the sticky category bar
+    let spyQueued = false;
+    const updateScrollSpy = () => {
+        spyQueued = false;
+        if (!mobileQuery.matches || Date.now() < suppressSpyUntil) return;
+        const threshold = stickyBottom() + 24;
+        let current = panels[0];
+        for (const entry of panels) {
+            if (entry.panel.getBoundingClientRect().top <= threshold) {
+                current = entry;
+            } else {
+                break;
+            }
+        }
+        if (current) setActiveChip(current.button, true);
+    };
+
+    const scheduleSpy = () => {
+        if (spyQueued || !mobileQuery.matches) return;
+        spyQueued = true;
+        window.requestAnimationFrame(updateScrollSpy);
+    };
+
+    window.addEventListener('scroll', scheduleSpy, { passive: true });
+    mobileQuery.addEventListener('change', () => {
+        if (!mobileQuery.matches) {
+            setActiveChip(activeButton || tabButtons[0], false);
+        } else {
+            updateScrollSpy();
+        }
     });
 }
 

@@ -309,15 +309,23 @@ function calculateChange() {
     changeEl.textContent = formatPrice(change);
 }
 
+function setShortTableLabel(name) {
+    const shortEl = document.getElementById('selected-table-short');
+    if (!shortEl) return;
+    shortEl.textContent = name || shortEl.dataset.defaultLabel || '';
+}
+
 function selectAvailableTable(id, name) {
     selectedTable = { id, name };
     document.getElementById('selected-table-name').textContent = `${t('labelTableName')}: ${name}`;
+    setShortTableLabel(name);
     startNewOrder();
 }
 
 function selectTakeaway() {
     selectedTable = TAKEAWAY;
     document.getElementById('selected-table-name').textContent = t('labelAssignTable');
+    setShortTableLabel(null);
     startNewOrder();
 }
 
@@ -758,6 +766,7 @@ function resetPOS() {
     isTableMode = false;
     tableOrders = [];
     document.getElementById('selected-table-name').textContent = t('labelAssignTable');
+    setShortTableLabel(null);
     document.getElementById('cart-actions-new').classList.remove('is-hidden');
     document.getElementById('cart-actions-edit').classList.add('is-hidden');
     document.getElementById('btn-billing').classList.add('is-hidden');

@@ -159,5 +159,29 @@
     </div>
 </header>
 
+<!-- Order progress stepper: 4 circles on desktop (>= 992 px), compact label + native progress bar on mobile (< 992 px). -->
+<nav th:fragment="stepper(currentStep, completedAll, labelKey, animate)"
+     class="step-indicator" th:classappend="${animate} ? ' animate-up' : ''"
+     th:aria-label="#{guest.stepper.aria}">
+    <div class="step" id="step1"
+         th:classappend="${completedAll or currentStep > 1} ? ' completed' : (${currentStep == 1} ? ' active' : '')"
+         th:attr="aria-current=${!completedAll and currentStep == 1} ? 'step' : null">1</div>
+    <div class="step" id="step2"
+         th:classappend="${completedAll or currentStep > 2} ? ' completed' : (${currentStep == 2} ? ' active' : '')"
+         th:attr="aria-current=${!completedAll and currentStep == 2} ? 'step' : null">2</div>
+    <div class="step" id="step3"
+         th:classappend="${completedAll or currentStep > 3} ? ' completed' : (${currentStep == 3} ? ' active' : '')"
+         th:attr="aria-current=${!completedAll and currentStep == 3} ? 'step' : null">3</div>
+    <div class="step" id="step4"
+         th:classappend="${completedAll or currentStep > 4} ? ' completed' : (${currentStep == 4} ? ' active' : '')"
+         th:attr="aria-current=${!completedAll and currentStep == 4} ? 'step' : null">4</div>
+    <div class="step-compact" th:classappend="${completedAll} ? ' is-complete' : ''">
+        <p class="step-compact-label" id="stepCompactLabel" aria-current="step"
+           th:text="${#messages.msg(labelKey)} + ' · ' + #{guest.stepper.progress(${currentStep}, 4)}">Carta · paso 1 de 4</p>
+        <progress class="step-compact-progress" th:value="${currentStep}" max="4"
+                  aria-labelledby="stepCompactLabel"></progress>
+    </div>
+</nav>
+
 </body>
 </html>

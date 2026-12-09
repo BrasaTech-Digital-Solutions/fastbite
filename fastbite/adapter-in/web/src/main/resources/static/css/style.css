@@ -639,6 +639,12 @@ h6 {
 
 /* POS Responsive Styles */
 @media (max-width: 991.98px) {
+  .pos-wrapper {
+    height: auto;
+    min-height: 100dvh;
+    overflow: visible;
+  }
+
   .pos-container {
     flex-direction: column;
     height: auto;
@@ -672,7 +678,15 @@ h6 {
   }
 
   .pos-main {
+    overflow: visible;
+    height: auto;
     padding-bottom: 100px;
+  }
+
+  .pos-main .pos-search {
+    flex: 1 1 100%;
+    max-width: none;
+    height: auto;
   }
 
   .pos-cart {
@@ -1113,6 +1127,14 @@ h6 {
 .pos-main .pos-search {
     flex: 1 1 200px;
     max-width: 480px;
+}
+
+@media (max-width: 991.98px) {
+    .pos-main .pos-search {
+        flex: 0 0 auto;
+        max-width: none;
+        height: auto;
+    }
 }
 
 /* Counter: the unpaid-order button reads "assign to table" or "pay at pickup" */

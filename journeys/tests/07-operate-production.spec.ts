@@ -188,6 +188,30 @@ test.describe('Chapter 07: Operate in production (guest, kitchen, counter, invoi
       );
 
       await j.step(
+        'Mostrador en móvil (427×952): permite desplazarse hasta el último producto y añadirlo',
+        async () => {
+          const prevViewport = page.viewportSize() ?? { width: 1280, height: 800 };
+          try {
+            await page.setViewportSize({ width: 427, height: 952 });
+            const lastCard = page.locator('#products-grid .product-card').last();
+            await expect(lastCard).toBeVisible({ timeout: 15_000 });
+            await lastCard.scrollIntoViewIfNeeded();
+            await expect(lastCard).toBeInViewport();
+            const box = await lastCard.boundingBox();
+            expect(box).not.toBeNull();
+            expect(box!.y + box!.height).toBeLessThanOrEqual(956);
+            // Verify search input is compact (not stretched to 170+ px)
+            const searchBox = await page.locator('#productSearch').boundingBox();
+            expect(searchBox).not.toBeNull();
+            expect(searchBox!.height).toBeLessThanOrEqual(52);
+          } finally {
+            await page.setViewportSize(prevViewport);
+          }
+        },
+        { requireRehearsalSafe: true },
+      );
+
+      await j.step(
         'Mostrador: emite factura completa para empresa nacional y factura con IVA intracomunitario extranjero',
         async () => {
           // Sale 3: Domestic business full invoice

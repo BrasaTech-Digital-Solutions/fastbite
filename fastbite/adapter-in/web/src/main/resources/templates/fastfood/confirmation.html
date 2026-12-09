@@ -17,12 +17,7 @@
 
     <main class="container guest-main">
         <!-- Step Indicator -->
-        <div class="step-indicator">
-            <div class="step completed" id="step1">1</div>
-            <div class="step completed" id="step2">2</div>
-            <div class="step completed" id="step3">3</div>
-            <div class="step completed" id="step4">4</div>
-        </div>
+        <nav th:replace="~{fastfood/fragments/guest :: stepper(4, true, 'guest.stepper.confirmation', false)}"></nav>
 
         <!-- Success Section -->
         <div id="successSection" class="page-column page-column-narrow">

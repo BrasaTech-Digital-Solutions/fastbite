@@ -437,6 +437,38 @@ class ThemeContractTest {
         }
     }
 
+    @Test
+    void counterAndGuestMenuRenderCompactMobileHeadersInAllLanguages() throws Exception {
+        Map<String, List<String>> counterShortLabels = Map.of(
+                "es", List.of(">Mesa<", ">Llevar<", ">Caja<", ">Recoger<"),
+                "en", List.of(">Table<", ">Takeaway<", ">Cash<", ">Pickup<"),
+                "pt", List.of(">Mesa<", ">Levar<", ">Caixa<", ">Levantar<"));
+        Map<String, String> menuStepperLabels = Map.of(
+                "es", "Carta · paso 1 de 4",
+                "en", "Menu · step 1 of 4",
+                "pt", "Cardápio · passo 1 de 4");
+
+        for (String lang : List.of("es", "en", "pt")) {
+            Locale locale = Locale.forLanguageTag(lang);
+            String counterHtml = render(as("MANAGER", get("/kebab/counter")).locale(locale));
+            assertThat(counterHtml)
+                    .as("counter compact actions (%s)", lang)
+                    .contains("class=\"counter-action-label-short\"")
+                    .contains("id=\"pickup-count\"")
+                    .contains("aria-label=")
+                    .contains(counterShortLabels.get(lang));
+            assertThat(RestaurantTemplateContractTest.INLINE_STYLE.matcher(counterHtml).find()).isFalse();
+
+            String menuHtml = render(get("/kebab/menu").locale(locale));
+            assertThat(menuHtml)
+                    .as("guest menu compact stepper (%s)", lang)
+                    .contains("<progress class=\"step-compact-progress\"")
+                    .contains("aria-current=\"step\"")
+                    .contains(menuStepperLabels.get(lang));
+            assertThat(RestaurantTemplateContractTest.INLINE_STYLE.matcher(menuHtml).find()).isFalse();
+        }
+    }
+
     private String render(MockHttpServletRequestBuilder request) throws Exception {
         return mockMvc.perform(request).andExpect(status().isOk()).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
     }

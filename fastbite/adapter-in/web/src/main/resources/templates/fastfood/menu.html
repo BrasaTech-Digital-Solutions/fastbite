@@ -26,12 +26,7 @@
             </button>
         </div>
         <!-- Step Indicator -->
-        <div class="step-indicator animate-up">
-            <div class="step active" id="step1">1</div>
-            <div class="step" id="step2">2</div>
-            <div class="step" id="step3">3</div>
-            <div class="step" id="step4">4</div>
-        </div>
+        <nav th:replace="~{fastfood/fragments/guest :: stepper(1, false, 'guest.menu.heading', true)}"></nav>
 
         <!-- Menu Section -->
         <section id="menuSection" class="animate-up delay-2">
@@ -71,8 +66,9 @@
 
             <!-- One panel per category -->
             <div id="menuTabContent">
-                <div class="menu-pane" role="tabpanel" th:id="${tab.id}" id="combos" th:hidden="${!index.first}"
+                <div class="menu-pane" role="tabpanel" tabindex="-1" th:id="${tab.id}" id="combos" th:hidden="${!index.first}"
                     th:each="tab,index : ${menuData.availableTabs}">
+                    <h2 class="menu-pane-heading" th:text="${tab.name}">Combos</h2>
                     <div class="product-grid">
                         <div class="product-cell" th:each="product : ${menuData.menuDataMap[tab.id]}"
                             th:id="${product.id}" th:data-customizations="${product.customizationsAsString}"

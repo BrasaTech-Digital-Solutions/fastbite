@@ -203,6 +203,7 @@
 }
 @media (min-width: 992px) {
   .counter-cart-close { display: none; }
+  .counter-action-label-short { display: none; }
   /* The counter fills the screen below the sandbox or VERI*FACTU banner, whatever its height, so the cart's
      totals and "Pay now" are always on screen: only the products and the cart lines scroll. */
   body.counter-page { display: flex; flex-direction: column; height: 100dvh; overflow: hidden; }
@@ -213,6 +214,80 @@
   .counter-sidebar-account { display: none; }
   .counter-payment-options > button { white-space: normal; }
   .counter-page:has(.fb-sandbox-banner) dialog.dialog:not(.dialog-centered) { max-height: calc(100dvh - 5.5rem); margin-top: 3.75rem; }
+  /* Compact mobile counter header: sticky category bar + frameless search & 4-button action row */
+  .counter-page .topbar-staff { position: static; }
+  .counter-page .pos-sidebar { position: sticky; top: 0; z-index: 1025; }
+  .counter-page .pos-sidebar .cart-items { padding: 6px 10px; gap: 8px; }
+  .counter-page .pos-sidebar .category-item { padding: 6px 14px; font-size: 0.875rem; line-height: 1.25; }
+  .counter-page .pos-main { padding: 0 12px 100px; }
+  .counter-page .counter-toolbar {
+    position: sticky;
+    top: 44px;
+    z-index: 1020;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.375rem;
+    margin: 0 -12px 0.75rem;
+    padding: 0.5rem 12px;
+    border: 0;
+    border-bottom: 1px solid var(--color-border);
+    border-radius: 0;
+    background: var(--color-surface);
+    box-shadow: none;
+  }
+  .counter-page:has(.fb-sandbox-banner) .pos-sidebar { top: 2.5rem; }
+  .counter-page:has(.fb-sandbox-banner) .counter-toolbar { top: calc(2.5rem + 44px); }
+  .counter-page:has(.fb-rehearsal-banner, .fb-verifactu-banner) .pos-sidebar { top: 2.3rem; }
+  .counter-page:has(.fb-rehearsal-banner, .fb-verifactu-banner) .counter-toolbar { top: calc(2.3rem + 44px); }
+  .counter-page .pos-main .pos-search { flex: 0 0 auto; width: 100%; max-width: none; height: auto; }
+  .counter-page .counter-search-icon { min-height: 44px; height: 44px; padding: 0 0.75rem; }
+  .counter-page .counter-search-input { min-height: 44px; height: 44px; border-top-left-radius: 0; border-bottom-left-radius: 0; }
+  .counter-page .counter-toolbar-actions {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
+    gap: 0.375rem;
+    width: 100%;
+  }
+  .counter-page .counter-toolbar-actions .counter-button {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    min-width: 0;
+    min-height: 44px;
+    padding: 0.35rem 0.25rem;
+    font-size: 0.75rem;
+    line-height: 1.15;
+    text-align: center;
+  }
+  .counter-page .counter-toolbar-actions .counter-leading-icon { margin: 0; width: 1.125rem; height: 1.125rem; }
+  .counter-page .counter-action-label-full { display: none; }
+  .counter-page .counter-action-label-short {
+    display: block;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .counter-page .counter-toolbar-actions .counter-count {
+    position: absolute;
+    top: 2px;
+    right: 4px;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 5px;
+    border-radius: 999px;
+    font-size: 0.7rem;
+    line-height: 18px;
+  }
+}
+@media (max-width: 479.98px) {
+  .counter-page:has(.fb-sandbox-banner) .pos-sidebar { top: 3.35rem; }
+  .counter-page:has(.fb-sandbox-banner) .counter-toolbar { top: calc(3.35rem + 44px); }
+  .counter-page:has(.fb-rehearsal-banner, .fb-verifactu-banner) .pos-sidebar { top: 2.3rem; }
+  .counter-page:has(.fb-rehearsal-banner, .fb-verifactu-banner) .counter-toolbar { top: calc(2.3rem + 44px); }
 }
 /* "Clear" is a full touch target, and asks first (#clearOrderModal). */
 .counter-page #btn-clear-cart { display: inline-flex; align-items: center; justify-content: center; gap: 0.375rem; min-width: 44px; min-height: 44px; padding: 0.5rem 0.875rem; font-size: 0.875rem; letter-spacing: 0.03em; }
