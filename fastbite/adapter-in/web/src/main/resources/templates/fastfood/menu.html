@@ -248,7 +248,9 @@
         th:data-dictionary-subtotal="${menuData.dictionary.subtotal}"
         th:data-dictionary-tax="${menuData.dictionary.tax}" th:data-item-updated="#{message.item.updated}"
         th:data-item-added="#{message.item.added}" th:data-item-removed="#{message.item.removed}"
-        th:data-button-update-item="#{button.update.item}" th:data-button-add-to-cart="#{button.add.to.cart}">
+        th:data-button-update-item="#{button.update.item}" th:data-button-add-to-cart="#{button.add.to.cart}"
+        th:data-mobile-cart-added="#{mobile.cart.added}"
+        th:data-mobile-cart-button-added="#{mobile.cart.buttonAdded}">
     </div>
 
     <!-- Allergy filter -->
@@ -276,11 +278,23 @@
         </div>
     </dialog>
 
-    <!-- Floating Cart Button for Mobile -->
-    <button type="button" id="floatingCartBtn" class="floating-cart-btn" th:aria-label="#{label.cart}">
-        <svg class="icon" aria-hidden="true"><use href="#i-basket"></use></svg>
-        <span id="floatingCartCount" class="floating-cart-badge" hidden>0</span>
-    </button>
+    <!-- Mobile Bottom Cart Bar -->
+    <div class="mobile-cart-bar-wrap" id="floatingCartBarWrap" hidden>
+        <button type="button" id="floatingCartBtn" class="mobile-cart-bar" th:aria-label="#{mobile.cart.viewCart}">
+            <span class="mobile-cart-bar-summary">
+                <svg class="icon mobile-cart-bar-icon" aria-hidden="true"><use href="#i-basket"></use></svg>
+                <span id="floatingCartCount" class="mobile-cart-bar-count">0</span>
+                <span class="mobile-cart-bar-sep" aria-hidden="true">·</span>
+                <span id="floatingCartTotal" class="mobile-cart-bar-total" th:text="${#prices.format(0)}">0,00 €</span>
+            </span>
+            <span class="mobile-cart-bar-cta">
+                <span th:text="#{mobile.cart.viewCart}">View cart</span>
+                <span class="mobile-cart-bar-chevron" aria-hidden="true">›</span>
+            </span>
+            <span class="mobile-cart-bar-confirm" id="floatingCartConfirm" aria-hidden="true"></span>
+        </button>
+    </div>
+    <div class="sr-only" id="floatingCartLive" aria-live="polite" aria-atomic="true"></div>
 
     <script th:src="@{/js/guest-ui.js}" defer></script>
     <script src="../../static/js/menu.js" th:src="@{/js/menu.js}" defer></script>

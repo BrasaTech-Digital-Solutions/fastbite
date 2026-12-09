@@ -2,6 +2,120 @@
 // Application state
 let cart = [];
 let currentCustomization = {};
+let guestCartBarTimer = null;
+let lastGuestCartAnnouncement = '';
+let guestCartTotalSeq = 0;
+let lastServerGuestTotal = null;
+const addButtonTimers = new WeakMap();
+
+function isMobileViewport() {
+    return window.matchMedia('(max-width: 991.98px)').matches;
+}
+
+function calculateGuestCartTotal() {
+    return cart.reduce((sum, item) => {
+        const custSum = (item.customizations || []).reduce((cSum, c) => cSum + (parseFloat(c.price) || 0), 0);
+        return sum + ((parseFloat(item.price) || 0) + custSum) * (item.quantity || 1);
+    }, 0);
+}
+
+function updateMobileCartBarVisibility() {
+    const wrap = document.getElementById('floatingCartBarWrap');
+    if (!wrap) return;
+    const totalItems = cart.reduce((sum, item) => sum + item.quantity, 0);
+    const cartSection = document.getElementById('cartSection');
+    const confirmationSection = document.getElementById('confirmationSection');
+    const onMenu = (!cartSection || cartSection.hidden) && (!confirmationSection || confirmationSection.hidden);
+    wrap.hidden = totalItems === 0 || !onMenu;
+    if (totalItems === 0) {
+        const bar = document.getElementById('floatingCartBtn');
+        if (guestCartBarTimer) {
+            clearTimeout(guestCartBarTimer);
+            guestCartBarTimer = null;
+        }
+        if (bar) bar.classList.remove('is-confirming');
+    }
+}
+
+function showMobileCartConfirmation(productName) {
+    const bar = document.getElementById('floatingCartBtn');
+    const confirmEl = document.getElementById('floatingCartConfirm');
+    const liveEl = document.getElementById('floatingCartLive');
+    const dict = document.getElementById('dictionary')?.dataset || {};
+    const msg = (dict.mobileCartAdded || '✓ {0} added').replace('{0}', productName);
+
+    if (confirmEl) confirmEl.textContent = msg;
+    if (liveEl) {
+        const nextText = msg === lastGuestCartAnnouncement ? `${msg}\u00A0` : msg;
+        lastGuestCartAnnouncement = nextText;
+        liveEl.textContent = nextText;
+    }
+    if (!bar) return;
+
+    bar.classList.remove('is-confirming');
+    void bar.offsetWidth;
+    bar.classList.add('is-confirming');
+    if (guestCartBarTimer) {
+        clearTimeout(guestCartBarTimer);
+    }
+    guestCartBarTimer = setTimeout(() => {
+        bar.classList.remove('is-confirming');
+        guestCartBarTimer = null;
+    }, 1500);
+}
+
+function flashAddButton(itemId) {
+    const btn = document.getElementById(`add-${itemId}-to-cart`);
+    if (!btn || btn.disabled) return;
+    const labelSpan = btn.querySelector('span');
+    if (!labelSpan) return;
+
+    if (!btn.dataset.originalLabel) {
+        btn.dataset.originalLabel = labelSpan.textContent;
+    }
+    const dict = document.getElementById('dictionary')?.dataset || {};
+    labelSpan.textContent = dict.mobileCartButtonAdded || '✓ Added';
+    btn.classList.add('is-added');
+
+    const prevTimer = addButtonTimers.get(btn);
+    if (prevTimer) clearTimeout(prevTimer);
+    const timer = setTimeout(() => {
+        labelSpan.textContent = btn.dataset.originalLabel || labelSpan.textContent;
+        btn.classList.remove('is-added');
+        addButtonTimers.delete(btn);
+    }, 1500);
+    addButtonTimers.set(btn, timer);
+}
+
+function syncGuestCartTotalFromServer() {
+    if (cart.length === 0) {
+        lastServerGuestTotal = null;
+        return;
+    }
+    const seq = ++guestCartTotalSeq;
+    const baseUrl = getCartUrl();
+    const url = activeCouponCode ? `${baseUrl}?couponCode=${encodeURIComponent(activeCouponCode)}` : baseUrl;
+    fetch(url, {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+            'X-CSRF-TOKEN': document.querySelector('meta[name="_csrf"]')?.content
+        },
+        body: JSON.stringify(cart)
+    })
+        .then(res => {
+            if (!res.ok || seq !== guestCartTotalSeq) return;
+            const totalHeader = res.headers.get('X-Cart-Total');
+            if (totalHeader != null) {
+                lastServerGuestTotal = parseFloat(totalHeader);
+                const totalEl = document.getElementById('floatingCartTotal');
+                if (totalEl && Number.isFinite(lastServerGuestTotal)) {
+                    totalEl.textContent = formatPrice(lastServerGuestTotal);
+                }
+            }
+        })
+        .catch(() => {});
+}
 function getApiSaveCartUrl() { return getTenantPrefix() + '/api/create-order'; }
 function getCartUrl() { return getTenantPrefix() + '/api/calculate-cart'; }
 function getConfirmationUrl() { return getTenantPrefix() + '/api/calculate-confirmation'; }
@@ -525,8 +639,13 @@ function addToCart(itemId, quantity, customizations) {
 
     cart.push(cartItem);
     updateCartDisplay();
-    const msg = (document.getElementById('dictionary').dataset.itemAdded || '{0} added to cart!').replace('{0}', name);
-    showToast(msg);
+    if (isMobileViewport()) {
+        showMobileCartConfirmation(name);
+        flashAddButton(itemId);
+    } else {
+        const msg = (document.getElementById('dictionary').dataset.itemAdded || '{0} added to cart!').replace('{0}', name);
+        showToast(msg);
+    }
     currentCustomization = {};
 }
 
@@ -540,11 +659,18 @@ function updateCartDisplay() {
         loadCartData()
     }
 
-    // Update floating cart badge
+    // Update mobile bottom cart bar
     const floatingCount = document.getElementById('floatingCartCount');
+    const floatingTotal = document.getElementById('floatingCartTotal');
     if (floatingCount) {
-        floatingCount.textContent = totalItems;
-        floatingCount.hidden = totalItems === 0;
+        floatingCount.textContent = String(totalItems);
+    }
+    if (floatingTotal) {
+        floatingTotal.textContent = formatPrice(calculateGuestCartTotal());
+    }
+    updateMobileCartBarVisibility();
+    if (totalItems > 0 && cartSection.hidden) {
+        syncGuestCartTotalFromServer();
     }
 }
 
@@ -580,6 +706,7 @@ function toggleCart() {
         cartSection.innerHTML = '';
         updateStep(1);
     }
+    updateMobileCartBarVisibility();
 }
 
 let activeCouponCode = null;
@@ -597,7 +724,27 @@ function applyCoupon() {
 function loadCartData() {
     const baseUrl = getCartUrl();
     const url = activeCouponCode ? `${baseUrl}?couponCode=${encodeURIComponent(activeCouponCode)}` : baseUrl;
-    loadFragments(url)
+    fetch(url, {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+            'X-CSRF-TOKEN': document.querySelector('meta[name="_csrf"]')?.content
+        },
+        body: JSON.stringify(cart)
+    })
+        .then(response => response.text().then(text => {
+            if (!response.ok) throw new Error(text);
+            const totalHeader = response.headers.get('X-Cart-Total');
+            if (totalHeader != null) {
+                const parsed = parseFloat(totalHeader);
+                if (Number.isFinite(parsed)) {
+                    lastServerGuestTotal = parsed;
+                    const totalEl = document.getElementById('floatingCartTotal');
+                    if (totalEl) totalEl.textContent = formatPrice(parsed);
+                }
+            }
+            return text;
+        }))
         .then(html => {
             cartSection.innerHTML = html;
             disableNonCustomizableEditButtons();
@@ -614,6 +761,7 @@ function proceedToCheckout() {
         document.getElementById('cartSection').hidden = true;
         confirmationSection.hidden = false;
         updateStep(3);
+        updateMobileCartBarVisibility();
     }).catch(error => showToast(error.message));
 }
 
@@ -642,6 +790,7 @@ function backToMenu() {
     document.getElementById('cartSection').hidden = true;
     document.getElementById('menuSection').hidden = false;
     updateStep(1);
+    updateMobileCartBarVisibility();
 }
 
 // Back to cart
@@ -651,6 +800,7 @@ function backToCart() {
     document.getElementById('cartSection').hidden = false;
     updateStep(2);
     confirmationSection.innerHTML = '';
+    updateMobileCartBarVisibility();
 }
 
 // Submit order
@@ -723,6 +873,7 @@ function submitOrder() {
 function startNewOrder() {
     document.getElementById('menuSection').hidden = false;
     updateStep(1);
+    updateMobileCartBarVisibility();
 }
 
 // Update step indicator

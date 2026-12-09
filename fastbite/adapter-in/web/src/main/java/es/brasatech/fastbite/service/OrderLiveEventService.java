@@ -93,8 +93,9 @@ public class OrderLiveEventService {
         });
         emitter.onError(e -> list.remove(emitter));
 
-        // Initial connection handshake event with retry hint
+        // Initial comment + handshake event with retry hint so proxies flush immediately
         try {
+            emitter.send(SseEmitter.event().comment("connected"));
             emitter.send(SseEmitter.event()
                     .name("connected")
                     .reconnectTime(SSE_RECONNECT_RETRY_MS)
@@ -122,6 +123,7 @@ public class OrderLiveEventService {
         emitter.onError(e -> list.remove(emitter));
 
         try {
+            emitter.send(SseEmitter.event().comment("connected"));
             emitter.send(SseEmitter.event()
                     .name("connected")
                     .reconnectTime(SSE_RECONNECT_RETRY_MS)

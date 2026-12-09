@@ -18,6 +18,7 @@ import es.brasatech.fastbite.dto.order.OrderCancelReason;
 import es.brasatech.fastbite.dto.order.OrderStatusChange;
 import es.brasatech.fastbite.service.OrderCheckoutService;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import jakarta.servlet.http.HttpSession;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.ObjectProvider;
@@ -129,7 +130,9 @@ public class OrderController {
 
     /** Real-time SSE stream for the guest's active order on confirmation page. */
     @GetMapping(value = {"/{tenantId}/api/order-status/live", "/api/order-status/live"}, produces = org.springframework.http.MediaType.TEXT_EVENT_STREAM_VALUE)
-    public org.springframework.web.servlet.mvc.method.annotation.SseEmitter liveOrderStatus(HttpSession session) {
+    public org.springframework.web.servlet.mvc.method.annotation.SseEmitter liveOrderStatus(
+            HttpSession session, HttpServletResponse response) {
+        applySseHeaders(response);
         String orderId = (String) session.getAttribute(SESSION_ORDER_ID);
         if (orderId == null) {
             org.springframework.web.servlet.mvc.method.annotation.SseEmitter emitter = new org.springframework.web.servlet.mvc.method.annotation.SseEmitter(1000L);
@@ -141,8 +144,15 @@ public class OrderController {
 
     /** Real-time SSE stream for staff kitchen & counter dashboards. */
     @GetMapping(value = {"/{tenantId}/api/orders/live", "/api/orders/live"}, produces = org.springframework.http.MediaType.TEXT_EVENT_STREAM_VALUE)
-    public org.springframework.web.servlet.mvc.method.annotation.SseEmitter liveOrdersStream(@PathVariable(required = false) String tenantId) {
+    public org.springframework.web.servlet.mvc.method.annotation.SseEmitter liveOrdersStream(
+            @PathVariable(required = false) String tenantId, HttpServletResponse response) {
+        applySseHeaders(response);
         return orderLiveEventService.subscribeTenant(tenantId);
+    }
+
+    private static void applySseHeaders(HttpServletResponse response) {
+        response.setHeader("Cache-Control", "no-cache, no-transform");
+        response.setHeader("X-Accel-Buffering", "no");
     }
 
     @ResponseBody

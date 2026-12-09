@@ -29,11 +29,30 @@ function connectLiveUpdates(url, options) {
     let pollInterval = null;
     let safetyPollInterval = null;
     let watchdogTimer = null;
+    let reconnectTimer = null;
     let reconnectAttempts = 0;
     let connectedCount = 0;
     const MAX_RECONNECT_ATTEMPTS = 5;
     let closed = false;
     let permanentlyPolling = false;
+    let wasHidden = typeof document !== 'undefined' && Boolean(document.hidden);
+
+    function isPageHidden() {
+        return typeof document !== 'undefined' && Boolean(document.hidden);
+    }
+
+    function safePoll() {
+        if (!closed && !isPageHidden()) {
+            poll();
+        }
+    }
+
+    function clearReconnectTimer() {
+        if (reconnectTimer) {
+            clearTimeout(reconnectTimer);
+            reconnectTimer = null;
+        }
+    }
 
     function stopSafetyPoll() {
         if (safetyPollInterval) {
@@ -45,7 +64,7 @@ function connectLiveUpdates(url, options) {
     function startSafetyPoll() {
         if (!safetyPollInterval && !closed && !permanentlyPolling) {
             safetyPollInterval = setInterval(function() {
-                if (!closed && !permanentlyPolling) poll();
+                if (!closed && !permanentlyPolling) safePoll();
             }, safetyIntervalMs);
         }
     }
@@ -53,6 +72,7 @@ function connectLiveUpdates(url, options) {
     function startPolling() {
         permanentlyPolling = true;
         stopSafetyPoll();
+        clearReconnectTimer();
         if (sseSource) {
             try { sseSource.close(); } catch (e) {}
             sseSource = null;
@@ -63,9 +83,25 @@ function connectLiveUpdates(url, options) {
         }
         if (!pollInterval && !closed) {
             pollInterval = setInterval(function() {
-                if (!closed) poll();
+                safePoll();
             }, intervalMs);
         }
+    }
+
+    function onVisibilityChange() {
+        if (closed) return;
+        if (isPageHidden()) {
+            wasHidden = true;
+            return;
+        }
+        if (wasHidden) {
+            wasHidden = false;
+            safePoll();
+        }
+    }
+
+    if (typeof document !== 'undefined' && document.addEventListener) {
+        document.addEventListener('visibilitychange', onVisibilityChange);
     }
 
     function connect() {
@@ -127,7 +163,11 @@ function connectLiveUpdates(url, options) {
                         startPolling();
                     } else {
                         var delay = Math.min(1000 * Math.pow(2, reconnectAttempts), 15000);
-                        setTimeout(connect, delay);
+                        clearReconnectTimer();
+                        reconnectTimer = setTimeout(function() {
+                            reconnectTimer = null;
+                            connect();
+                        }, delay);
                     }
                 }
             };
@@ -143,6 +183,10 @@ function connectLiveUpdates(url, options) {
         close: function() {
             closed = true;
             stopSafetyPoll();
+            clearReconnectTimer();
+            if (typeof document !== 'undefined' && document.removeEventListener) {
+                document.removeEventListener('visibilitychange', onVisibilityChange);
+            }
             if (watchdogTimer) {
                 clearTimeout(watchdogTimer);
                 watchdogTimer = null;

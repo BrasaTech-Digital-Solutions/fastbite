@@ -25,7 +25,6 @@ function updateProgressTracker(status) {
 
 function startOrderProgressPolling() {
     let liveUpdates = null;
-    let fallbackTimer = null;
     const orderStatusUrl = getTenantPrefix() + '/api/order-status';
     const sseUrl = getTenantPrefix() + '/api/order-status/live';
 
@@ -35,8 +34,8 @@ function startOrderProgressPolling() {
             .then(order => {
                 if (!order) return;
                 updateProgressTracker(order.status);
-                if (FINISHED_STATUSES.includes(order.status) && fallbackTimer) {
-                    clearInterval(fallbackTimer);
+                if (FINISHED_STATUSES.includes(order.status) && liveUpdates) {
+                    liveUpdates.close();
                 }
             })
             .catch(err => console.error('Order status poll error:', err));

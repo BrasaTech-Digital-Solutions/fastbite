@@ -210,7 +210,6 @@
   .counter-page > .pos-wrapper { flex: 1 1 auto; min-height: 0; height: auto; }
 }
 @media (max-width: 991.98px) {
-  .counter-page .mobile-cart-toggle { display: flex; }
   .counter-sidebar-account { display: none; }
   .counter-payment-options > button { white-space: normal; }
   .counter-page:has(.fb-sandbox-banner) dialog.dialog:not(.dialog-centered) { max-height: calc(100dvh - 5.5rem); margin-top: 3.75rem; }
@@ -219,7 +218,7 @@
   .counter-page .pos-sidebar { position: sticky; top: 0; z-index: 1025; }
   .counter-page .pos-sidebar .cart-items { padding: 6px 10px; gap: 8px; }
   .counter-page .pos-sidebar .category-item { padding: 6px 14px; font-size: 0.875rem; line-height: 1.25; }
-  .counter-page .pos-main { padding: 0 12px 100px; }
+  .counter-page .pos-main { padding: 0 12px calc(1.5rem + env(safe-area-inset-bottom, 0px)); }
   .counter-page .counter-toolbar {
     position: sticky;
     top: 44px;

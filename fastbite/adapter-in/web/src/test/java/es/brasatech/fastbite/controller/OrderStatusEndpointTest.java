@@ -199,4 +199,49 @@ class OrderStatusEndpointTest {
                 .andExpect(status().isOk())
                 .andExpect(content().string("[]"));
     }
+
+    @Test
+    void sseEndpointsSetNoBufferingHeadersAndFlushInitialHandshake() throws Exception {
+        var realService = new es.brasatech.fastbite.service.OrderLiveEventService();
+        when(orderLiveEventService.subscribeOrder("order-9")).thenAnswer(inv -> {
+            var emitter = realService.subscribeOrder("order-9");
+            emitter.complete();
+            return emitter;
+        });
+        when(orderLiveEventService.subscribeTenant("kebab")).thenAnswer(inv -> {
+            var emitter = realService.subscribeTenant("kebab");
+            emitter.complete();
+            return emitter;
+        });
+
+        MockHttpSession session = new MockHttpSession();
+        session.setAttribute("orderId", "order-9");
+        var guestMvcResult = mockMvc.perform(get("/kebab/api/order-status/live").session(session))
+                .andExpect(status().isOk())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header()
+                        .string("Cache-Control", "no-cache, no-transform"))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header()
+                        .string("X-Accel-Buffering", "no"))
+                .andReturn();
+        assertThat(guestMvcResult.getResponse().getContentAsString())
+                .contains(":connected")
+                .contains("event:connected")
+                .contains("order-9");
+
+        var authorities = org.springframework.security.core.authority.AuthorityUtils.createAuthorityList("ROLE_CASHIER");
+        var tenantUser = new es.brasatech.fastbite.security.TenantUser("cashier", "pass", true, authorities, "kebab");
+        var auth = org.springframework.security.authentication.UsernamePasswordAuthenticationToken.authenticated(tenantUser, null, authorities);
+        var staffMvcResult = mockMvc.perform(get("/kebab/api/orders/live")
+                        .with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication(auth)))
+                .andExpect(status().isOk())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header()
+                        .string("Cache-Control", "no-cache, no-transform"))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header()
+                        .string("X-Accel-Buffering", "no"))
+                .andReturn();
+        assertThat(staffMvcResult.getResponse().getContentAsString())
+                .contains(":connected")
+                .contains("event:connected")
+                .contains("kebab");
+    }
 }

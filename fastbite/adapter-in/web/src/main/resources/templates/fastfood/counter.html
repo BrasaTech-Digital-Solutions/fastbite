@@ -356,11 +356,23 @@
         </div>
     </dialog>
 
-    <!-- Mobile Cart Toggle -->
-    <button class="mobile-cart-toggle" id="mobile-cart-toggle">
-        <svg class="icon" aria-hidden="true"><use href="#i-cart"></use></svg>
-        <span class="mobile-cart-badge is-hidden" id="mobile-cart-count">0</span>
-    </button>
+    <!-- Mobile Bottom Cart Bar -->
+    <div class="mobile-cart-bar-wrap" id="mobile-cart-bar-wrap" hidden>
+        <button type="button" class="mobile-cart-bar" id="mobile-cart-toggle" th:aria-label="#{mobile.cart.viewOrder}">
+            <span class="mobile-cart-bar-summary">
+                <svg class="icon mobile-cart-bar-icon" aria-hidden="true"><use href="#i-cart"></use></svg>
+                <span class="mobile-cart-bar-count" id="mobile-cart-count">0</span>
+                <span class="mobile-cart-bar-sep" aria-hidden="true">·</span>
+                <span class="mobile-cart-bar-total" id="mobile-cart-total" th:text="${#prices.format(0)}">0,00 €</span>
+            </span>
+            <span class="mobile-cart-bar-cta">
+                <span th:text="#{mobile.cart.viewOrder}">View order</span>
+                <span class="mobile-cart-bar-chevron" aria-hidden="true">›</span>
+            </span>
+            <span class="mobile-cart-bar-confirm" id="mobile-cart-confirm" aria-hidden="true"></span>
+        </button>
+    </div>
+    <div class="sr-only" id="mobile-cart-live" aria-live="polite" aria-atomic="true"></div>
 
     <div hidden id="dictionary" th:data-message-item-updated="#{message.item.updated}"
         th:data-message-item-added="#{message.item.added}" th:data-message-item-removed="#{message.item.removed}"
@@ -384,7 +396,8 @@
         th:data-label-table-name="#{label.table.name}" th:data-label-loading="#{label.loading}"
         th:data-customizer-title="#{counter.customizer.title}"
         th:data-message-no-pickup-orders="#{message.no.pickup.orders}"
-        th:data-message-no-payment-modes="#{counter.payment.noModes}">
+        th:data-message-no-payment-modes="#{counter.payment.noModes}"
+        th:data-mobile-cart-added="#{mobile.cart.added}">
     </div>
 
     </div> <!-- pos-wrapper -->

@@ -706,6 +706,42 @@ class RestaurantTemplateContractTest {
         assertThat(count(COLOUR, "<span>Order #123</span> &#160; href=\"#cartModal\"")).isZero();
     }
 
+    @Test
+    void mobileCartBarContractAcrossCounterAndGuestMenu() throws IOException {
+        String counterHtml = readTemplate("counter.html");
+        String menuHtml = readTemplate("menu.html");
+        assertThat(counterHtml)
+                .contains("class=\"mobile-cart-bar-wrap\"", "class=\"mobile-cart-bar\"", "aria-live=\"polite\"")
+                .doesNotContain("class=\"mobile-cart-toggle\"");
+        assertThat(menuHtml)
+                .contains("class=\"mobile-cart-bar-wrap\"", "class=\"mobile-cart-bar\"", "aria-live=\"polite\"")
+                .doesNotContain("class=\"floating-cart-btn\"");
+
+        String counterJs = new ClassPathResource("static/js/counter.js").getContentAsString(StandardCharsets.UTF_8);
+        int addToCartStart = counterJs.indexOf("function addToCart(");
+        int addToCartEnd = counterJs.indexOf("function getDefaultCustomizations(", addToCartStart);
+        assertThat(addToCartStart).isGreaterThan(0);
+        assertThat(counterJs.substring(addToCartStart, addToCartEnd))
+                .as("counter addToCart must not auto-open the mobile cart panel")
+                .doesNotContain("toggleMobileCart");
+
+        String liveUpdatesJs = new ClassPathResource("static/js/live-updates.js").getContentAsString(StandardCharsets.UTF_8);
+        assertThat(liveUpdatesJs).contains("document.hidden", "visibilitychange");
+
+        String restaurantCss = new ClassPathResource("static/css/restaurant.css").getContentAsString(StandardCharsets.UTF_8);
+        assertThat(restaurantCss).contains(".mobile-cart-bar", "env(safe-area-inset-bottom", "prefers-reduced-motion: reduce");
+
+        for (String bundle : List.of("i18n/messages.properties", "i18n/messages_es.properties", "i18n/messages_pt.properties")) {
+            Properties props = new Properties();
+            try (var reader = new InputStreamReader(new ClassPathResource(bundle).getInputStream(), StandardCharsets.UTF_8)) {
+                props.load(reader);
+            }
+            for (String key : List.of("mobile.cart.viewOrder", "mobile.cart.viewCart", "mobile.cart.added", "mobile.cart.buttonAdded")) {
+                assertThat(props.getProperty(key)).as("%s in %s", key, bundle).isNotBlank();
+            }
+        }
+    }
+
     private static long count(Pattern pattern, String text) {
         return pattern.matcher(text).results().count();
     }

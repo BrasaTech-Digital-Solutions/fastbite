@@ -2320,3 +2320,162 @@ dialog.dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
     color: var(--color-text-strong);
   }
 }
+
+/* Visually hidden live-region text for screen readers */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Unified mobile bottom cart bar (counter & guest menu, < 992 px only) */
+.mobile-cart-bar-wrap {
+  display: none;
+}
+
+.btn-add.is-added {
+  background: var(--color-success);
+  color: var(--color-on-primary);
+}
+
+.btn-add.is-added .icon {
+  display: none;
+}
+
+@keyframes mobile-cart-bar-pulse {
+  0% { transform: scale(0.985); }
+  50% { transform: scale(1.012); }
+  100% { transform: scale(1); }
+}
+
+@media (max-width: 991.98px) {
+  .mobile-cart-bar-wrap {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 1030;
+    display: block;
+    padding: 0.5rem 0.75rem calc(0.5rem + env(safe-area-inset-bottom, 0px));
+    background: var(--color-surface);
+    border-top: 1px solid var(--color-border);
+    box-shadow: var(--shadow-card);
+  }
+
+  .mobile-cart-bar-wrap[hidden] {
+    display: none;
+  }
+
+  .mobile-cart-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    width: 100%;
+    min-height: 48px;
+    padding: 0.625rem 1rem;
+    border: 0;
+    border-radius: var(--radius);
+    background: var(--gradient-brand);
+    color: var(--color-on-primary);
+    font-family: inherit;
+    font-size: 0.95rem;
+    font-weight: 700;
+    line-height: 1.25;
+    cursor: pointer;
+    transition: transform 0.18s ease, opacity 0.18s ease;
+  }
+
+  .mobile-cart-bar:active {
+    transform: scale(0.99);
+  }
+
+  .mobile-cart-bar-summary {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    min-width: 0;
+    white-space: nowrap;
+  }
+
+  .mobile-cart-bar-icon {
+    width: 1.15rem;
+    height: 1.15rem;
+    flex: none;
+    stroke-width: 2.25;
+  }
+
+  .mobile-cart-bar-count,
+  .mobile-cart-bar-total {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .mobile-cart-bar-cta {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    flex: none;
+    white-space: nowrap;
+  }
+
+  .mobile-cart-bar-chevron {
+    font-size: 1.2em;
+    line-height: 1;
+  }
+
+  .mobile-cart-bar-confirm {
+    display: none;
+    width: 100%;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .mobile-cart-bar.is-confirming {
+    animation: mobile-cart-bar-pulse 0.28s ease;
+  }
+
+  .mobile-cart-bar.is-confirming .mobile-cart-bar-summary,
+  .mobile-cart-bar.is-confirming .mobile-cart-bar-cta {
+    display: none;
+  }
+
+  .mobile-cart-bar.is-confirming .mobile-cart-bar-confirm {
+    display: flex;
+  }
+
+  /* Reserve space at the bottom so the bar never covers the last product's button */
+  .guest:has(.mobile-cart-bar-wrap:not([hidden])) .guest-main {
+    padding-bottom: calc(5rem + env(safe-area-inset-bottom, 0px));
+  }
+
+  .counter-page:has(.mobile-cart-bar-wrap:not([hidden])) .pos-main {
+    padding-bottom: calc(5.25rem + env(safe-area-inset-bottom, 0px));
+  }
+
+  /* Error/info toasts always appear above the bottom cart bar */
+  .guest:has(.mobile-cart-bar-wrap:not([hidden])) .toast-container,
+  .counter-page:has(.mobile-cart-bar-wrap:not([hidden])) .counter-toasts {
+    bottom: calc(4.5rem + env(safe-area-inset-bottom, 0px));
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .mobile-cart-bar,
+    .mobile-cart-bar.is-confirming {
+      animation: none;
+      transition: none;
+    }
+
+    .mobile-cart-bar:active {
+      transform: none;
+    }
+  }
+}

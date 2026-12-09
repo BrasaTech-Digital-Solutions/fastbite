@@ -13,6 +13,7 @@ import es.brasatech.fastbite.domain.order.Order;
 import es.brasatech.fastbite.dto.office.MenuDataService;
 import es.brasatech.fastbite.service.OrderCheckoutService;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import jakarta.servlet.http.HttpSession;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.ObjectProvider;
@@ -80,9 +81,13 @@ public class MenuController {
             @RequestBody List<CartItem> cartItems,
             @RequestParam(required = false) String couponCode,
             HttpSession session,
+            HttpServletResponse response,
             Model model) {
         String tableId = (String) session.getAttribute("tableNumber");
-        calculate(cartItems, couponCode, tableId, model);
+        var breakdown = calculate(cartItems, couponCode, tableId, model);
+        response.setHeader("X-Cart-Subtotal", breakdown.subtotal().toPlainString());
+        response.setHeader("X-Cart-Discount", breakdown.discount().toPlainString());
+        response.setHeader("X-Cart-Total", breakdown.total().toPlainString());
         return "fastfood/fragments/menu :: #cart";
     }
 
@@ -136,7 +141,7 @@ public class MenuController {
         return "fastfood/paymentSelection";
     }
 
-    private void calculate(List<CartItem> requested, String couponCode, String tableId, Model model) {
+    private DiscountService.CartBreakdown calculate(List<CartItem> requested, String couponCode, String tableId, Model model) {
         List<CartItem> cartItems = orderPricingService.price(requested, OrderChannel.TABLE);
         var breakdown = discountService.calculateCartBreakdown(cartItems, couponCode, tableId);
 
@@ -146,5 +151,6 @@ public class MenuController {
         model.addAttribute("tax", breakdown.tax());
         model.addAttribute("vat", breakdown.vat());
         model.addAttribute("total", breakdown.total());
+        return breakdown;
     }
 }
